@@ -325,6 +325,32 @@ namespace ZEngine::Core::Memory
         return RoundUpToPage(m_commit_tracker->AllocationBytes, m_mem_page_size, &rounded) ? rounded : std::numeric_limits<size_t>::max();
     }
 
+    bool ArenaAllocator::CalculateRootReservation(size_t bytes, size_t page_size, size_t* reserved, size_t* tracking) noexcept
+    {
+        if (!bytes || !page_size || (page_size & (page_size - 1)) || !reserved || !tracking)
+        {
+            return false;
+        }
+        size_t rounded = 0;
+        if (!RoundUpToPage(bytes, page_size, &rounded))
+        {
+            return false;
+        }
+        const size_t pages = rounded / page_size;
+        if (pages > SIZE_MAX - sizeof(ArenaCommitTracker))
+        {
+            return false;
+        }
+        size_t tracker_bytes = 0;
+        if (!RoundUpToPage(sizeof(ArenaCommitTracker) + pages, page_size, &tracker_bytes))
+        {
+            return false;
+        }
+        *reserved = rounded;
+        *tracking = tracker_bytes;
+        return true;
+    }
+
     bool ArenaAllocator::RetainedStorage(ArenaRetainedStorage* output) const noexcept
     {
         if (!output || !m_memory || m_is_borrowed || !m_commit_tracker || !m_mem_page_size)
@@ -467,10 +493,11 @@ namespace ZEngine::Core::Memory
             SetAllocationFailure(this, ArenaAllocationFailureKind::ReservationFailed, static_cast<size_t>(size));
             return;
         }
-        m_mem_page_size      = page_size;
+        m_mem_page_size                       = page_size;
 
-        size_t reserved_size = 0;
-        if (size == 0 || size > std::numeric_limits<size_t>::max() || !RoundUpToPage(static_cast<size_t>(size), m_mem_page_size, &reserved_size))
+        size_t                  reserved_size = 0;
+        [[maybe_unused]] size_t tracker_size  = 0;
+        if (size > std::numeric_limits<size_t>::max() || !CalculateRootReservation(static_cast<size_t>(size), m_mem_page_size, &reserved_size, &tracker_size))
         {
             SetAllocationFailure(this, ArenaAllocationFailureKind::ReservationFailed, static_cast<size_t>(size));
             return;

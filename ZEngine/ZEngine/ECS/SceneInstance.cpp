@@ -96,6 +96,26 @@ namespace ZEngine::ECS
         return true;
     }
 
+    bool SceneInstance::CaptureAuthoring(const Scene& source, const SceneDocumentSettingsView& settings, const SceneComponentSchemaRegistry& schemas, size_t working_bytes, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits)
+    {
+        if (!m_initialized || &source == &m_world || m_owned_document_kind != OwnedDocumentKind::None || m_population_attempted || m_document.Settings() || m_world.AliveCount() || !working_bytes)
+        {
+            SceneDiagnosticError(diagnostics, "Authoring capture requires a separate fresh owner and a finite document workspace.", SceneDiagnosticCode::InvalidArgument);
+            return false;
+        }
+        m_owned_document_kind = OwnedDocumentKind::Captured;
+        if (!m_document_route.Initialize(Arena(), working_bytes))
+        {
+            SceneDiagnosticError(diagnostics, "Cannot reserve the authoring snapshot workspace within admitted scene storage.", SceneDiagnosticCode::AllocationFailed);
+            return false;
+        }
+        if (!SceneDocument::Capture(source, settings, schemas, &m_document, diagnostics, limits, &m_document_route))
+        {
+            return false;
+        }
+        return PopulateDocument(m_document, schemas, diagnostics);
+    }
+
     bool SceneInstance::ReadSource(Core::VFS::IVFSContext& vfs, const Core::VFS::VFSPath& path, const SceneComponentSchemaRegistry& schemas, size_t working_bytes, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits, const SceneMigrationRegistry* migrations)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Worker.SourceRead");

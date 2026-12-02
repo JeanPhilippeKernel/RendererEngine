@@ -1,5 +1,6 @@
 #include <ZEngine/Core/VFS/Registry/DependencyGraph.h>
 #include <ZEngine/ZEngineDef.h>
+#include <cstdint>
 #include <cstring>
 
 namespace ZEngine::Core::VFS
@@ -269,6 +270,77 @@ namespace ZEngine::Core::VFS
                 }
             }
         }
+    }
+
+    bool DependencyGraph::TryCollectCascade(const uuids::uuid& changed, std::span<uuids::uuid> output, std::span<uuids::uuid> visited, uint32_t* count) const
+    {
+        if (!count || changed.is_nil() || output.empty() || !output.data() || !visited.data() || output.size() > UINT32_MAX || output.size() > visited.size() / 2 || output.size() > UINTPTR_MAX / sizeof(uuids::uuid) || visited.size() > UINTPTR_MAX / sizeof(uuids::uuid))
+        {
+            return false;
+        }
+        const uintptr_t out_begin   = reinterpret_cast<uintptr_t>(output.data());
+        const uintptr_t set_begin   = reinterpret_cast<uintptr_t>(visited.data());
+        const uintptr_t count_begin = reinterpret_cast<uintptr_t>(count);
+        const uintptr_t out_bytes   = output.size() * sizeof(uuids::uuid);
+        const uintptr_t set_bytes   = visited.size() * sizeof(uuids::uuid);
+        if (out_begin > UINTPTR_MAX - out_bytes || set_begin > UINTPTR_MAX - set_bytes || count_begin > UINTPTR_MAX - sizeof(*count) || (out_begin < set_begin + set_bytes && set_begin < out_begin + out_bytes) || (count_begin < out_begin + out_bytes && out_begin < count_begin + sizeof(*count)) || (count_begin < set_begin + set_bytes && set_begin < count_begin + sizeof(*count)))
+        {
+            return false;
+        }
+        const uuids::uuid source = changed;
+        for (auto& entry : visited)
+        {
+            entry = {};
+        }
+        uint32_t   written = 0;
+        const auto append  = [&](const uuids::uuid& id) {
+            if (id.is_nil())
+            {
+                return false;
+            }
+            const size_t start = UUIDHasher{}(id) % visited.size();
+            for (size_t probe = 0; probe < visited.size(); ++probe)
+            {
+                auto& entry = visited[(start + probe) % visited.size()];
+                if (entry == id)
+                {
+                    return true;
+                }
+                if (entry.is_nil())
+                {
+                    if (written == output.size())
+                    {
+                        return false;
+                    }
+                    entry             = id;
+                    output[written++] = id;
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!append(source))
+        {
+            return false;
+        }
+        std::shared_lock lock(m_mutex);
+        for (uint32_t cursor = 0; cursor < written; ++cursor)
+        {
+            const AdjacencyList* reverse = m_reverse.find(output[cursor]);
+            if (!reverse)
+            {
+                continue;
+            }
+            for (uint32_t index = 0; index < reverse->Count(); ++index)
+            {
+                if (!append((*reverse)[index]))
+                {
+                    return false;
+                }
+            }
+        }
+        *count = written;
+        return true;
     }
 
     uint32_t DependencyGraph::EdgeCount() const

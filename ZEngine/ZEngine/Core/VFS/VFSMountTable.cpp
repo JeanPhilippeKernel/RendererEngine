@@ -273,7 +273,26 @@ namespace ZEngine::Core::VFS
         return AcquireRoot(root, output, VFSRootAccess::ReadOnly, budget);
     }
 
-    VFSResult<void> VFSMountTable::AcquireRoot(const VFSPath& root, VFSRootLease* output, VFSRootAccess access, IVFSWorkingMemoryBudget* budget)
+    VFSResult<void> VFSMountTable::AcquireProjectInventoryRoot(IVFSBackend* expected_project, VFSProjectInventoryRoot* output, std::span<VFSRelativePath> shadows, IVFSWorkingMemoryBudget* budget)
+    {
+        if (!expected_project || !output || output->IsValid())
+        {
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
+        }
+        if (output->m_revision == UINT64_MAX)
+        {
+            return VFSResult<void>::Fail(VFSError::SizeLimitExceeded);
+        }
+        InventoryCapture capture  = {.ExpectedProject = expected_project, .ShadowStorage = shadows};
+        const auto       acquired = AcquireRoot(VFSPath::Root(), &output->m_root, VFSRootAccess::ReadOnly, budget, &capture);
+        if (acquired.Succeeded())
+        {
+            output->m_shadowed = shadows.first(capture.Count);
+        }
+        return acquired;
+    }
+
+    VFSResult<void> VFSMountTable::AcquireRoot(const VFSPath& root, VFSRootLease* output, VFSRootAccess access, IVFSWorkingMemoryBudget* budget, InventoryCapture* inventory)
     {
         std::unique_lock lock(m_mutex);
         if (!root.IsValid() || !output)
@@ -290,17 +309,37 @@ namespace ZEngine::Core::VFS
             return VFSResult<void>::Fail(VFSError::NotFound);
         }
         const auto& mount = m_state->Mounts[index];
+        if (inventory && (access != VFSRootAccess::ReadOnly || !root.IsRoot() || mount.Backend != inventory->ExpectedProject))
+        {
+            return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
         if (!mount.RootProvider)
         {
             return VFSResult<void>::Fail(VFSError::Unsupported);
         }
-        // A lease may not bypass a more-specific mount inside its relative tree.
+        // Ordinary leases may not bypass more-specific mounts. The restricted
+        // inventory anchor instead records all shadowed subtrees while its
+        // root pin prevents topology changes.
+        uint32_t shadow_count = 0;
         for (size_t i = 0; i < m_state->Count; ++i)
         {
             if (i != index && root.IsPrefixOf(m_state->Mounts[i].LogicalRoot))
             {
-                return VFSResult<void>::Fail(VFSError::Unsupported);
+                if (!inventory)
+                {
+                    return VFSResult<void>::Fail(VFSError::Unsupported);
+                }
+                const char* relative_path = m_state->Mounts[i].LogicalRoot.CStr() + 1;
+                if (VFSRelativePath::Validate(relative_path).Failed())
+                {
+                    return VFSResult<void>::Fail(VFSError::InvalidPath);
+                }
+                ++shadow_count;
             }
+        }
+        if (inventory && shadow_count > inventory->ShadowStorage.size())
+        {
+            return VFSResult<void>::Fail(VFSError::SizeLimitExceeded);
         }
         const auto relative = StripPrefix(mount.LogicalRoot, root);
         if (relative.Failed())
@@ -347,6 +386,19 @@ namespace ZEngine::Core::VFS
         if (!capabilities.BackendIdentity || !HasGuarantees(capabilities.Guarantees, required))
         {
             return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
+        if (inventory)
+        {
+            uint32_t copied = 0;
+            for (size_t i = 0; i < m_state->Count; ++i)
+            {
+                if (i != index && root.IsPrefixOf(m_state->Mounts[i].LogicalRoot))
+                {
+                    // The same immutable mount paths were validated above.
+                    inventory->ShadowStorage[copied++] = VFSRelativePath::Parse(m_state->Mounts[i].LogicalRoot.CStr() + 1).Value();
+                }
+            }
+            inventory->Count = copied;
         }
         m_state->Pins[pin]   = {.Root = root, .Active = true};
         output->m_operations = std::move(operations.Value());

@@ -137,6 +137,13 @@ namespace Tetragrama
         [[nodiscard]] bool     ResumeAuthoring();
         /// @brief Report on the owner thread whether authoring is suspended for a world transition.
         [[nodiscard]] bool     AuthoringSuspended() const noexcept;
+        [[nodiscard]] uint64_t SuspensionSerial() const noexcept
+        {
+            return m_suspension_serial;
+        }
+        /// @brief Check that the retained scene still matches its suspension checkpoint.
+        /// @details Owner-thread only. Direct untracked component writes are not detected.
+        [[nodiscard]] bool     SuspendedAuthoringIntact() const noexcept;
         [[nodiscard]] bool     BindScene(ZEngine::ECS::Scene* scene, bool saved = true);
         [[nodiscard]] bool     SetSceneMutationHooks(const EditorSceneMutationHooks& hooks);
         [[nodiscard]] bool     SetSceneSettingsHooks(const EditorSceneSettingsHooks& hooks);
@@ -163,7 +170,7 @@ namespace Tetragrama
         [[nodiscard]] bool     RequestUntrackedProperty(ZEngine::ECS::EntityID entity, EditorUntrackedProperty property, const EditorUntrackedValue& value);
         [[nodiscard]] bool     RequestDelete(ZEngine::ECS::EntityID entity);
         [[nodiscard]] bool     RequestCollection(std::string_view name);
-        [[nodiscard]] bool     HasPendingControl(uint64_t key) const;
+        [[nodiscard]] bool     HasPendingControl(uint64_t key, uint64_t pointer_serial = 0) const;
         [[nodiscard]] bool     ProcessRequests();
         void                   DiscardRequests();
         /// @brief Cancel delayed value/control input without dropping selection or history commands.
@@ -581,6 +588,7 @@ namespace Tetragrama
         bool                                                                                    m_in_phase                  = false;
         bool                                                                                    m_editable                  = true;
         bool                                                                                    m_authoring_suspended       = false;
+        uint64_t                                                                                m_suspension_serial         = 0;
         ZEngine::ECS::Scene*                                                                    m_suspended_scene           = nullptr;
         uint64_t                                                                                m_suspended_epoch           = 0;
         uint64_t                                                                                m_suspended_revision        = 0;

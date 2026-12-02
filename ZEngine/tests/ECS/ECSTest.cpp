@@ -341,6 +341,95 @@ TEST_F(ECSFixture, WorldCommandsAddComponentAppliedOnFlush)
     EXPECT_FLOAT_EQ(t->Position.x, 5.f);
 }
 
+TEST_F(ECSFixture, BoundedCommandsRejectTheWholeFailedBatchAndRecoverAfterClear)
+{
+    WorldCommands commands = {};
+    commands.Initialize(&m_manager.MainArena);
+    ASSERT_FALSE(commands.ConfigureBounds(257, 1));
+    ASSERT_TRUE(commands.ConfigureBounds(2, 1));
+    const auto initial_offset = m_manager.MainArena.m_current_offset;
+    const auto id             = m_scene.CreateEntity();
+    const auto after_entity   = m_manager.MainArena.m_current_offset;
+    ASSERT_TRUE(commands.TryDestroyEntity(id));
+    ASSERT_TRUE(commands.TryDestroyEntity(id)); // Duplicate does not consume capacity.
+    ASSERT_TRUE(commands.TrySpawnEntity());
+    EXPECT_FALSE(commands.TrySpawnEntity());
+    EXPECT_TRUE(commands.Failed());
+    EXPECT_FALSE(commands.ReleaseBounds());
+    commands.Flush(m_scene);
+    EXPECT_TRUE(m_scene.IsAlive(id));
+    EXPECT_EQ(m_scene.AliveCount(), 1u);
+    EXPECT_EQ(m_manager.MainArena.m_current_offset, after_entity);
+    EXPECT_GE(after_entity, initial_offset);
+    commands.Clear();
+    EXPECT_FALSE(commands.Failed());
+    ASSERT_TRUE(commands.TryDestroyEntity(id));
+    commands.Flush(m_scene);
+    EXPECT_FALSE(m_scene.IsAlive(id));
+    EXPECT_TRUE(commands.ReleaseBounds());
+}
+
+TEST_F(ECSFixture, BoundedCallbackLimitDoesNotAppendARejectedSpawn)
+{
+    WorldCommands commands = {};
+    commands.Initialize(&m_manager.MainArena);
+    ASSERT_TRUE(commands.ConfigureBounds(3, 1));
+    uint32_t            calls    = 0;
+    const SpawnCallback callback = {&calls, [](void* context, EntityID) { ++*static_cast<uint32_t*>(context); }};
+    ASSERT_TRUE(commands.TrySpawnEntity(callback));
+    EXPECT_FALSE(commands.TrySpawnEntity(callback));
+    commands.Flush(m_scene);
+    EXPECT_EQ(calls, 0u);
+    EXPECT_EQ(m_scene.AliveCount(), 0u);
+    commands.Clear();
+    ASSERT_TRUE(commands.TrySpawnEntity(callback));
+    ASSERT_TRUE(commands.TrySpawnEntity());
+    commands.Flush(m_scene);
+    EXPECT_EQ(calls, 1u);
+    EXPECT_EQ(m_scene.AliveCount(), 2u);
+}
+
+TEST_F(ECSFixture, BoundedMergePreflightsCapacityAndPreservesCallbackOrder)
+{
+    WorldCommands target = {};
+    WorldCommands source = {};
+    target.Initialize(&m_manager.MainArena);
+    source.Initialize(&m_manager.MainArena);
+    ASSERT_TRUE(target.ConfigureBounds(2, 2));
+    uint32_t            calls    = 0;
+    const SpawnCallback callback = {&calls, [](void* context, EntityID) { ++*static_cast<uint32_t*>(context); }};
+    ASSERT_TRUE(target.TrySpawnEntity(callback));
+    ASSERT_TRUE(source.TrySpawnEntity(callback));
+    target.Merge(source);
+    EXPECT_FALSE(target.Failed());
+    target.Flush(m_scene);
+    EXPECT_EQ(calls, 2u);
+    ASSERT_TRUE(target.TrySpawnEntity());
+    ASSERT_TRUE(source.TrySpawnEntity());
+    target.Merge(source);
+    EXPECT_TRUE(target.Failed());
+    target.Flush(m_scene);
+    EXPECT_EQ(m_scene.AliveCount(), 2u);
+    EXPECT_EQ(calls, 2u);
+    target.Clear();
+    EXPECT_TRUE(target.ReleaseBounds());
+}
+
+TEST_F(ECSFixture, FailedSourceAndSelfMergeSealDestination)
+{
+    WorldCommands target = {};
+    WorldCommands source = {};
+    target.Initialize(&m_manager.MainArena);
+    source.Initialize(&m_manager.MainArena);
+    ASSERT_TRUE(source.ConfigureBounds(0, 0));
+    ASSERT_FALSE(source.TrySpawnEntity());
+    target.Merge(source);
+    EXPECT_TRUE(target.Failed());
+    target.Clear();
+    target.Merge(target);
+    EXPECT_TRUE(target.Failed());
+}
+
 class ECSActorFixture : public ::testing::Test
 {
 protected:

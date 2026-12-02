@@ -4,6 +4,7 @@
 #include <ZEngine/Core/Containers/UnorderedHashMap.h>
 #include <ZEngine/Core/Memory/Allocator.h>
 #include <ZEngine/Core/VFS/IVFSPlatformWatcher.h>
+#include <ZEngine/Core/VFS/VFSWatchEventQueue.h>
 #include <ZEngine/ZEngineDef.h>
 #include <mutex>
 #include <thread>
@@ -19,7 +20,7 @@ namespace ZEngine::Core::VFS
         VFSInotifyWatcher(const VFSInotifyWatcher&)            = delete;
         VFSInotifyWatcher& operator=(const VFSInotifyWatcher&) = delete;
 
-        void               Initialize(Memory::ArenaAllocator* arena, size_t capacity = 64);
+        void               Initialize(Memory::ArenaAllocator* arena, size_t capacity = 64, size_t event_capacity = 64);
 
         WatchHandle        AddWatch(const char* native_path, bool recursive) override;
         void               RemoveWatch(WatchHandle handle) override;
@@ -29,12 +30,14 @@ namespace ZEngine::Core::VFS
 
         bool               IsValid() const
         {
-            return m_inotify_fd >= 0 && m_arena != nullptr;
+            return m_inotify_fd >= 0 && m_wake_pipe[0] >= 0 && m_wake_pipe[1] >= 0 && m_arena != nullptr;
         }
 
         size_t DescriptorCount() const;
 
     private:
+        friend struct VFSInotifyWatcherTestAccess;
+
         struct WatchDescriptor
         {
             char        Path[MAX_FILE_PATH_COUNT] = {};
@@ -60,11 +63,13 @@ namespace ZEngine::Core::VFS
 
         void                                                 ReadPendingEvents();
         void                                                 TranslateBuffer(const char* buffer, size_t length);
+        void                                                 FinishPendingEvents(bool read_failed);
         void                                                 ThreadMain();
         void                                                 PushEvent(const VFSWatchEvent& ev);
+        void                                                 AppendBatchEvent(const VFSWatchEvent& ev);
 
         static VFSWatchEvent                                 MakeEvent(const char* path, WatchEventKind kind, bool is_directory);
-        static void                                          JoinPath(char* out, size_t out_size, const char* directory, const char* name);
+        [[nodiscard]] static bool                            JoinPath(char* out, size_t out_size, const char* directory, const char* name);
         static size_t                                        ClampedLength(const char* text);
 
         Memory::ArenaAllocator*                              m_arena        = nullptr;
@@ -75,13 +80,13 @@ namespace ZEngine::Core::VFS
         mutable std::mutex                                   m_watch_mutex;
         Containers::UnorderedHashMap<int, WatchDescriptor>   m_wd_to_entry;
         Containers::UnorderedHashMap<WatchHandle, WatchRoot> m_roots;
-        WatchHandle                                          m_next_handle = 1;
+        WatchHandle                                          m_next_handle        = 1;
+        size_t                                               m_directory_capacity = 0;
 
-        std::mutex                                           m_queue_mutex;
-        Containers::Array<VFSWatchEvent>                     m_queue;
+        VFSWatchEventQueue                                   m_queue;
         Containers::Array<VFSWatchEvent>                     m_batch;
         Containers::Array<PendingMove>                       m_pending_moves;
-        Containers::Array<VFSWatchEvent>                     m_drain;
+        bool                                                 m_batch_lost = false;
 
         std::thread                                          m_thread;
         PaddedAtomic<bool>                                   m_running = {};

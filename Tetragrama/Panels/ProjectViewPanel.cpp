@@ -1239,6 +1239,11 @@ namespace Tetragrama::Panels
         };
         if (!vfs)
             return fail("Filesystem unavailable; try again");
+        const auto* editor = m_layer && m_layer->CurrentApp ? static_cast<const Tetragrama::Editor*>(m_layer->CurrentApp) : nullptr;
+        if (editor && !editor->SourceMutationsAllowed())
+        {
+            return fail("Project changes are unavailable while Play is active or finishing");
+        }
         const bool creating = m_modal == Modal::CreateFile || m_modal == Modal::CreateFolder;
         if (m_modal == Modal::None || !m_modal_target.IsValid() || (!creating && m_modal_target.IsRoot()))
             return fail("This target cannot be changed");

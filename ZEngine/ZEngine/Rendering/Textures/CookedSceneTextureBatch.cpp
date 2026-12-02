@@ -107,7 +107,7 @@ namespace ZEngine::Rendering::Textures
                     spec.Height                               = image->Description().Height;
                     spec.BytePerPixel                         = 4;
                     spec.Format                               = Specifications::ImageFormat::R8G8B8A8_SRGB;
-                    spec.IsCookedAsset                        = true;
+                    spec.IsAsset                              = true;
                     VkResult status                           = VK_SUCCESS;
                     entry.Target                              = m_device->TryCreateTexture(spec, "cooked-scene-texture", 0, &status);
                     if (!entry.Target.Valid())

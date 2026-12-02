@@ -78,6 +78,28 @@ namespace Tetragrama::Components
             }
         }
 
+        /// Load legacy history once, then persist generated editor state under
+        /// the engine-owned directory excluded from source watching/scanning.
+        void LoadProject(const std::string& workspace)
+        {
+            const auto      current = (std::filesystem::path(workspace) / ".zodiacengine" / "editor" / "recent_levels.txt").string();
+            std::error_code error   = {};
+            if (std::filesystem::exists(current, error) || error)
+            {
+                Load(current);
+            }
+            else
+            {
+                Load((std::filesystem::path(workspace) / ".zengine" / "recent_levels.txt").string());
+                File = current;
+            }
+        }
+
+        [[nodiscard]] bool IsProject(const std::string& workspace) const
+        {
+            return File == (std::filesystem::path(workspace) / ".zodiacengine" / "editor" / "recent_levels.txt").string();
+        }
+
         void Save() const
         {
             if (File.empty())

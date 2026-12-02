@@ -57,6 +57,8 @@ namespace ZEngine::Input
         InputButtonState ButtonStates[kMaxActions] = {};
         InputAxisState   AxisStates[kMaxActions]   = {};
         uint32_t         ActionCount               = 0;
+        // Scroll-only and mouse-delta actions represent impulses, not held axes.
+        uint64_t         ImpulseActions            = 0;
     };
 
 } // namespace ZEngine::Input

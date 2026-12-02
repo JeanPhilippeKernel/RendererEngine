@@ -455,6 +455,13 @@ TEST_F(VFSDiskBackendTest, ListReturnsEntries)
     EXPECT_TRUE(found_b);
 }
 
+TEST_F(VFSDiskBackendTest, ListingDistinguishesMissingPathsAndFiles)
+{
+    WriteFile("/file.txt", "contents");
+    EXPECT_EQ(m_backend.List(&m_manager.MainArena, VFSPath::Parse("/missing").Value()).Error(), VFSError::NotFound);
+    EXPECT_EQ(m_backend.List(&m_manager.MainArena, VFSPath::Parse("/file.txt").Value()).Error(), VFSError::NotADirectory);
+}
+
 TEST_F(VFSDiskBackendTest, CreateDirAndListIt)
 {
     ASSERT_TRUE(m_backend.CreateDir(VFSPath::Parse("/sub").Value()).Succeeded());

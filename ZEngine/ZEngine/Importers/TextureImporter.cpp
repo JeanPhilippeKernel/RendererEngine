@@ -51,12 +51,17 @@ namespace ZEngine::Importers
         // takes the project-relative VFS path, not the native one probed above.
         Core::Containers::String vfs_path = {};
         vfs_path.init(&Arena, path.CStr());
-        Managers::AssetManager::IngestTexture(meta.AssetUUID, vfs_path);
+        const auto handle = Managers::AssetManager::IngestTexture(meta.AssetUUID, vfs_path);
 
         // IngestTexture copies the path into its own arena before returning, so vfs_path
         // doesn't need to survive past this point — reclaim it so Arena is reused, not
         // consumed, across repeated Import() calls (matches AssimpImporter/GltfImporter).
         Arena.Clear();
+        const auto* assets = Managers::AssetManager::Instance();
+        if (!assets || !handle.Valid() || handle == assets->FallbackTextureHandle)
+        {
+            return Core::VFS::VFSResult<void>::Fail(Core::VFS::VFSError::IOError);
+        }
         return Core::VFS::VFSResult<void>::Ok();
     }
 } // namespace ZEngine::Importers

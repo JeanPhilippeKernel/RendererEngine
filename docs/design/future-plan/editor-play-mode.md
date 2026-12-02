@@ -1,8 +1,8 @@
 # ZEngine — Editor Play Mode
 
 **Priority:** P1 — required for safe gameplay iteration
-**Status:** Design; isolated retained-authoring Play approved on 2026-11-07;
-implementation and qualification remain outstanding
+**Status:** Isolated retained-authoring Play implementation is present;
+qualification remains outstanding. The design was approved on 2026-11-07.
 
 Current simulation/service audit: [M3 service inventory](m3-service-inventory.md).
 **Depends on:** scene-serialization.md, editor-undo-redo.md,
@@ -173,6 +173,11 @@ Loaded pure ECS remains pure ECS. Authored actor factories and live physics/audi
 reconstruction require approved service contracts; `ActorManager::Create` is not
 an existing restore API. Do not infer actor types or call side-effectful OnCreate
 while preparing B. The runtime reconstruction milestones alone do not complete Play.
+The editor may explicitly create a plain, lifecycle-free actor proxy for an
+authoring entity. The proxy is retained in A; only its ECS entity is reconstructed
+in B. Ordinary actors, including plain actors created through the runtime actor
+API, still require an actor restoration capability and reject Play until one is
+approved.
 
 ## 8. Required tests
 
@@ -197,13 +202,18 @@ while preparing B. The runtime reconstruction milestones alone do not complete P
 
 ## 9. Delivery checklist
 
-- [ ] Main-thread Play coordinator and explicit state machine
-- [ ] Immutable source snapshot/clone path using scene codecs
-- [ ] Retained authoring owner, command suspension/resumption, and history continuity
-- [ ] Bounded dual-world admission and pinned immutable asset sharing
-- [ ] Failure-safe Enter Play and Stop ordering
-- [ ] Runtime system/service registration ownership
-- [ ] Input, pointer-capture, and shortcut routing
-- [ ] Guarded active-world switching and independent runtime retirement
-- [ ] Recovery UI and structured error reporting
-- [ ] Automated lifecycle and long-session tests
+- [x] Main-thread Play coordinator and explicit state machine
+- [x] Immutable source snapshot/clone path using scene codecs
+- [x] Retained authoring owner, command suspension/resumption, and history continuity
+- [x] Bounded dual-world admission and pinned immutable asset sharing
+- [x] Failure-safe Enter Play and Stop ordering
+- [x] Runtime system/service registration ownership for the supported ECS scope
+- [x] Input, pointer-capture, and shortcut routing
+- [x] Guarded active-world switching and independent runtime retirement
+- [x] Recovery UI and structured error reporting
+- [x] Automated lifecycle and long-session tests
+- [ ] Complete the applicable performance, resource and platform qualification.
+  M3 retains the 8 ms loader-attributable frame-stall requirement and the frozen,
+  calibrated resource-profile requirements in the runtime reconstruction
+  contract. Play qualification is tracked in #889; the M2 #880 follow-up does
+  not waive these gates for Play.

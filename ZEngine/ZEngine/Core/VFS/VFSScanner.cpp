@@ -10,16 +10,6 @@ namespace ZEngine::Core::VFS
 {
     namespace
     {
-        static bool IsAssetExtension(const VFSPath& path)
-        {
-            const char*      exts[] = {".glb", ".gltf", ".fbx", ".png", ".jpg", ".jpeg", ".hdr", ".ktx", ".zemesh", ".zematerial"};
-            VFSPathComponent ext    = path.Extension();
-            for (const char* candidate : exts)
-                if (ext.Equals(candidate))
-                    return true;
-            return false;
-        }
-
         // Engine-generated project state is writable and may use ordinary asset
         // extensions (thumbnail PNGs, for example). It is never user content, so
         // scanning it would create sidecars and feed generated files back into the
@@ -29,6 +19,20 @@ namespace ZEngine::Core::VFS
             return path.ComponentCount() > 0 && path.ComponentAt(0).Equals(".zodiacengine");
         }
     } // namespace
+
+    bool VFSScanner::IsAssetExtension(const VFSPath& path)
+    {
+        const char*            exts[] = {".glb", ".gltf", ".fbx", ".png", ".jpg", ".jpeg", ".hdr", ".ktx", ".zemesh", ".zematerial"};
+        const VFSPathComponent ext    = path.Extension();
+        for (const char* candidate : exts)
+        {
+            if (ext.Equals(candidate))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     void VFSScanner::Initialize(Core::Memory::ArenaAllocator* page_source)
     {
@@ -200,7 +204,7 @@ namespace ZEngine::Core::VFS
 
                     // GetOrCreate reads and, if necessary, seeds the embedded identity
                     // under its lock, avoiding redundant metadata reads and unchecked writes.
-                    auto meta = MetaFileIO::GetOrCreate(*ctx.Context, entries[i].Path, "VFSScanner", hash_result.Value(), /*use_embedded_identity=*/true);
+                    auto meta = MetaFileIO::GetOrCreate(*ctx.Context, entries[i].Path, "VFSScanner", hash_result.Value(), /*use_embedded_identity=*/true, nullptr, MetaFileIO::ExistingHashPolicy::Preserve);
                     if (meta.Failed())
                     {
                         ReportError(entries[i].Path, "resolve metadata", meta.Error());
@@ -223,7 +227,7 @@ namespace ZEngine::Core::VFS
 
                     if (m_registry != nullptr)
                     {
-                        m_registry->OnScanFileDiscovered(*ctx.Context, entries[i].Path, type);
+                        m_registry->OnScanFileDiscovered(*ctx.Context, entries[i].Path, type, hash_result.Value());
                     }
                 }
             }
@@ -240,9 +244,15 @@ namespace ZEngine::Core::VFS
 
     void VFSScanner::OnTaskComplete(bool cancelled)
     {
+        // Cover the transition from the last pending task through its callback;
+        // observing zero tasks alone is not a quiescence proof.
+        m_completion_callbacks.value.fetch_add(1, std::memory_order_acq_rel);
         const int32_t remaining = m_pending_tasks.value.fetch_sub(1, std::memory_order_acq_rel) - 1;
         if (remaining > 0)
+        {
+            m_completion_callbacks.value.fetch_sub(1, std::memory_order_release);
             return;
+        }
 
         m_is_scanning.value.store(false, std::memory_order_release);
 
@@ -258,6 +268,7 @@ namespace ZEngine::Core::VFS
             stats.Errors        = m_errors.value.load(std::memory_order_relaxed);
             m_complete_callback(m_complete_callback_ctx, stats);
         }
+        m_completion_callbacks.value.fetch_sub(1, std::memory_order_release);
     }
 
     void VFSScanner::Cancel()
@@ -268,6 +279,11 @@ namespace ZEngine::Core::VFS
     bool VFSScanner::IsScanning() const
     {
         return m_is_scanning.value.load(std::memory_order_acquire);
+    }
+
+    bool VFSScanner::IsQuiescent() const
+    {
+        return !m_is_scanning.value.load(std::memory_order_acquire) && m_pending_tasks.value.load(std::memory_order_acquire) == 0 && m_completion_callbacks.value.load(std::memory_order_acquire) == 0;
     }
 
     void VFSScanner::SetOnScanComplete(void* context, void (*callback)(void*, ScanStats))
@@ -281,8 +297,10 @@ namespace ZEngine::Core::VFS
     VFSScanner::~VFSScanner()
     {
         m_cancel_requested.value.store(true, std::memory_order_relaxed);
-        while (m_pending_tasks.value.load(std::memory_order_relaxed) > 0)
+        while (m_pending_tasks.value.load(std::memory_order_acquire) > 0 || !IsQuiescent())
+        {
             std::this_thread::yield();
+        }
     }
 
 } // namespace ZEngine::Core::VFS

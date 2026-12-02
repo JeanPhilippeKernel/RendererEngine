@@ -1,7 +1,9 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/VFSFileWatcher.h>
+#include <ZEngine/Core/VFS/VFSWatchEventQueue.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <gtest/gtest.h>
+#include <array>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -100,6 +102,49 @@ protected:
 
     MemoryManager m_manager;
 };
+
+TEST_F(VFSFileWatcherTest, NativeQueueReportsOverflowAndKeepsLaterEventsForTheNextPoll)
+{
+    VFSWatchEventQueue queue = {};
+    ASSERT_TRUE(queue.Initialize(&m_manager.MainArena, 2));
+    const auto used = m_manager.MainArena.m_current_offset;
+    queue.Push(MakeEvent("/one", WatchEventKind::Created));
+    queue.Push(MakeEvent("/two", WatchEventKind::Modified));
+    queue.Push(MakeEvent("/lost", WatchEventKind::Deleted));
+    queue.Push(MakeEvent("/also-lost", WatchEventKind::Modified));
+    struct Output
+    {
+        VFSWatchEventQueue*          Queue    = nullptr;
+        std::array<VFSWatchEvent, 4> Events   = {};
+        size_t                       Count    = 0;
+        bool                         Injected = false;
+    } output           = {&queue};
+    const auto receive = +[](void* context, const VFSWatchEvent& event) {
+        auto& out               = *static_cast<Output*>(context);
+        out.Events[out.Count++] = event;
+        if (!out.Injected)
+        {
+            out.Injected = true;
+            out.Queue->Push(MakeEvent("/after-drain", WatchEventKind::Created));
+        }
+    };
+    queue.Drain(receive, &output);
+    ASSERT_EQ(output.Count, 3u);
+    EXPECT_STREQ(output.Events[0].Path, "/one");
+    EXPECT_STREQ(output.Events[1].Path, "/two");
+    EXPECT_EQ(output.Events[2].Kind, WatchEventKind::Overflow);
+    output.Count = 0;
+    queue.Drain(receive, &output);
+    ASSERT_EQ(output.Count, 1u);
+    EXPECT_STREQ(output.Events[0].Path, "/after-drain");
+    EXPECT_EQ(m_manager.MainArena.m_current_offset, used);
+}
+
+TEST_F(VFSFileWatcherTest, NativeQueueRefusesInsufficientArenaWithoutStarting)
+{
+    VFSWatchEventQueue queue = {};
+    EXPECT_FALSE(queue.Initialize(&m_manager.MainArena, VFSWatchEventQueue::MaxEvents));
+}
 
 TEST_F(VFSFileWatcherTest, DebounceBurstCollapses)
 {

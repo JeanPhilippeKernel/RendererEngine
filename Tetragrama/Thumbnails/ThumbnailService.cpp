@@ -24,20 +24,36 @@ namespace Tetragrama::Thumbnails
     {
         if (Cancelled.load(std::memory_order_acquire) || !Assets->Registry)
             return false;
+        ZEngine::Managers::AssetManager::SourceRead source_read = {};
+        if (!Assets->TryBeginSourceRead(&source_read))
+        {
+            // Backpressure is retryable; do not mark the card as failed.
+            Cancelled.store(true, std::memory_order_release);
+            return false;
+        }
         ZEngine::Core::VFS::AssetRecordSnapshot current{};
         if (!Assets->Registry->TryReadRecord(Record.Record.UUID, &current) || !IsPreviewable(current))
             return false;
         if (current.Record.Type != Record.Record.Type || current.Record.Path != Record.Record.Path || current.Record.Meta.SourceHash != Record.Record.Meta.SourceHash)
             return false;
         if (current.Record.Type == ZEngine::Managers::AssetType::MESH)
-            return Assets->LoadMeshAsset(*VFS, current.Record.UUID, {}, &Cancelled).Succeeded();
+        {
+            const auto result = Assets->LoadMeshAsset(*VFS, current.Record.UUID, {}, &Cancelled);
+            if (result.Failed() && (result.Error() == ZEngine::Core::VFS::VFSError::AlreadyExists || result.Error() == ZEngine::Core::VFS::VFSError::Cancelled))
+            {
+                Cancelled.store(true, std::memory_order_release);
+            }
+            return result.Succeeded();
+        }
         if (current.Record.Type != ZEngine::Managers::AssetType::MATERIAL)
             return false;
 
         // Each fixed load slot reuses its own transient material storage. Only
         // the worker touches it; deinitialization releases it after pool join.
         if (!Scratch.m_memory)
-            Scratch.Initialize(ZMega(4), 0, "Thumbnail/MaterialRead");
+        {
+            Scratch.Initialize(MaterialScratchBytes, 0, "Thumbnail/MaterialRead");
+        }
         if (!Scratch.m_memory)
             return false;
         Scratch.Clear();
@@ -65,6 +81,10 @@ namespace Tetragrama::Thumbnails
             uint32_t draws = 0;
             if (record.Record.Type == AssetType::MESH ? assets->TryGetMeshDrawCount(record.Record.UUID, &draws) : assets->UUIDToMaterialSlot.contains(record.Record.UUID))
                 return true;
+            if (assets->SourceLoadsPausedLocked())
+            {
+                return false;
+            }
         }
         AssetLoad* available = nullptr;
         for (auto& work : m_asset_loads)

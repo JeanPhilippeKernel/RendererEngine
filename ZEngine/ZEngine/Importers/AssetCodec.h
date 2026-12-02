@@ -185,6 +185,9 @@ namespace ZEngine::Importers::AssetCodec
     void                                     DeserializeMaterialAssetFile(Core::Memory::ArenaAllocator* arena, const char* asset_file, AssetMaterial& material);
     // Bounded source-compatible read. Refusal preserves output and arena offset.
     [[nodiscard]] Core::VFS::VFSResult<void> TryDeserializeMaterialAssetFile(Core::Memory::ArenaAllocator* arena, const char* asset_file, AssetMaterial& material, const uuids::uuid& expected_uuid = {});
+    // Decode an already captured byte snapshot. Failure preserves output and
+    // arena offset; the caller retains exclusive access to the input bytes.
+    [[nodiscard]] Core::VFS::VFSResult<void> ReadMaterialAssetBytes(Core::Memory::ArenaAllocator* arena, Core::Containers::ArrayView<const uint8_t> bytes, AssetMaterial& material, const uuids::uuid& expected_uuid = {});
 
     void                                     DeserializeTextureAssetFile(Core::Memory::ArenaAllocator* arena, const char* asset_file, Core::Containers::Array<AssetTexture>& textures);
 

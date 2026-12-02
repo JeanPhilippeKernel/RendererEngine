@@ -1,4 +1,5 @@
 #pragma once
+#include <ZEngine/Core/Memory/NativePages.h>
 #include <ZEngine/Core/Memory/SlabAllocationRoute.h>
 #include <ZEngine/ECS/ActorManager.h>
 #include <ZEngine/ECS/Scene.h>
@@ -20,7 +21,7 @@ namespace ZEngine::ECS
     /// Stable-address engine owner, transferable through unique ownership. No
     /// editor path, UI policy, active engine binding or GPU residency is implied.
     /// The storage lease outlives actors, ECS, document and their borrowed views.
-    class SceneInstance final
+    class SceneInstance final : public Core::Memory::NativePageObject<SceneInstance>
     {
     public:
         ~SceneInstance();
@@ -35,6 +36,12 @@ namespace ZEngine::ECS
         /// Success takes the document; failure preserves it and requires discard
         /// of this unpublished instance. Never fabricates actors or invokes OnCreate.
         [[nodiscard]] bool        Populate(SceneDocument&& document, const SceneComponentSchemaRegistry& schemas, SceneDiagnostics* diagnostics);
+
+        /// @brief Capture an independent in-memory authoring snapshot into this owner.
+        /// @details The caller must freeze authoring while this synchronous capture
+        /// runs. The finite workspace is reserved inside this instance's storage;
+        /// failure requires discarding the unpublished instance.
+        [[nodiscard]] bool        CaptureAuthoring(const Scene& source, const SceneDocumentSettingsView& settings, const SceneComponentSchemaRegistry& schemas, size_t working_bytes, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits = {});
 
         /// Exclusive unpublished-owner path. Input, libyaml, migrations, decoded
         /// tree and fixed codec scratch share one slab carved from the lease.
@@ -99,7 +106,15 @@ namespace ZEngine::ECS
         {
             return m_commands;
         }
+        [[nodiscard]] const WorldCommands& Commands() const noexcept
+        {
+            return m_commands;
+        }
         [[nodiscard]] WorldTick& Tick() noexcept
+        {
+            return m_tick;
+        }
+        [[nodiscard]] const WorldTick& Tick() const noexcept
         {
             return m_tick;
         }
@@ -111,6 +126,10 @@ namespace ZEngine::ECS
         {
             return m_source_assets;
         }
+        [[nodiscard]] const Managers::AssetCacheLease& SourceAssets() const noexcept
+        {
+            return m_source_assets;
+        }
 
     private:
         enum class OwnedDocumentKind : uint8_t
@@ -118,6 +137,7 @@ namespace ZEngine::ECS
             None,
             Source,
             Cooked,
+            Captured,
         };
         SceneInstance() = default;
         [[nodiscard]] bool                PopulateDocument(const SceneDocument& document, const SceneComponentSchemaRegistry& schemas, SceneDiagnostics* diagnostics);

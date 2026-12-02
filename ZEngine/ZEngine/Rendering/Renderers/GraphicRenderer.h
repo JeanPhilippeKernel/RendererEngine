@@ -76,32 +76,34 @@ namespace ZEngine::Rendering::Renderers
         GraphicRenderer();
         ~GraphicRenderer();
 
-        void                                   Initialize(Hardwares::VulkanDevicePtr device) override;
-        void                                   Deinitialize() override;
+        void                                                           Initialize(Hardwares::VulkanDevicePtr device) override;
+        void                                                           Deinitialize() override;
         /// Release explicit CPU binding owners before RRM shutdown, after the
         /// render thread has joined. Does not discard accepted GPU use gates.
-        void                                   ReleaseSceneResourceBindingsAfterReadersJoined();
-        Hardwares::CommandBuffer*              DrawScene(uint8_t frame_index, uint8_t thread_index, Hardwares::CommandBufferPtr const cb, const Cameras::CameraFrameData& camera, const Scenes::PreparedSceneFrame* initial_frame = nullptr);
+        void                                                           ReleaseSceneResourceBindingsAfterReadersJoined();
+        Hardwares::CommandBuffer*                                      DrawScene(uint8_t frame_index, uint8_t thread_index, Hardwares::CommandBufferPtr const cb, const Cameras::CameraFrameData& camera, const Scenes::PreparedSceneFrame* initial_frame = nullptr);
         /// @brief Accepts an immutable main-thread sky snapshot carried by the frame mailbox.
-        bool                                   HasPreparedSceneTargets(RenderResourceManager::SceneResourcePreparationId resources, uint32_t width, uint32_t height) const;
-        bool                                   ApplySkyConfig(const Scenes::SkyConfig& sky, const Scenes::SkyCelestialLight& celestial_light, uint64_t revision, uint64_t scene_generation = 0, RenderResourceManager::SceneResourcePreparationId resources = {});
+        bool                                                           HasPreparedSceneTargets(RenderResourceManager::SceneResourcePreparationId resources, uint32_t width, uint32_t height);
+        bool                                                           ApplySkyConfig(const Scenes::SkyConfig& sky, const Scenes::SkyCelestialLight& celestial_light, uint64_t revision, uint64_t scene_generation = 0, RenderResourceManager::SceneResourcePreparationId resources = {});
         /// @brief Nonblocking render-owner pump, including skipped/minimized frames.
-        void                                   PollSceneEnvironmentPreparations();
+        void                                                           PollSceneEnvironmentPreparations();
+        /// Render-owner refresh of an unpublished retained return bank.
+        [[nodiscard]] RenderResourceManager::SceneViewRefreshAdmission BeginSharedSceneViewRefresh(RenderResourceManager::SceneResourcePreparationId, const Scenes::SceneInitialView&);
         /// @brief Pins the published environment and selects it for this immutable camera frame.
-        void                                   BeginSkyFrame(const Cameras::CameraFrameData& camera);
-        void                                   ApplyGridConfig(const Scenes::SceneGridRenderSnapshot& cfg);
-        void                                   ApplyGridLabels(const GridLabelFrameData& frame);
-        void                                   ApplyGizmo(const GizmoFrameData& frame);
+        void                                                           BeginSkyFrame(const Cameras::CameraFrameData& camera);
+        void                                                           ApplyGridConfig(const Scenes::SceneGridRenderSnapshot& cfg);
+        void                                                           ApplyGridLabels(const GridLabelFrameData& frame);
+        void                                                           ApplyGizmo(const GizmoFrameData& frame);
         /// @brief Enables the outline only for the immutable mailbox frame that owns its token states.
-        void                                   ApplySelectionOutline(bool enabled);
+        void                                                           ApplySelectionOutline(bool enabled);
         /// @brief Configures an optional one-pixel object-ID readback for the next frame.
-        void                                   RequestObjectIdPick(const ObjectIdPickRequest& request);
-        void                                   RequestSceneColorCapture(RGReadbackFn complete, RGReadbackCancelFn cancelled, void* context);
+        void                                                           RequestObjectIdPick(const ObjectIdPickRequest& request);
+        void                                                           RequestSceneColorCapture(RGReadbackFn complete, RGReadbackCancelFn cancelled, void* context);
         /// @brief Returns the stable frame-color texture used by UI viewport widgets.
-        Textures::TextureHandle                GetFrameOutput();
+        Textures::TextureHandle                                        GetFrameOutput();
         /// @brief Returns a coherent renderer-memory snapshot for a non-render-thread UI reader.
-        [[nodiscard]] RendererMemoryStatistics GetMemoryStatistics() const;
-        AssetPreviewPass*                      GetAssetPreviews() const
+        [[nodiscard]] RendererMemoryStatistics                         GetMemoryStatistics() const;
+        AssetPreviewPass*                                              GetAssetPreviews() const
         {
             return m_asset_preview_pass;
         }
@@ -111,13 +113,15 @@ namespace ZEngine::Rendering::Renderers
         bool SubmitSkySnapshot(const Scenes::SkyConfig& sky, const Scenes::SkyCelestialLight& celestial_light, uint64_t revision, Scenes::SkyEnvironmentPublication publication, const RenderResourceManager::SceneEnvironmentPreparation* preparation = nullptr);
         void ReleaseSceneEnvironmentPreparation();
         void EndScenePipelinePreparation();
+        void PollSharedSceneEnvironmentPreparation(RenderResourceManager&);
+        void ReleaseSharedSceneEnvironmentPreparation();
         enum class SceneTextureSourceState : uint8_t
         {
             Pending,
             Ready,
             Failed,
         };
-        SceneTextureSourceState                                 PrepareSceneGridLabelFont(const Scenes::PreparedSceneFrame& frame, bool* enabled);
+        SceneTextureSourceState                                 PrepareSceneGridLabelFont(const Scenes::PreparedSceneFrame& frame, bool* enabled, RenderResourceManager::TextureVersionPin& retained);
         SceneTextureSourceState                                 PrepareSceneTextureSources(const Scenes::SkyEnvironmentSnapshot& snapshot, const Scenes::SkyConfig& config);
         void                                                    FinishSkyFrameRecording(bool recorded);
         void                                                    PublishFrameOutput(Textures::TextureHandle output);
@@ -169,11 +173,23 @@ namespace ZEngine::Rendering::Renderers
         RGScenePipelinePreparationState                         m_scene_pipeline_state                     = RGScenePipelinePreparationState::Idle;
         uint64_t                                                m_scene_pipeline_generation                = 0;
         bool                                                    m_scene_pipeline_active                    = false;
+        uint32_t                                                m_active_scene_preparation_bank            = 0;
         std::array<RenderResourceManager::TextureVersionPin, 6> m_scene_texture_sources                    = {};
         bool                                                    m_scene_texture_sources_ready              = false;
         RenderResourceManager::TextureVersionPin                m_scene_grid_font_source                   = {};
         RenderResourceManager::SceneResourceLease               m_scene_sky_lease                          = {};
         RenderResourceManager::SceneResourcePreparationId       m_scene_sky_id                             = {};
+        RenderResourceManager::SceneResourceLease               m_shared_scene_sky_lease                   = {};
+        RenderResourceManager::SceneResourcePreparationId       m_shared_scene_sky_id                      = {};
+        RenderResourceManager::SceneResourcePreparationId       m_shared_scene_source_id                   = {};
+        Scenes::SkyEnvironment::SnapshotPin                     m_shared_scene_sky_pin                     = {};
+        std::array<RenderResourceManager::TextureVersionPin, 6> m_shared_scene_texture_sources             = {};
+        RenderResourceManager::TextureVersionPin                m_shared_scene_grid_font_source            = {};
+        RGScenePipelinePreparationState                         m_shared_scene_pipeline_state              = RGScenePipelinePreparationState::Idle;
+        bool                                                    m_shared_scene_pipeline_active             = false;
+        bool                                                    m_shared_scene_source_activated            = false;
+        bool                                                    m_shared_scene_refreshing                  = false;
+        bool                                                    m_shared_scene_refresh_failed              = false;
         uint64_t                                                m_scene_sky_revision                       = 0;
         uint64_t                                                m_sky_revision_sequence                    = 0;
         uint64_t                                                m_presented_scene_generation               = 0;

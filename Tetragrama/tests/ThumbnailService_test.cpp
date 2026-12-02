@@ -46,7 +46,7 @@ namespace Tetragrama::Thumbnails
         }
         static uint32_t AssetLoadLimit()
         {
-            return Tetragrama::Thumbnails::ThumbnailService::kMaxAssetLoads;
+            return Tetragrama::Thumbnails::ThumbnailService::MaxAssetLoads;
         }
         static const void* MaterialScratch(const Tetragrama::Thumbnails::ThumbnailService& service)
         {

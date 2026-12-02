@@ -1,7 +1,10 @@
 #include <ZEngine/ECS/Components/TransformComponent.h>
+#include <ZEngine/ECS/RuntimeWorldServices.h>
+#include <ZEngine/ECS/SceneInstance.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Engine/FixedTimestepAccumulator.h>
 #include <gtest/gtest.h>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -14,20 +17,31 @@ namespace
 {
     struct SimulationApplication : Applications::GameApplication
     {
-        bool Enabled = true;
-        void OverrideWindowConfiguration() override {}
-        void OnInitializing() override {}
-        void OnInitialized() override {}
-        void OnEvent(Core::CoreEvent&) override {}
-        void OnUpdate(float) override {}
-        void OnPreRender() override {}
-        void OnPostRender() override {}
-        void OnRenderUI() override {}
-        void OnClosing() override {}
-        void OnClosed() override {}
-        bool ShouldSimulate() const override
+        bool     Enabled        = true;
+        bool     StepRequested  = false;
+        uint32_t CompletedSteps = 0;
+        void     OverrideWindowConfiguration() override {}
+        void     OnInitializing() override {}
+        void     OnInitialized() override {}
+        void     OnEvent(Core::CoreEvent&) override {}
+        void     OnUpdate(float) override {}
+        void     OnPreRender() override {}
+        void     OnPostRender() override {}
+        void     OnRenderUI() override {}
+        void     OnClosing() override {}
+        void     OnClosed() override {}
+        bool     ShouldSimulate() const override
         {
             return Enabled;
+        }
+        bool ShouldStepSimulation() const override
+        {
+            return StepRequested;
+        }
+        void OnSingleSimulationStepCompleted() override
+        {
+            StepRequested = false;
+            ++CompletedSteps;
         }
     };
 
@@ -36,6 +50,17 @@ namespace
         uint32_t Steps  = 0;
         float    LastDt = 0.f;
     };
+
+    struct RebindingProbe
+    {
+        EngineContext*                    Context     = nullptr;
+        Scene*                            World       = nullptr;
+        WorldTick*                        Tick        = nullptr;
+        WorldCommands*                    Commands    = nullptr;
+        ActorManager*                     Actors      = nullptr;
+        Timing::FixedTimestepAccumulator* Accumulator = nullptr;
+    };
+    RebindingProbe* g_rebinding_probe = nullptr;
 
     struct SimulationActor : Actor
     {
@@ -80,7 +105,12 @@ namespace
         SimulationApplication            App      = {};
         std::unique_ptr<EngineContext>   Context  = {};
         Timing::FixedTimestepAccumulator Accumulator{};
-        EntityID                         Entity = {};
+        EntityID                         Entity          = {};
+        Core::Memory::ArenaAllocator     RuntimeArena    = {};
+        PaddedAtomic<bool>               RuntimeOccupied = {};
+        SceneStorageSlot                 RuntimeSlot     = {};
+        std::unique_ptr<SceneInstance>   Runtime         = {};
+        RuntimeWorldServices             Services        = {};
 
         void                             SetUp() override
         {
@@ -106,6 +136,12 @@ namespace
         }
         void TearDown() override
         {
+            if (Runtime)
+            {
+                Context->RuntimeServices = nullptr;
+                (void) Services.Release();
+                Runtime.reset();
+            }
             Commands.Clear();
             Actors.Shutdown();
             World.Shutdown();
@@ -129,8 +165,171 @@ namespace
         {
             return Engine::AdvanceSimulation(*Context, Accumulator, dt);
         }
+        bool CreateRuntime()
+        {
+            Memory.MainArena.CreateSubArena(ZMega(16), &RuntimeArena, "RuntimeWorldServicesTest");
+            RuntimeSlot                   = {&RuntimeArena, &RuntimeOccupied};
+            SceneStorageLease lease       = {};
+            SceneDiagnostics  diagnostics = {};
+            return SceneStorageLease::Acquire({&RuntimeSlot, 1}, &lease) && SceneInstance::Create(std::move(lease), &Runtime, &diagnostics);
+        }
+        bool ActivateRuntime()
+        {
+            ScenePublication::Transition transition = {};
+            if (!Context->ScenePublication.TryBegin(Context->ScenePublication.Generation(), &transition))
+            {
+                return false;
+            }
+            Context->Scene           = &Runtime->World();
+            Context->WorldTick       = &Runtime->Tick();
+            Context->WorldCommands   = &Runtime->Commands();
+            Context->ActorManager    = &Runtime->Actors();
+            Context->RuntimeServices = &Services;
+            transition.Publish();
+            return true;
+        }
     };
 } // namespace
+
+TEST_F(ApplicationSimulationTest, PreparedRuntimeServicesExecuteOnlyOnThePublishedWorldInOrder)
+{
+    ASSERT_TRUE(CreateRuntime());
+    const auto runtime_entity = Runtime->World().CreateEntity();
+    Runtime->World().AddComponent<SimulationMarker>(runtime_entity, {});
+    const std::array<SystemFn, 2> systems = {
+        +[](Scene& world, float, WorldCommands&) { world.ForEach<SimulationMarker>([](EntityID, SimulationMarker& marker) { marker.Steps += 2; }); },
+        +[](Scene& world, float, WorldCommands& commands) {
+            world.ForEach<SimulationMarker>([&](EntityID id, SimulationMarker& marker) {
+                marker.Steps *= 3;
+                commands.AddComponent<TransformComponent>(id, {});
+            });
+        }};
+    ASSERT_TRUE(Context->RuntimeSystems.Register(systems[0]));
+    ASSERT_TRUE(Context->RuntimeSystems.Register(systems[1]));
+    ASSERT_TRUE(Context->RuntimeSystems.Seal(4));
+    EXPECT_FALSE(Context->RuntimeSystems.Register(systems[0]));
+    EXPECT_FALSE(Context->RuntimeSystems.Seal(4));
+    EXPECT_FALSE(Context->RuntimeSystems.Matches(systems, 3));
+    std::atomic<bool> foreign_access = true;
+    std::thread       other([&] { foreign_access.store(Context->RuntimeSystems.Sealed(), std::memory_order_release); });
+    other.join();
+    EXPECT_FALSE(foreign_access.load(std::memory_order_acquire));
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, systems, 4));
+    EXPECT_TRUE(Services.MatchesCatalog(Context->RuntimeSystems));
+    RuntimeSystemCatalog different = {};
+    ASSERT_TRUE(different.Register(systems[1]));
+    ASSERT_TRUE(different.Register(systems[0]));
+    ASSERT_TRUE(different.Seal(4));
+    EXPECT_FALSE(Services.MatchesCatalog(different));
+    EXPECT_TRUE(Services.PreparedFor(*Context, *Runtime, Context->ScenePublication.Generation() + 1));
+    EXPECT_FALSE(Services.PreparedFor(*Context, *Runtime, Context->ScenePublication.Generation()));
+    EXPECT_EQ(World.GetComponent<SimulationMarker>(Entity)->Steps, 0u);
+    EXPECT_EQ(Runtime->World().GetComponent<SimulationMarker>(runtime_entity)->Steps, 0u);
+    ASSERT_TRUE(ActivateRuntime());
+    EXPECT_FALSE(Services.PreparedFor(*Context, *Runtime, Context->ScenePublication.Generation()));
+    App.Enabled       = false;
+    App.StepRequested = true;
+    EXPECT_FLOAT_EQ(Advance(0.f), 1.f);
+    EXPECT_EQ(Runtime->World().GetComponent<SimulationMarker>(runtime_entity)->Steps, 6u);
+    EXPECT_TRUE(Runtime->World().HasComponent<TransformComponent>(runtime_entity));
+    EXPECT_EQ(World.GetComponent<SimulationMarker>(Entity)->Steps, 0u);
+    EXPECT_EQ(App.CompletedSteps, 1u);
+    EXPECT_FALSE(Services.Failed());
+    EXPECT_FALSE(Services.Release());
+}
+
+TEST_F(ApplicationSimulationTest, RuntimeCommandSaturationNeverFlushesAPartialBatch)
+{
+    ASSERT_TRUE(CreateRuntime());
+    const auto                    runtime_entity = Runtime->World().CreateEntity();
+    const std::array<SystemFn, 1> systems        = {+[](Scene&, float, WorldCommands& commands) {
+        commands.SpawnEntity();
+        commands.SpawnEntity();
+    }};
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, systems, 1));
+    ASSERT_TRUE(ActivateRuntime());
+    App.Enabled       = false;
+    App.StepRequested = true;
+    EXPECT_FLOAT_EQ(Advance(0.f), 1.f);
+    EXPECT_TRUE(Services.Failed());
+    EXPECT_TRUE(Runtime->World().IsAlive(runtime_entity));
+    EXPECT_EQ(Runtime->World().AliveCount(), 1u);
+    EXPECT_TRUE(World.IsAlive(Entity));
+    EXPECT_EQ(App.CompletedSteps, 0u);
+    EXPECT_TRUE(App.StepRequested);
+    // A failed command batch must not prevent Stop from reclaiming the world.
+    // Release discards the unflushed commands after the world is unbound.
+    EXPECT_TRUE(Services.QuiescentForStop(*Context, *Runtime));
+    Context->SimulationInProgress = true;
+    EXPECT_FALSE(Services.QuiescentForStop(*Context, *Runtime));
+    Context->SimulationInProgress = false;
+    Context->Scene                = &World;
+    EXPECT_FALSE(Services.QuiescentForStop(*Context, *Runtime));
+    Context->Scene           = &Runtime->World();
+    Context->RuntimeServices = nullptr;
+    EXPECT_TRUE(Services.Release());
+    EXPECT_TRUE(Runtime->Commands().IsEmpty());
+    EXPECT_FALSE(Runtime->Commands().IsBounded());
+    EXPECT_EQ(Runtime->World().AliveCount(), 1u);
+}
+
+TEST_F(ApplicationSimulationTest, RuntimeServiceRejectsInvalidPreparationWithoutRunningCallbacks)
+{
+    ASSERT_TRUE(CreateRuntime());
+    const std::array<SystemFn, 1> systems = {nullptr};
+    EXPECT_FALSE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, systems, 1));
+    EXPECT_FALSE(Runtime->Commands().IsBounded());
+    const std::array<SystemFn, 1> valid = {+[](Scene&, float, WorldCommands&) {}};
+    EXPECT_FALSE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation(), valid, 1));
+    EXPECT_FALSE(Runtime->Commands().IsBounded());
+}
+
+TEST_F(ApplicationSimulationTest, RuntimeRejectsDeferredSpawnCallbacksBeforeFlushing)
+{
+    ASSERT_TRUE(CreateRuntime());
+    uint32_t         callbacks            = 0;
+    static uint32_t* callback_count       = nullptr;
+    callback_count                        = &callbacks;
+    const std::array<SystemFn, 1> systems = {+[](Scene&, float, WorldCommands& commands) { commands.SpawnEntity({callback_count, [](void* context, EntityID) { ++*static_cast<uint32_t*>(context); }}); }};
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, systems, 2));
+    ASSERT_TRUE(ActivateRuntime());
+    App.Enabled       = false;
+    App.StepRequested = true;
+    EXPECT_FLOAT_EQ(Advance(0.f), 1.f);
+    EXPECT_TRUE(Services.Failed());
+    EXPECT_EQ(Runtime->World().AliveCount(), 0u);
+    EXPECT_EQ(callbacks, 0u);
+    EXPECT_EQ(App.CompletedSteps, 0u);
+    callback_count = nullptr;
+}
+
+TEST_F(ApplicationSimulationTest, RuntimeBindingChangesAndRecursiveAdvanceCannotFlushIntoAuthoring)
+{
+    ASSERT_TRUE(CreateRuntime());
+    const auto runtime_entity = Runtime->World().CreateEntity();
+    Commands.DestroyEntity(Entity);
+    RebindingProbe probe                  = {Context.get(), &World, &Tick, &Commands, &Actors, &Accumulator};
+    g_rebinding_probe                     = &probe;
+    const std::array<SystemFn, 1> systems = {+[](Scene& world, float dt, WorldCommands& commands) {
+        world.ForEachEntity([&](EntityID id) { commands.DestroyEntity(id); });
+        auto& probe                    = *g_rebinding_probe;
+        probe.Context->Scene           = probe.World;
+        probe.Context->WorldTick       = probe.Tick;
+        probe.Context->WorldCommands   = probe.Commands;
+        probe.Context->ActorManager    = probe.Actors;
+        probe.Context->RuntimeServices = nullptr;
+        (void) Engine::AdvanceSimulation(*probe.Context, *probe.Accumulator, dt);
+    }};
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, systems, 4));
+    ASSERT_TRUE(ActivateRuntime());
+    EXPECT_FLOAT_EQ(Advance(Accumulator.FixedDt()), 1.f);
+    EXPECT_TRUE(Services.Failed());
+    EXPECT_TRUE(World.IsAlive(Entity));
+    EXPECT_TRUE(Runtime->World().IsAlive(runtime_entity));
+    EXPECT_FALSE(Commands.IsEmpty());
+    EXPECT_EQ(Accumulator.StepCount(), 0u);
+    g_rebinding_probe = nullptr;
+}
 
 TEST_F(ApplicationSimulationTest, RuntimeApplicationsSimulateByDefault)
 {
@@ -214,6 +413,110 @@ TEST_F(ApplicationSimulationTest, ResumeDoesNotAccumulatePausedTimeOrRetainAFrac
     EXPECT_EQ(Accumulator.StepCount(), 0u);
     EXPECT_NEAR(Advance(.75f * dt), .25f, 1.e-5f);
     EXPECT_EQ(Accumulator.StepCount(), 1u);
+}
+
+TEST_F(ApplicationSimulationTest, PausedSingleStepRunsExactlyOneFullWaveAndDiscardsWallTime)
+{
+    const auto handle = Actors.Create<SimulationActor>();
+    auto*      actor  = static_cast<SimulationActor*>(Actors.Access(handle));
+    (void) Tick.RegisterSystem(
+        [](Scene& world, float, WorldCommands& commands) {
+            world.ForEach<TransformComponent>([&](EntityID entity, TransformComponent& transform) {
+                transform.Position.x += 3.f;
+                if (!world.HasComponent<SimulationMarker>(entity))
+                {
+                    commands.AddComponent<SimulationMarker>(entity, {});
+                }
+            });
+        },
+        {.ReadMask = MaskBit(ComponentTypeOf<SimulationMarker>()), .WriteMask = MaskBit(ComponentTypeOf<TransformComponent>()), .UsesCommands = true});
+    Tick.Commit();
+    App.Enabled       = false;
+    App.StepRequested = true;
+    Accumulator.Accumulate(.75f * Accumulator.FixedDt());
+    EXPECT_FLOAT_EQ(Advance(3600.f), 1.f);
+    EXPECT_EQ(actor->Steps, 1u);
+    EXPECT_TRUE(actor->SawCommand);
+    EXPECT_EQ(Accumulator.StepCount(), 1u);
+    EXPECT_FLOAT_EQ(Accumulator.Alpha(), 0.f);
+    EXPECT_EQ(App.CompletedSteps, 1u);
+    EXPECT_FALSE(App.StepRequested);
+    const auto* transform = World.GetComponent<TransformComponent>(actor->GetEntityID());
+    EXPECT_FLOAT_EQ(transform->PreviousPosition.x, 3.f);
+    EXPECT_FLOAT_EQ(transform->PreviousPosition.y, 2.f);
+    EXPECT_FLOAT_EQ(Advance(100.f), 1.f);
+    EXPECT_EQ(actor->Steps, 1u);
+    App.Enabled = true;
+    EXPECT_NEAR(Advance(.5f * Accumulator.FixedDt()), .5f, 1.e-5f);
+    EXPECT_EQ(actor->Steps, 1u);
+}
+
+TEST_F(ApplicationSimulationTest, SingleStepRemainsPendingUntilWorldAndPublicationAreReady)
+{
+    RegisterSystem();
+    App.Enabled            = false;
+    App.StepRequested      = true;
+    Context->WorldCommands = nullptr;
+    EXPECT_FLOAT_EQ(Advance(1.f), 1.f);
+    EXPECT_TRUE(App.StepRequested);
+    EXPECT_EQ(App.CompletedSteps, 0u);
+    Context->WorldCommands = &Commands;
+    {
+        ScenePublication::Transition transition = {};
+        ASSERT_TRUE(Context->ScenePublication.TryBegin(Context->ScenePublication.Generation(), &transition));
+        EXPECT_FLOAT_EQ(Advance(1.f), 1.f);
+        EXPECT_TRUE(App.StepRequested);
+        EXPECT_EQ(World.GetComponent<SimulationMarker>(Entity)->Steps, 0u);
+    }
+    EXPECT_FLOAT_EQ(Advance(0.f), 1.f);
+    EXPECT_FALSE(App.StepRequested);
+    EXPECT_EQ(App.CompletedSteps, 1u);
+    EXPECT_EQ(World.GetComponent<SimulationMarker>(Entity)->Steps, 1u);
+}
+
+TEST_F(ApplicationSimulationTest, SingleStepCompletesForAnIdleWorld)
+{
+    App.Enabled       = false;
+    App.StepRequested = true;
+    EXPECT_FLOAT_EQ(Advance(0.f), 1.f);
+    EXPECT_EQ(App.CompletedSteps, 1u);
+    EXPECT_EQ(Accumulator.StepCount(), 1u);
+    EXPECT_FALSE(App.StepRequested);
+}
+
+TEST_F(ApplicationSimulationTest, SingleStepTouchesOnlyTheBoundRuntimeWorld)
+{
+    Scene         runtime          = {};
+    WorldTick     runtime_tick     = {};
+    WorldCommands runtime_commands = {};
+    ActorManager  runtime_actors   = {};
+    runtime.Initialize(&Memory.MainArena);
+    runtime_tick.Initialize(&Memory.MainArena);
+    runtime_commands.Initialize(&Memory.MainArena);
+    runtime_actors.Initialize(&Memory.MainArena, runtime);
+    const auto runtime_entity = runtime.CreateEntity();
+    runtime.AddComponent<TransformComponent>(runtime_entity, {});
+    (void) runtime_tick.RegisterSystem([](Scene& scene, float, WorldCommands&) { scene.ForEach<TransformComponent>([](EntityID, TransformComponent& value) { value.Position.x += 1.f; }); }, {.WriteMask = MaskBit(ComponentTypeOf<TransformComponent>())});
+    runtime_tick.Commit();
+    Commands.DestroyEntity(Entity);
+    Context->Scene         = &runtime;
+    Context->WorldTick     = &runtime_tick;
+    Context->WorldCommands = &runtime_commands;
+    Context->ActorManager  = &runtime_actors;
+    App.Enabled            = false;
+    App.StepRequested      = true;
+    EXPECT_FLOAT_EQ(Advance(0.f), 1.f);
+    EXPECT_FLOAT_EQ(runtime.GetComponent<TransformComponent>(runtime_entity)->Position.x, 1.f);
+    EXPECT_TRUE(World.IsAlive(Entity));
+    EXPECT_FLOAT_EQ(World.GetComponent<TransformComponent>(Entity)->Position.x, 4.f);
+    EXPECT_FALSE(Commands.IsEmpty());
+    Context->Scene         = &World;
+    Context->WorldTick     = &Tick;
+    Context->WorldCommands = &Commands;
+    Context->ActorManager  = &Actors;
+    runtime_commands.Clear();
+    runtime_actors.Shutdown();
+    runtime.Shutdown();
 }
 
 TEST_F(ApplicationSimulationTest, RuntimeStepFlushesCommandsBeforeActorsAndSnapshotsAfterActors)

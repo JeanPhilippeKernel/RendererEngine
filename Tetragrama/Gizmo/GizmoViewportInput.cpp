@@ -106,20 +106,29 @@ namespace Tetragrama::Gizmo
         return session.OnOwnerThread() && Bound(ctx) && m_pointer_capture.Key && m_pointer_capture.Serial && ctx->ActiveKey == m_pointer_capture.Key && ctx->MousePressSerial[0] == m_pointer_capture.Serial && m_binding_revision == m_pointer_capture.BindingRevision && session.SceneEpoch() == m_pointer_capture.SceneEpoch && DragActive(session, m_pointer_capture.Mode, m_pointer_capture.Constraint) && OwnsDrag(session, m_pointer_capture.Mode, m_pointer_capture.Key, m_pointer_capture.Serial, m_pointer_capture.Constraint);
     }
 
+    void Viewport::RetireCancelledInteraction(EditorSession& session, UI::ZUIContext* ctx)
+    {
+        if (session.OnOwnerThread() && m_pointer_capture.Key && !session.Active())
+        {
+            RetirePointerCapture(session, ctx, ctx != nullptr);
+        }
+    }
+
     void Viewport::RetirePointerCapture(EditorSession& session, UI::ZUIContext* ctx, bool preserve_presentation)
     {
         if (ctx)
         {
             // Never erase a new widget's owner or a later physical press.
-            if (ctx->ActiveKey == m_pointer_capture.Key)
+            const bool same_press = ctx->MousePressSerial[0] == m_pointer_capture.Serial;
+            if (same_press && ctx->ActiveKey == m_pointer_capture.Key)
             {
                 ctx->ActiveKey = 0;
             }
-            if (ctx->HotKey == m_pointer_capture.Key)
+            if (same_press && ctx->HotKey == m_pointer_capture.Key)
             {
                 ctx->HotKey = 0;
             }
-            if (ctx->MousePressSerial[0] == m_pointer_capture.Serial)
+            if (same_press)
             {
                 ctx->MousePressed[0] = false;
             }

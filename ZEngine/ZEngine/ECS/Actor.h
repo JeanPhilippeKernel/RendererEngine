@@ -77,7 +77,10 @@ namespace ZEngine::ECS
     private:
         friend class ActorManager;
 
-        EntityID m_entity_id = INVALID_ENTITY;
-        Scene*   m_scene     = nullptr; // non-owning; set by ActorManager::Create
+        EntityID m_entity_id    = INVALID_ENTITY;
+        Scene*   m_scene        = nullptr; // non-owning; set by ActorManager::Create
+        // Explicit editor-only wrapper around an authored ECS entity. Such a
+        // wrapper has no runtime actor identity or lifecycle callbacks.
+        bool     m_editor_proxy = false;
     };
 } // namespace ZEngine::ECS

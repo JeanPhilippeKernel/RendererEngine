@@ -5,6 +5,7 @@
 #include <ZEngine/Core/VFS/IVFSFile.h>
 #include <ZEngine/Core/VFS/VFSPath.h>
 #include <cstdint>
+#include <utility>
 
 namespace ZEngine::Core::VFS
 {
@@ -109,10 +110,121 @@ namespace ZEngine::Core::VFS
         {
             return {};
         }
-        virtual void RecordImportPublicationArtifact(VFSImportPublication, const VFSPath&) {}
-        virtual void EndImportPublication(VFSImportPublication) {}
+        virtual void               RecordImportPublicationArtifact(VFSImportPublication, const VFSPath&) {}
+        virtual void               EndImportPublication(VFSImportPublication) {}
+
+        // Owner-thread watcher deferral. Unknown facades fail closed. Events
+        // observed during a lease remain pending until the owner releases it.
+        [[nodiscard]] virtual bool TryBeginWatchDeferral(uint64_t*) noexcept
+        {
+            return false;
+        }
+        [[nodiscard]] virtual bool WatchDeferralChanged(uint64_t) const noexcept
+        {
+            return true;
+        }
+        [[nodiscard]] virtual bool WatchDeferralOverflowed(uint64_t) const noexcept
+        {
+            return true;
+        }
+        // Recovery observation defers delivered events while a known loss is
+        // being reconciled. It does not fence native or debounced event queues.
+        [[nodiscard]] virtual bool TryBeginWatchRecoveryObservation(uint64_t*) noexcept
+        {
+            return false;
+        }
+        [[nodiscard]] virtual bool WatchRecoveryObservationChanged(uint64_t) const noexcept
+        {
+            return true;
+        }
+        [[nodiscard]] virtual bool WatchRecoveryObservationOverflowed(uint64_t) const noexcept
+        {
+            return true;
+        }
+        /// True when lost watcher events require a verified registry recovery.
+        /// A normal scan alone is not such proof.
+        [[nodiscard]] virtual bool WatchRecoveryRequired() const noexcept
+        {
+            return false;
+        }
+        virtual void EndWatchDeferral(uint64_t) noexcept {}
 
         virtual void Shutdown() = 0;
+    };
+
+    /// Exclusive owner-thread watcher lease. The context outlives the lease.
+    class VFSWatchDeferral final
+    {
+    public:
+        VFSWatchDeferral() = default;
+        ~VFSWatchDeferral()
+        {
+            Reset();
+        }
+        VFSWatchDeferral(const VFSWatchDeferral&)            = delete;
+        VFSWatchDeferral& operator=(const VFSWatchDeferral&) = delete;
+        VFSWatchDeferral(VFSWatchDeferral&& other) noexcept : m_context(std::exchange(other.m_context, nullptr)), m_id(std::exchange(other.m_id, 0)), m_recovery(std::exchange(other.m_recovery, false)) {}
+        VFSWatchDeferral& operator=(VFSWatchDeferral&& other) noexcept
+        {
+            if (this != &other)
+            {
+                Reset();
+                m_context  = std::exchange(other.m_context, nullptr);
+                m_id       = std::exchange(other.m_id, 0);
+                m_recovery = std::exchange(other.m_recovery, false);
+            }
+            return *this;
+        }
+        [[nodiscard]] bool TryAcquire(IVFSContext* context) noexcept
+        {
+            uint64_t id = 0;
+            if (m_context || !context || !context->TryBeginWatchDeferral(&id) || !id)
+            {
+                return false;
+            }
+            m_context = context;
+            m_id      = id;
+            return true;
+        }
+        [[nodiscard]] bool Changed() const noexcept
+        {
+            return !m_context || (m_recovery ? m_context->WatchRecoveryObservationChanged(m_id) : m_context->WatchDeferralChanged(m_id));
+        }
+        [[nodiscard]] bool Overflowed() const noexcept
+        {
+            return !m_context || (m_recovery ? m_context->WatchRecoveryObservationOverflowed(m_id) : m_context->WatchDeferralOverflowed(m_id));
+        }
+        [[nodiscard]] bool TryAcquireRecovery(IVFSContext* context) noexcept
+        {
+            uint64_t id = 0;
+            if (m_context || !context || !context->TryBeginWatchRecoveryObservation(&id) || !id)
+            {
+                return false;
+            }
+            m_context  = context;
+            m_id       = id;
+            m_recovery = true;
+            return true;
+        }
+        explicit operator bool() const noexcept
+        {
+            return m_context != nullptr;
+        }
+        void Reset() noexcept
+        {
+            if (m_context)
+            {
+                m_context->EndWatchDeferral(m_id);
+                m_context  = nullptr;
+                m_id       = 0;
+                m_recovery = false;
+            }
+        }
+
+    private:
+        IVFSContext* m_context  = nullptr;
+        uint64_t     m_id       = 0;
+        bool         m_recovery = false;
     };
 
 } // namespace ZEngine::Core::VFS

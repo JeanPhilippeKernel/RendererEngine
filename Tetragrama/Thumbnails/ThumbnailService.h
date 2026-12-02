@@ -26,6 +26,8 @@ namespace Tetragrama::Thumbnails
     ///          callbacks only enqueue invalidations for Update() to apply.
     struct ThumbnailService
     {
+        static constexpr uint32_t                   MaxAssetLoads        = 4;
+        static constexpr size_t                     MaterialScratchBytes = ZMega(4);
         void                                        Initialize(ZEngine::Core::VFS::AssetRegistry* registry, ZEngine::Rendering::RenderResourceManager* resource_manager, cstring project_root, ZEngine::Rendering::Renderers::AssetPreviewPass* previews = nullptr, ZEngine::Core::VFS::IVFSContext* vfs = nullptr);
         /// Worker pool must be joined before deinitialization/reinitialization.
         void                                        Deinitialize();
@@ -101,8 +103,7 @@ namespace Tetragrama::Thumbnails
         };
         // Separate leases survive entry eviction/cancellation until their workers
         // finish. Navigation cannot grow the number of concurrent CPU decodes.
-        static constexpr uint32_t        kMaxAssetLoads = 4;
-        AssetLoad                        m_asset_loads[kMaxAssetLoads]{};
+        AssetLoad                        m_asset_loads[MaxAssetLoads]{};
         ZEngine::Core::VFS::IVFSContext* m_vfs = nullptr;
         static bool                      SubmitAssetLoad(void*, void*, void (*)(void*));
         bool                             EnsureAssetLoaded(const ZEngine::Core::VFS::AssetRecordSnapshot&);

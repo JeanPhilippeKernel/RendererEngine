@@ -507,6 +507,23 @@ namespace ZEngine::Rendering::Renderers
         bool        Ready                                         = false;
     };
 
+    /// Stored for the inactive preparation bank. Live pass state remains in
+    /// RGPersistentPass so ordinary graph execution keeps its existing path.
+    struct RGInactiveScenePassPreparation
+    {
+        Pipelines::IPipeline*                 Pipeline           = nullptr;
+        RenderPasses::Attachment*             Attachment         = nullptr;
+        Pipelines::PSOPreparationState        PipelineState      = Pipelines::PSOPreparationState::Unavailable;
+        RenderPasses::PreparedDescriptorPass* Descriptors        = nullptr;
+        uint32_t                              DescriptorFrame    = 0;
+        bool                                  DescriptorsAdopted = false;
+        Buffers::FramebufferVNext*            Framebuffer        = nullptr;
+        RGPreparedSceneAttachments            Attachments        = {};
+        bool                                  AttachmentsAdopted = false;
+        RenderPasses::RenderPass*             Backend            = nullptr;
+        bool                                  BackendReady       = false;
+    };
+
     /// @brief State retained while individual frame graphs are rebuilt.
     struct RGPersistentPass
     {
@@ -532,6 +549,7 @@ namespace ZEngine::Rendering::Renderers
         bool                                  SceneAttachmentsAdopted      = false;
         RenderPasses::RenderPass*             PreparedSceneBackend         = nullptr;
         bool                                  SceneBackendReady            = false;
+        RGInactiveScenePassPreparation        InactiveScenePreparation     = {};
     };
 
     /// @brief Externally owned resource rebound into every frame graph.
@@ -768,6 +786,7 @@ namespace ZEngine::Rendering::Renderers
         friend struct ::RRMUploadBatchTestHelper;
 
         static constexpr uint32_t MaxScenePipelineVariants                     = 32;
+        static constexpr uint32_t ScenePreparationBankCount                    = 2;
 
         RenderGraph()                                                          = default;
         ~RenderGraph() override                                                = default;
@@ -826,6 +845,9 @@ namespace ZEngine::Rendering::Renderers
         void                                                      Initialize(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr data = nullptr);
         /// @brief Adds a persistent callback pass that is registered every graph frame.
         void                                                      AddCallbackPass(cstring pass_name, IRenderGraphCallbackPass* const cb, RGScenePipelineProfile scene_pipeline = {});
+        /// Switches only between frames, before either selected bank has been
+        /// activated. No allocation or GPU work occurs during the switch.
+        bool                                                      SelectScenePipelinePreparationBank(uint32_t bank) override;
         /// @brief Starts one render-owner preparation transaction, capped at 32 variants.
         /// Recipes are initialized once per persistent pass; no per-load arena is created.
         bool                                                      BeginScenePipelinePreparation(RGScenePipelineUsage usage) override;
@@ -889,19 +911,41 @@ namespace ZEngine::Rendering::Renderers
             Textures::TextureHandle                  Handle      = {};
             RenderResourceManager::TextureVersionPin Pin         = {};
         };
-        static constexpr uint32_t                                 SceneTargetCapacity                     = static_cast<uint32_t>(SceneRenderTarget::Count);
-        PreparedTarget                                            m_prepared_targets[SceneTargetCapacity] = {};
-        Scenes::SceneInitialView                                  m_prepared_target_view                  = {};
-        uint32_t                                                  m_prepared_target_mask                  = 0;
-        uint32_t                                                  m_prepared_target_cursor                = 0;
-        uint32_t                                                  m_prepared_target_count                 = 0;
-        bool                                                      m_prepared_targets_ready                = false;
-        bool                                                      m_prepared_targets_adopted              = false;
-        uint32_t                                                  m_prepared_attachment_cursor            = 0;
-        bool                                                      m_prepared_attachments_ready            = false;
-        bool                                                      m_prepared_use_composited               = false;
-        uint32_t                                                  m_prepared_backend_cursor               = 0;
-        bool                                                      m_prepared_backends_ready               = false;
+        static constexpr uint32_t SceneTargetCapacity                     = static_cast<uint32_t>(SceneRenderTarget::Count);
+        PreparedTarget            m_prepared_targets[SceneTargetCapacity] = {};
+        struct InactiveScenePreparation
+        {
+            PreparedTarget                  Targets[SceneTargetCapacity] = {};
+            Scenes::SceneInitialView        TargetView                   = {};
+            uint32_t                        TargetMask                   = 0;
+            uint32_t                        TargetCursor                 = 0;
+            uint32_t                        TargetCount                  = 0;
+            bool                            TargetsReady                 = false;
+            bool                            TargetsAdopted               = false;
+            uint32_t                        AttachmentCursor             = 0;
+            bool                            AttachmentsReady             = false;
+            bool                            UseComposited                = false;
+            uint32_t                        BackendCursor                = 0;
+            bool                            BackendsReady                = false;
+            RGScenePipelineUsage            Usage                        = RGScenePipelineUsage::None;
+            RGScenePipelinePreparationState PipelineState                = RGScenePipelinePreparationState::Idle;
+            uint32_t                        PipelineCursor               = 0;
+            RGScenePipelinePreparationState DescriptorState              = RGScenePipelinePreparationState::Idle;
+            bool                            DescriptorsActivated         = false;
+        };
+        InactiveScenePreparation                                  m_inactive_scene_preparation      = {};
+        uint32_t                                                  m_selected_scene_preparation_bank = 0;
+        Scenes::SceneInitialView                                  m_prepared_target_view            = {};
+        uint32_t                                                  m_prepared_target_mask            = 0;
+        uint32_t                                                  m_prepared_target_cursor          = 0;
+        uint32_t                                                  m_prepared_target_count           = 0;
+        bool                                                      m_prepared_targets_ready          = false;
+        bool                                                      m_prepared_targets_adopted        = false;
+        uint32_t                                                  m_prepared_attachment_cursor      = 0;
+        bool                                                      m_prepared_attachments_ready      = false;
+        bool                                                      m_prepared_use_composited         = false;
+        uint32_t                                                  m_prepared_backend_cursor         = 0;
+        bool                                                      m_prepared_backends_ready         = false;
         RGScenePipelinePreparationState                           PollSceneTargetPreparation(const Scenes::PreparedSceneFrame& frame, uint32_t max_operations);
         RGScenePipelinePreparationState                           PollSceneAttachmentPreparation(uint32_t max_operations, const SceneDescriptorEnvironment& environment);
         RGScenePipelinePreparationState                           PollSceneBackendPreparation(uint32_t max_operations);

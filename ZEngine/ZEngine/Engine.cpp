@@ -8,6 +8,7 @@
 #include <ZEngine/ECS/BuiltInSceneComponentSchemas.h>
 #include <ZEngine/ECS/Reflection/BuiltInComponentReflection.h>
 #include <ZEngine/ECS/Reflection/ComponentReflectionRegistry.h>
+#include <ZEngine/ECS/RuntimeWorldServices.h>
 #include <ZEngine/ECS/Systems/HierarchySystem.h>
 #include <ZEngine/ECS/Systems/LightSyncSystem.h>
 #include <ZEngine/ECS/Systems/TransformSyncSystem.h>
@@ -289,6 +290,11 @@ namespace ZEngine
         g_engine_ctx->SceneLoads.Shutdown();
         g_engine_ctx->App->RenderPipeline->CookedSceneUploads.Seal();
         g_engine_ctx->RequestTerminate.value.store(true, std::memory_order_release);
+        g_engine_ctx->VFSScanner.Cancel();
+        if (g_engine_ctx->ImportCoordinator)
+        {
+            g_engine_ctx->ImportCoordinator->BeginShutdown();
+        }
 
         // Step 2 — join render thread before any GPU resource is destroyed
         if (g_engine_ctx->RenderThread.joinable())
@@ -300,6 +306,13 @@ namespace ZEngine
         // every engine-owned service are still valid, so an in-flight import cannot
         // publish a completion into torn-down state.
         Helpers::ThreadPoolHelper::Shutdown();
+        if (g_engine_ctx->ImportCoordinator)
+        {
+            while (!g_engine_ctx->ImportCoordinator->FinishShutdown())
+            {
+                std::this_thread::yield();
+            }
+        }
 
         auto& cooked_uploads = g_engine_ctx->App->RenderPipeline->CookedSceneUploads;
         if (!cooked_uploads.Drained())
@@ -407,34 +420,79 @@ namespace ZEngine
             accumulator.Reset();
             return 1.f;
         }
+        if (context.SimulationInProgress)
+        {
+            return 1.f;
+        }
+        struct SimulationGuard
+        {
+            bool& Active;
+            ~SimulationGuard()
+            {
+                Active = false;
+            }
+        } guard{context.SimulationInProgress};
+        context.SimulationInProgress = true;
         accumulator.BindSceneGeneration(context.ScenePublication.Generation());
         // Fail closed before touching runtime state. An editor's authored world
         // must stay unchanged even if a plugin registered systems or queued commands.
-        if (!context.App || !context.App->ShouldSimulate() || context.CloseRequested.value.load(std::memory_order_acquire) || !context.Scene || !context.WorldTick || !context.WorldCommands || !context.ActorManager || context.ActorManager->BoundScene() != context.Scene || !std::isfinite(raw_dt) || raw_dt < 0.f)
+        if (!context.App || context.CloseRequested.value.load(std::memory_order_acquire) || !context.Scene || !context.WorldTick || !context.WorldCommands || !context.ActorManager || context.ActorManager->BoundScene() != context.Scene || !std::isfinite(raw_dt) || raw_dt < 0.f)
         {
             accumulator.Reset();
             return 1.f;
         }
-        const bool has_systems = context.WorldTick->SystemCount() != 0;
+        const bool running     = context.App->ShouldSimulate();
+        const bool single_step = !running && context.App->ShouldStepSimulation();
+        if (!running && !single_step)
+        {
+            accumulator.Reset();
+            return 1.f;
+        }
+        const bool has_systems = context.RuntimeServices ? context.RuntimeServices->SystemCount() != 0 : context.WorldTick->SystemCount() != 0;
         // No runtime work: avoid walking a static world's transforms every step.
         // Actor-only and deferred-command-only applications still advance normally.
-        if (!has_systems && !context.ActorManager->Count() && context.WorldCommands->IsEmpty())
+        if (!single_step && !has_systems && !context.ActorManager->Count() && context.WorldCommands->IsEmpty())
         {
             accumulator.Reset();
             return 1.f;
         }
-        accumulator.Accumulate(raw_dt);
+        if (single_step)
+        {
+            accumulator.Reset();
+            accumulator.Accumulate(accumulator.FixedDt());
+        }
+        else
+        {
+            accumulator.Accumulate(raw_dt);
+        }
         while (accumulator.ShouldStep())
         {
             const float fixed_dt = accumulator.FixedDt();
-            if (has_systems)
+            if (context.RuntimeServices)
             {
-                context.WorldTick->Tick(*context.Scene, fixed_dt, *context.WorldCommands);
+                if (!context.RuntimeServices->Step(context, fixed_dt))
+                {
+                    accumulator.Reset();
+                    return 1.f;
+                }
             }
-            context.WorldCommands->Flush(*context.Scene);
-            context.ActorManager->Tick(fixed_dt);
-            context.Scene->SnapshotTransforms();
+            else
+            {
+                if (has_systems)
+                {
+                    context.WorldTick->Tick(*context.Scene, fixed_dt, *context.WorldCommands);
+                }
+                context.WorldCommands->Flush(*context.Scene);
+                context.ActorManager->Tick(fixed_dt);
+                context.Scene->SnapshotTransforms();
+            }
             accumulator.ConsumeStep();
+            if (single_step)
+            {
+                accumulator.Reset();
+                context.App->OnSingleSimulationStepCompleted();
+                return 1.f;
+            }
             // A completed runtime step may request pause/close. Finish that step
             // coherently, but do not execute more catch-up steps afterwards.
             if (context.CloseRequested.value.load(std::memory_order_acquire) || !context.App->ShouldSimulate())
@@ -485,7 +543,10 @@ namespace ZEngine
                 break;
 
             // Pump VFS FileWatcher — drains debounce window, fires Modified/Deleted/Renamed callbacks
-            static_cast<Core::VFS::VFSContext*>(g_engine_ctx->VFS)->Tick();
+            {
+                ZENGINE_PROFILE_SCOPE("SceneLoad.Main.VfsTick");
+                static_cast<Core::VFS::VFSContext*>(g_engine_ctx->VFS)->Tick();
+            }
 
             if (window->IsMinimized())
             {
@@ -506,13 +567,23 @@ namespace ZEngine
 
             //  Measure raw delta
             const float raw_dt = frame_timer.End();
-            const float alpha  = AdvanceSimulation(*g_engine_ctx, accumulator, raw_dt);
+            g_engine_ctx->App->PollFrameInput();
+            g_engine_ctx->App->OnSimulationInput(*g_engine_ctx);
+            const float alpha = AdvanceSimulation(*g_engine_ctx, accumulator, raw_dt);
 
             // Import coordinator (up to JOBS_PER_TICK jobs per frame)
-            if (g_engine_ctx->ImportCoordinator)
-                g_engine_ctx->ImportCoordinator->Tick();
+            {
+                ZENGINE_PROFILE_SCOPE("SceneLoad.Main.ImportTick");
+                if (g_engine_ctx->ImportCoordinator)
+                {
+                    g_engine_ctx->ImportCoordinator->Tick();
+                }
+            }
 
-            Core::MainThreadScheduler::Drain();
+            {
+                ZENGINE_PROFILE_SCOPE("SceneLoad.Main.SchedulerDrain");
+                Core::MainThreadScheduler::Drain();
+            }
 
 #if ZENGINE_PROFILING
             // Sample named CPU owners at a single main-thread frame boundary so
@@ -547,7 +618,7 @@ namespace ZEngine
                 }
             }
 
-            if (g_engine_ctx->Scene && g_engine_ctx->App->CurrentScene)
+            if (g_engine_ctx->Scene && g_engine_ctx->App->CurrentScene && g_engine_ctx->App->ShouldSynchronizeScene())
             {
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Main.SceneSynchronization");
                 ECS::Systems::SyncHierarchy(*g_engine_ctx->Scene);
@@ -561,9 +632,10 @@ namespace ZEngine
                 g_engine_ctx->App->PrepareScene(state);
             }
             state.SceneGeneration = g_engine_ctx->ScenePublication.Generation();
-            state.FramebufferW    = window->GetWidth();
-            state.FramebufferH    = window->GetHeight();
-            state.RenderOverlay   = g_engine_ctx->App->EnableRenderOverlay;
+            g_engine_ctx->App->PrepareScenePublication(state);
+            state.FramebufferW  = window->GetWidth();
+            state.FramebufferH  = window->GetHeight();
+            state.RenderOverlay = g_engine_ctx->App->EnableRenderOverlay;
             // Transient mailbox pressure is expected; the consumer retains its valid frame.
             {
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Main.PublishFrame");

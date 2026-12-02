@@ -23,6 +23,8 @@ endif()
 # desktop Vulkan session, packaged engine assets and a caller-owned project.
 add_executable(SceneLifecycleProcess EXCLUDE_FROM_ALL SceneLifecycleProcess.cpp)
 target_link_libraries(SceneLifecycleProcess PRIVATE Tetragrama)
+add_executable(PlayLifecycleProcess EXCLUDE_FROM_ALL PlayLifecycleProcess.cpp)
+target_link_libraries(PlayLifecycleProcess PRIVATE Tetragrama)
 add_executable(SceneLifetimeFixtureProcess EXCLUDE_FROM_ALL SceneLifetimeFixtureProcess.cpp)
 target_link_libraries(SceneLifetimeFixtureProcess PRIVATE zEngineLib)
 if(APPLE)
@@ -47,5 +49,7 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/scene/unit/test_scene_capture.py")
         add_test(NAME CookedRuntimeTraceEvidenceTests
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/scene/unit/test_cooked_runtime_trace.py")
+        add_test(NAME PlayTraceEvidenceTests
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/scene/unit/test_play_trace.py")
     endif()
 endif()

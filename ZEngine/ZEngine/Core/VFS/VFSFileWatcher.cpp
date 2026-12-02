@@ -114,14 +114,14 @@ namespace ZEngine::Core::VFS
         }
     }
 
-    void VFSFileWatcher::Tick()
+    void VFSFileWatcher::Tick(bool flush_pending)
     {
         if (m_platform)
         {
             m_platform->Poll([](void* ctx, const VFSWatchEvent& ev) { reinterpret_cast<VFSFileWatcher*>(ctx)->OnRawEvent(ev); }, this);
         }
 
-        EmitReady(std::chrono::steady_clock::now());
+        EmitReady(std::chrono::steady_clock::now(), flush_pending);
     }
 
     void VFSFileWatcher::OnRawEvent(const VFSWatchEvent& ev)
@@ -160,7 +160,7 @@ namespace ZEngine::Core::VFS
         entry.LastSeen       = std::chrono::steady_clock::now();
     }
 
-    void VFSFileWatcher::EmitReady(std::chrono::steady_clock::time_point now)
+    void VFSFileWatcher::EmitReady(std::chrono::steady_clock::time_point now, bool flush_pending)
     {
         auto                             scratch = ZGetScratch(&m_local_arena);
 
@@ -179,7 +179,7 @@ namespace ZEngine::Core::VFS
             for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
             {
                 const DebounceEntry& entry = (*it).second;
-                if ((now - entry.LastSeen) >= m_window)
+                if (flush_pending || (now - entry.LastSeen) >= m_window)
                 {
                     ready.push(entry);
                     m_pending.remove((*it).first);
@@ -251,6 +251,12 @@ namespace ZEngine::Core::VFS
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_pending.size();
+    }
+
+    bool VFSFileWatcher::HasPendingEvents() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_overflow_pending || !m_pending.empty();
     }
 
 } // namespace ZEngine::Core::VFS

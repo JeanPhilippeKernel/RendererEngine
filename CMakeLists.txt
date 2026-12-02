@@ -14,7 +14,8 @@ set_property (GLOBAL PROPERTY USE_FOLDERS ON)
 # Install git hooks automatically at configure time so contributors don't need
 # to run install-hooks.sh manually.
 #
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+option(ZENGINE_INSTALL_GIT_HOOKS "Install repository Git hooks during configuration" ON)
+if(ZENGINE_INSTALL_GIT_HOOKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
     file(GLOB _hook_files "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/hooks/*")
     foreach(_hook ${_hook_files})
         get_filename_component(_hook_name "${_hook}" NAME)

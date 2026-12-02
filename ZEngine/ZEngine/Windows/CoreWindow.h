@@ -26,13 +26,16 @@ namespace ZEngine::Windows
         CoreWindow(const WindowConfiguration& cfg);
         virtual ~CoreWindow();
 
-        Core::Containers::Array<const char*>        RequiredExtensionLayers                                                                                                                                              = {};
+        Core::Containers::Array<const char*>        RequiredExtensionLayers                      = {};
 
-        virtual uint32_t                            GetHeight() const                                                                                                                                                    = 0;
-        virtual uint32_t                            GetWidth() const                                                                                                                                                     = 0;
-        virtual Core::Containers::StringView        GetTitle() const                                                                                                                                                     = 0;
-        virtual void                                SetTitle(Core::Containers::StringView title)                                                                                                                         = 0;
-        virtual bool                                IsMinimized() const                                                                                                                                                  = 0;
+        virtual uint32_t                            GetHeight() const                            = 0;
+        virtual uint32_t                            GetWidth() const                             = 0;
+        virtual Core::Containers::StringView        GetTitle() const                             = 0;
+        virtual void                                SetTitle(Core::Containers::StringView title) = 0;
+        virtual bool                                IsMinimized() const                          = 0;
+        /// Ask the window manager to show the window for a user-initiated decision.
+        /// Completion is asynchronous and may be refused by the platform.
+        virtual void                                RequestRestore() {}
 
         virtual bool                                IsVSyncEnable() const                                                                                                                                                = 0;
         virtual void                                SetVSync(bool value)                                                                                                                                                 = 0;

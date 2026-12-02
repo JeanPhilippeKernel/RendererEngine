@@ -50,9 +50,14 @@ namespace ZEngine::Applications
 
         void                              Initialize(Core::Memory::MemoryManager* memory);
         void                              Update(Core::TimeStep dt);
+        /// Sample physical input before the simulation wave; Update reuses it.
+        void                              PollFrameInput();
         virtual void                      ProcessEvent(Core::CoreEvent&);
         void                              Run();
         virtual void                      PrepareScene(RenderFrameState&);
+        /// Main thread, after the scene generation is assigned and before the
+        /// immutable frame is published to the render mailbox.
+        virtual void                      PrepareScenePublication(RenderFrameState&) {}
         /// Capture only the editor/runtime view. Does not drain resize requests,
         /// traverse the active scene, or prepare outgoing selection/pick callbacks.
         [[nodiscard]] bool                CaptureRenderView(RenderFrameState&) const;
@@ -66,18 +71,26 @@ namespace ZEngine::Applications
             return false;
         }
 
-        virtual void OnInitializing()          = 0;
-        virtual void OnInitialized()           = 0;
+        virtual void               OnInitializing()          = 0;
+        virtual void               OnInitialized()           = 0;
 
-        virtual void OnEvent(Core::CoreEvent&) = 0;
-        virtual void OnUpdate(float dt)        = 0;
+        virtual void               OnEvent(Core::CoreEvent&) = 0;
+        virtual void               OnUpdate(float dt)        = 0;
+        /// Main thread, after input polling and before fixed simulation steps.
+        virtual void               OnSimulationInput(EngineContext&) {}
+        /// An application may retain an already synchronized render scene while
+        /// an exclusive read-only snapshot worker observes its source world.
+        [[nodiscard]] virtual bool ShouldSynchronizeScene() const
+        {
+            return true;
+        }
 
-        virtual void OnPreRender()             = 0;
-        virtual void OnPostRender()            = 0;
-        virtual void OnRenderUI()              = 0;
+        virtual void OnPreRender()  = 0;
+        virtual void OnPostRender() = 0;
+        virtual void OnRenderUI()   = 0;
 
-        virtual void OnClosing()               = 0;
-        virtual void OnClosed()                = 0;
+        virtual void OnClosing()    = 0;
+        virtual void OnClosed()     = 0;
 
         /// Main-thread user close intent, not teardown. Return false to defer or
         /// cancel (for example, while awaiting unsaved-document consent).
@@ -94,6 +107,15 @@ namespace ZEngine::Applications
             return true;
         }
 
+        /// Request one fixed simulation step while continuous simulation is off.
+        /// The application must retain the request until the completion callback;
+        /// an unavailable world or publication guard does not consume it.
+        [[nodiscard]] virtual bool ShouldStepSimulation() const
+        {
+            return false;
+        }
+        virtual void OnSingleSimulationStepCompleted() {}
+
         /// Called after render/pool workers and queued main-thread callbacks stop,
         /// before ECS and asset/device services shut down. Applications owning a
         /// replacement world retire it here and restore engine-owned ECS pointers.
@@ -103,6 +125,7 @@ namespace ZEngine::Applications
         uint32_t m_render_target_width           = 0;
         uint32_t m_render_target_height          = 0;
         uint64_t m_render_target_resize_sequence = 0;
+        bool     m_input_polled                  = false;
     };
     ZDEFINE_PTR(GameApplication);
 

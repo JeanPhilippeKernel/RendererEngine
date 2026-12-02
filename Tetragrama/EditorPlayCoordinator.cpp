@@ -1,9 +1,14 @@
 #include <Tetragrama/EditorPlayCoordinator.h>
 #include <limits>
 
+using ZEngine::ECS::SceneCancelResult;
+using ZEngine::ECS::SceneLoadError;
+using ZEngine::ECS::SceneLoadResult;
+using ZEngine::ECS::SceneLoadStage;
+using ZEngine::ECS::SceneRequestId;
+
 namespace Tetragrama
 {
-    using namespace ZEngine::ECS;
 
     bool EditorPlayCoordinator::OnOwnerThread() const noexcept
     {
@@ -13,10 +18,14 @@ namespace Tetragrama
     bool EditorPlayCoordinator::BeginTransition(Mode next, SceneRequestId* output) noexcept
     {
         if (!OnOwnerThread() || !output || m_active || !m_requests.Drained() || m_generation == std::numeric_limits<uint64_t>::max())
+        {
             return false;
+        }
         SceneRequestId request = {};
         if (!m_requests.Admit(m_generation, &request))
+        {
             return false;
+        }
         // Drained admission has no outstanding asynchronous owner, so the
         // freshly admitted request can always enter preparation on this thread.
         if (!m_requests.TryStart(request))
@@ -34,20 +43,29 @@ namespace Tetragrama
     bool EditorPlayCoordinator::BeginEnter(SceneRequestId* output) noexcept
     {
         if (!OnOwnerThread() || m_mode != Mode::Edit || !BeginTransition(Mode::Starting, output))
+        {
             return false;
+        }
         m_last_enter = *output;
         return true;
     }
 
-    SceneCancelResult EditorPlayCoordinator::CancelEnter(SceneRequestId request) noexcept
+    bool EditorPlayCoordinator::CanPrepareEnter(SceneRequestId request) const noexcept
+    {
+        return OnOwnerThread() && m_mode == Mode::Starting && request == m_active && m_requests.Preparing(request);
+    }
+
+    SceneCancelResult EditorPlayCoordinator::CancelEnter(SceneRequestId request, bool authoring_restored) noexcept
     {
         if (!OnOwnerThread() || !request || request != m_last_enter)
+        {
             return SceneCancelResult::NotFound;
+        }
         const auto result = m_requests.Cancel(request);
         if (result == SceneCancelResult::Cancelled && m_mode == Mode::Starting && request == m_active)
         {
             m_active = {};
-            m_mode   = Mode::Edit;
+            m_mode   = authoring_restored ? Mode::Edit : Mode::EnterError;
         }
         return result;
     }
@@ -55,15 +73,27 @@ namespace Tetragrama
     bool EditorPlayCoordinator::FailTransition(Mode expected, Mode next, SceneRequestId request, SceneLoadStage stage, SceneLoadError error) noexcept
     {
         if (!OnOwnerThread() || m_mode != expected || request != m_active || !m_requests.Fail(request, stage, error))
+        {
             return false;
+        }
         m_active = {};
         m_mode   = next;
         return true;
     }
 
-    bool EditorPlayCoordinator::FailEnter(SceneRequestId request, SceneLoadStage stage, SceneLoadError error) noexcept
+    bool EditorPlayCoordinator::FailEnter(SceneRequestId request, SceneLoadStage stage, SceneLoadError error, bool authoring_restored) noexcept
     {
-        return FailTransition(Mode::Starting, Mode::Edit, request, stage, error);
+        return FailTransition(Mode::Starting, authoring_restored ? Mode::Edit : Mode::EnterError, request, stage, error);
+    }
+
+    bool EditorPlayCoordinator::CompleteEnterRecovery() noexcept
+    {
+        if (!OnOwnerThread() || m_mode != Mode::EnterError || !m_requests.Drained())
+        {
+            return false;
+        }
+        m_mode = Mode::Edit;
+        return true;
     }
 
     bool EditorPlayCoordinator::BeginCommit(Mode expected, SceneRequestId request, uint64_t generation) noexcept
@@ -74,7 +104,9 @@ namespace Tetragrama
     bool EditorPlayCoordinator::FinishCommit(Mode expected, Mode next, SceneRequestId request) noexcept
     {
         if (!OnOwnerThread() || m_mode != expected || request != m_active || m_generation == std::numeric_limits<uint64_t>::max() || !m_requests.Commit(request, m_generation + 1))
+        {
             return false;
+        }
         ++m_generation;
         m_active = {};
         m_mode   = next;
@@ -94,7 +126,9 @@ namespace Tetragrama
     bool EditorPlayCoordinator::Pause() noexcept
     {
         if (!OnOwnerThread() || m_mode != Mode::Play)
+        {
             return false;
+        }
         m_mode = Mode::Paused;
         return true;
     }
@@ -102,7 +136,9 @@ namespace Tetragrama
     bool EditorPlayCoordinator::Resume() noexcept
     {
         if (!OnOwnerThread() || m_mode != Mode::Paused)
+        {
             return false;
+        }
         m_mode = Mode::Play;
         return true;
     }
@@ -110,7 +146,9 @@ namespace Tetragrama
     bool EditorPlayCoordinator::BeginStep() noexcept
     {
         if (!OnOwnerThread() || m_mode != Mode::Paused)
+        {
             return false;
+        }
         m_mode = Mode::Stepping;
         return true;
     }
@@ -118,7 +156,9 @@ namespace Tetragrama
     bool EditorPlayCoordinator::FinishStep() noexcept
     {
         if (!OnOwnerThread() || m_mode != Mode::Stepping)
+        {
             return false;
+        }
         m_mode = Mode::Paused;
         return true;
     }

@@ -47,14 +47,19 @@ namespace Tetragrama::Panels
         /// @brief Allocates importers and arenas; must be called once before first use.
         /// @param layer Owning ZUI layer (provides arena and app pointers).
         /// @param project_view Content browser refreshed after a successful import.
-        void Initialize(Tetragrama::Layers::ZUILayer* layer, ProjectViewPanel* project_view);
+        void               Initialize(Tetragrama::Layers::ZUILayer* layer, ProjectViewPanel* project_view);
 
         /// @brief Dispatches to BuildIdle/BuildOptions/BuildImporting based on current state.
         /// @param ctx ZUI context for the current frame.
         /// @param rect Panel bounding rect [x0, y0, x1, y1].
-        void BuildContent(ZEngine::UI::ZUIContext* ctx, float rect[4]) override;
+        void               BuildContent(ZEngine::UI::ZUIContext* ctx, float rect[4]) override;
         /// Main-thread completion polling, independent of panel visibility/overlay slots.
-        void Poll(ZEngine::EngineContext* engine = nullptr);
+        void               Poll(ZEngine::EngineContext* engine = nullptr);
+        /// Main-thread check; a completed worker remains outstanding until finalized.
+        [[nodiscard]] bool HasOutstandingWork() const noexcept
+        {
+            return m_owner != std::this_thread::get_id() || m_task_pending;
+        }
         /// Stop accepting UI work; running workers retain their storage until joined.
         void Close();
         /// Engine calls this after joining workers and before releasing VFS/import arenas.

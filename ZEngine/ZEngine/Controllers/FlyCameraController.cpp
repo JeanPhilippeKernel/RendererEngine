@@ -48,6 +48,7 @@ namespace ZEngine::Controllers
         m_input_enabled     = true;
         m_pointer_captured  = false;
         m_keyboard_captured = false;
+        m_wait_for_neutral  = false;
 
         m_slot_forward      = m_input->RegisterAction("CameraForward", InputActionType::Axis1D);
         m_input->BindKey(m_slot_forward, GLFW_KEY_W, 1.0f);
@@ -293,6 +294,35 @@ namespace ZEngine::Controllers
             return;
         }
 
+        if (m_wait_for_neutral)
+        {
+            bool           held      = m_input->GetAxis(m_slot_forward) != 0.f || m_input->GetAxis(m_slot_right) != 0.f || m_input->GetAxis(m_slot_up) != 0.f;
+            const uint32_t buttons[] = {m_slot_rmb, m_slot_mmb, m_slot_lmb, m_slot_alt, m_slot_shift, m_slot_primary_modifier, m_slot_alternate_modifier, m_slot_focus, m_slot_frame_all, m_slot_projection, m_slot_projection_top_row};
+            for (const auto slot : buttons)
+            {
+                held = held || m_input->GetButton(slot).Held;
+            }
+            for (const auto slot : m_slot_axis_view)
+            {
+                held = held || m_input->GetButton(slot).Held;
+            }
+            for (const auto slot : m_slot_axis_view_top_row)
+            {
+                held = held || m_input->GetButton(slot).Held;
+            }
+            for (const auto slot : m_slot_bookmark)
+            {
+                held = held || m_input->GetButton(slot).Held;
+            }
+            m_camera->StopMotion();
+            m_input->ResetMouseDelta();
+            if (!held && m_input_enabled && m_input->IsWindowFocused() && !m_pointer_captured && !m_keyboard_captured)
+            {
+                m_wait_for_neutral = false;
+            }
+            return;
+        }
+
         // Navigation commands are editor commands, not fly-only controls. They
         // remain available while the hierarchy owns the pointer, but never
         // while a UI text field, popup, or modal owns keyboard input.
@@ -420,6 +450,24 @@ namespace ZEngine::Controllers
             m_camera->Input.Reset();
         }
         if (pointer_captured && m_input)
+        {
+            m_input->ResetMouseDelta();
+        }
+    }
+
+    void FlyCameraController::ResetForInputTransition()
+    {
+        if (m_state == CamState::Fly)
+        {
+            ExitFly();
+        }
+        m_state            = CamState::Idle;
+        m_wait_for_neutral = true;
+        if (m_camera)
+        {
+            m_camera->StopMotion();
+        }
+        if (m_input)
         {
             m_input->ResetMouseDelta();
         }

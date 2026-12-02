@@ -2,6 +2,7 @@
 #include <ZEngine/Core/VFS/VFSPath.h>
 #include <ZEngine/Managers/AssetTypes.h>
 #include <uuid.h>
+#include <array>
 #include <cstdint>
 
 namespace ZEngine::Core::VFS
@@ -29,9 +30,11 @@ namespace ZEngine::Core::VFS
     // The full MetaFileData (with importer settings) stays on disk in the .meta sidecar.
     struct AssetMetaSnapshot
     {
-        uint64_t SourceHash                        = 0; // rapidhash of source bytes; used for stale detection
-        char     ImporterName[64]                  = {};
-        char     ArtifactPath[MAX_FILE_PATH_COUNT] = {}; // path to compiled artifact (.spv, .zasset, etc.)
+        uint64_t                SourceHash                        = 0; // rapidhash of source bytes; used for stale detection
+        std::array<uint8_t, 32> ImportSettingsHash                = {};
+        bool                    HasImportSettingsHash             = false;
+        char                    ImporterName[64]                  = {};
+        char                    ArtifactPath[MAX_FILE_PATH_COUNT] = {}; // path to compiled artifact (.spv, .zasset, etc.)
     };
 
     struct AssetRecord

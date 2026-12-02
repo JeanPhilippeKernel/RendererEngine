@@ -1271,6 +1271,40 @@ TEST_P(RendererPipelinePreparationTest, SceneVariantBackpressureIsRetryableAndFa
     EXPECT_FALSE(Program.HasGenerationLeases());
 }
 
+TEST_P(RendererPipelinePreparationTest, IndependentScenePreparationBanksPreservePendingWorkAndReuseStorage)
+{
+    RenderGraph graph = {};
+    InitializeSceneGraph(graph);
+    ASSERT_TRUE(graph.BeginScenePipelinePreparation(RGScenePipelineUsage::Core));
+    ASSERT_EQ(graph.PollScenePipelinePreparation(), RGScenePipelinePreparationState::Preparing);
+    EXPECT_EQ(graph.PersistentPasses[0].ScenePipelineState, PSOPreparationState::Pending);
+    const auto arena_before = Device->Arena->m_current_offset;
+    ASSERT_TRUE(graph.SelectScenePipelinePreparationBank(1));
+    EXPECT_EQ(graph.PollScenePipelinePreparation(), RGScenePipelinePreparationState::Idle);
+    EXPECT_EQ(graph.PersistentPasses[0].PreparedScenePipeline, nullptr);
+    ASSERT_TRUE(graph.BeginScenePipelinePreparation(RGScenePipelineUsage::Core));
+    graph.PersistentPasses[0].ScenePipelineState           = PSOPreparationState::Backpressure;
+    graph.PersistentPasses[0].PreparedSceneDescriptorFrame = 3;
+    for (uint32_t iteration = 0; iteration < 100; ++iteration)
+    {
+        ASSERT_TRUE(graph.SelectScenePipelinePreparationBank(0));
+        EXPECT_EQ(graph.PersistentPasses[0].PreparedScenePipeline, &Pipeline());
+        EXPECT_EQ(graph.PersistentPasses[0].ScenePipelineState, PSOPreparationState::Pending);
+        ASSERT_TRUE(graph.SelectScenePipelinePreparationBank(1));
+        EXPECT_EQ(graph.PersistentPasses[0].PreparedScenePipeline, nullptr);
+        EXPECT_EQ(graph.PersistentPasses[0].ScenePipelineState, PSOPreparationState::Backpressure);
+        EXPECT_EQ(graph.PersistentPasses[0].PreparedSceneDescriptorFrame, 3u);
+    }
+    EXPECT_EQ(Device->Arena->m_current_offset, arena_before);
+    EXPECT_FALSE(graph.SelectScenePipelinePreparationBank(2));
+    graph.EndScenePipelinePreparation();
+    ASSERT_TRUE(graph.SelectScenePipelinePreparationBank(0));
+    Complete(reinterpret_cast<VkPipeline>(uintptr_t(3)));
+    EXPECT_EQ(graph.PollScenePipelinePreparation(), RGScenePipelinePreparationState::Ready);
+    graph.EndScenePipelinePreparation();
+    EXPECT_FALSE(Program.HasGenerationLeases());
+}
+
 TEST_P(RendererPipelinePreparationTest, CancelledSceneVariantSetReleasesGenerationWhileImmutableJobDrains)
 {
     RenderGraph graph = {};

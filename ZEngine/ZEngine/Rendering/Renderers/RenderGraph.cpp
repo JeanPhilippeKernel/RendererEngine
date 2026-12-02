@@ -1518,6 +1518,58 @@ namespace ZEngine::Rendering::Renderers
         pass.ScenePipelineProfile = scene_pipeline;
     }
 
+    bool RenderGraph::SelectScenePipelinePreparationBank(uint32_t bank)
+    {
+        if (bank >= ScenePreparationBankCount)
+        {
+            return false;
+        }
+        if (bank == m_selected_scene_preparation_bank)
+        {
+            return true;
+        }
+        // An activated bank remains selected through its first recorded frame.
+        if (m_scene_descriptors_activated || m_inactive_scene_preparation.DescriptorsActivated)
+        {
+            return false;
+        }
+        auto& inactive = m_inactive_scene_preparation;
+        std::swap(m_prepared_targets, inactive.Targets);
+        std::swap(m_prepared_target_view, inactive.TargetView);
+        std::swap(m_prepared_target_mask, inactive.TargetMask);
+        std::swap(m_prepared_target_cursor, inactive.TargetCursor);
+        std::swap(m_prepared_target_count, inactive.TargetCount);
+        std::swap(m_prepared_targets_ready, inactive.TargetsReady);
+        std::swap(m_prepared_targets_adopted, inactive.TargetsAdopted);
+        std::swap(m_prepared_attachment_cursor, inactive.AttachmentCursor);
+        std::swap(m_prepared_attachments_ready, inactive.AttachmentsReady);
+        std::swap(m_prepared_use_composited, inactive.UseComposited);
+        std::swap(m_prepared_backend_cursor, inactive.BackendCursor);
+        std::swap(m_prepared_backends_ready, inactive.BackendsReady);
+        std::swap(m_scene_pipeline_usage, inactive.Usage);
+        std::swap(m_scene_pipeline_state, inactive.PipelineState);
+        std::swap(m_scene_pipeline_cursor, inactive.PipelineCursor);
+        std::swap(m_scene_descriptor_state, inactive.DescriptorState);
+        std::swap(m_scene_descriptors_activated, inactive.DescriptorsActivated);
+        for (auto& pass : PersistentPasses)
+        {
+            auto& saved = pass.InactiveScenePreparation;
+            std::swap(pass.PreparedScenePipeline, saved.Pipeline);
+            std::swap(pass.PreparedSceneAttachment, saved.Attachment);
+            std::swap(pass.ScenePipelineState, saved.PipelineState);
+            std::swap(pass.PreparedSceneDescriptors, saved.Descriptors);
+            std::swap(pass.PreparedSceneDescriptorFrame, saved.DescriptorFrame);
+            std::swap(pass.SceneDescriptorsAdopted, saved.DescriptorsAdopted);
+            std::swap(pass.PreparedFramebuffer, saved.Framebuffer);
+            std::swap(pass.PreparedSceneAttachments, saved.Attachments);
+            std::swap(pass.SceneAttachmentsAdopted, saved.AttachmentsAdopted);
+            std::swap(pass.PreparedSceneBackend, saved.Backend);
+            std::swap(pass.SceneBackendReady, saved.BackendReady);
+        }
+        m_selected_scene_preparation_bank = bank;
+        return true;
+    }
+
     bool RenderGraph::BeginScenePipelinePreparation(RGScenePipelineUsage usage)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.PipelineAdmission");
@@ -2483,6 +2535,14 @@ namespace ZEngine::Rendering::Renderers
         m_scene_texture_sources = {};
         for (auto& pass : PersistentPasses)
         {
+            if (pass.InactiveScenePreparation.Descriptors)
+            {
+                pass.InactiveScenePreparation.Descriptors->ReleaseDescriptorStorage();
+            }
+            if (pass.InactiveScenePreparation.Backend)
+            {
+                pass.InactiveScenePreparation.Backend->ReleaseDescriptorStorage();
+            }
             if (pass.PreparedSceneDescriptors)
             {
                 pass.PreparedSceneDescriptors->ReleaseDescriptorStorage();
@@ -3841,6 +3901,15 @@ namespace ZEngine::Rendering::Renderers
     void RenderGraph::Dispose()
     {
         EndScenePipelinePreparation();
+        const uint32_t selected = m_selected_scene_preparation_bank;
+        const bool     switched = SelectScenePipelinePreparationBank(1u - selected);
+        ZENGINE_VALIDATE_ASSERT(switched, "Cannot drain the inactive scene preparation bank")
+        if (switched)
+        {
+            EndScenePipelinePreparation();
+            const bool restored = SelectScenePipelinePreparationBank(selected);
+            ZENGINE_VALIDATE_ASSERT(restored, "Cannot restore the selected scene preparation bank")
+        }
         ReleaseDescriptorStorageAfterReadersJoined();
         for (auto& pass : PersistentPasses)
         {
@@ -3858,6 +3927,10 @@ namespace ZEngine::Rendering::Renderers
         }
         for (auto& pass : PersistentPasses)
         {
+            if (pass.InactiveScenePreparation.Backend && pass.InactiveScenePreparation.Backend != pass.Handle && pass.InactiveScenePreparation.Backend != pass.PreparedSceneBackend)
+            {
+                pass.InactiveScenePreparation.Backend->Dispose();
+            }
             if (pass.PreparedSceneBackend && pass.PreparedSceneBackend != pass.Handle)
             {
                 pass.PreparedSceneBackend->Dispose();
@@ -3938,6 +4011,16 @@ namespace ZEngine::Rendering::Renderers
 
         for (auto& pass : PersistentPasses)
         {
+            if (pass.InactiveScenePreparation.Pipeline && pass.InactiveScenePreparation.Pipeline != pass.PreparedScenePipeline)
+            {
+                pass.InactiveScenePreparation.Pipeline->Dispose();
+                pass.InactiveScenePreparation.Pipeline = nullptr;
+            }
+            if (pass.InactiveScenePreparation.Attachment && pass.InactiveScenePreparation.Attachment != pass.PreparedSceneAttachment)
+            {
+                pass.InactiveScenePreparation.Attachment->Dispose();
+                pass.InactiveScenePreparation.Attachment = nullptr;
+            }
             if (pass.PreparedScenePipeline)
             {
                 pass.PreparedScenePipeline->Dispose();

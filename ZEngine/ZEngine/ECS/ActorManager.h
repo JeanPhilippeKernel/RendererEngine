@@ -24,23 +24,14 @@ namespace ZEngine::ECS
         template <typename T = Actor>
         ActorHandle Create()
         {
-            static_assert(sizeof(T) <= 4096, "Actor subclass exceeds maximum size");
+            return CreateInternal<T>(false);
+        }
 
-            ZENGINE_VALIDATE_ASSERT(m_arena != nullptr, "ActorManager::Create: not initialized")
-
-            T* actor           = ZPushStructCtor<T>(m_arena);
-            actor->m_entity_id = m_scene->CreateEntity();
-            actor->m_scene     = m_scene;
-
-#if !defined(NDEBUG)
-            AssertUniqueEntityID(actor->m_entity_id);
-#endif
-
-            ActorHandle handle = m_handles.Add(static_cast<Actor*>(actor));
-            ZENGINE_VALIDATE_ASSERT(handle.Valid(), "ActorManager::Create: MAX_ACTORS capacity reached")
-
-            actor->OnCreate();
-            return handle;
+        /// Creates a plain editor-only ECS wrapper. It has no actor lifecycle
+        /// and is intentionally not restored into a runtime ActorManager.
+        ActorHandle CreateEditorProxy()
+        {
+            return CreateInternal<Actor>(true);
         }
 
 #if !defined(NDEBUG)
@@ -75,6 +66,11 @@ namespace ZEngine::ECS
             return static_cast<uint32_t>(m_handles.Size());
         }
 
+        uint32_t EditorProxyCount() const
+        {
+            return m_editor_proxy_count;
+        }
+
         const Scene* BoundScene() const
         {
             return m_scene;
@@ -101,10 +97,44 @@ namespace ZEngine::ECS
         }
 
     private:
+        template <typename T>
+        ActorHandle CreateInternal(bool editor_proxy)
+        {
+            static_assert(sizeof(T) <= 4096, "Actor subclass exceeds maximum size");
+            ZENGINE_VALIDATE_ASSERT(m_arena != nullptr, "ActorManager::Create: not initialized")
+            T* actor                                   = ZPushStructCtor<T>(m_arena);
+            actor->m_entity_id                         = m_scene->CreateEntity();
+            actor->m_scene                             = m_scene;
+            static_cast<Actor*>(actor)->m_editor_proxy = editor_proxy;
+#if !defined(NDEBUG)
+            AssertUniqueEntityID(actor->m_entity_id);
+#endif
+            ActorHandle handle = m_handles.Add(static_cast<Actor*>(actor));
+            ZENGINE_VALIDATE_ASSERT(handle.Valid(), "ActorManager::Create: MAX_ACTORS capacity reached")
+            if (!handle.Valid())
+            {
+                if (m_scene->IsAlive(actor->m_entity_id))
+                {
+                    m_scene->DestroyEntity(actor->m_entity_id);
+                }
+                actor->~T();
+                return {};
+            }
+            if (editor_proxy)
+            {
+                ++m_editor_proxy_count;
+            }
+            else
+            {
+                actor->OnCreate();
+            }
+            return handle;
+        }
         void                           AssertUniqueEntityID(EntityID id) const;
 
         Helpers::HandleManager<Actor*> m_handles;
-        Core::Memory::ArenaAllocator*  m_arena = nullptr;
-        Scene*                         m_scene = nullptr;
+        Core::Memory::ArenaAllocator*  m_arena              = nullptr;
+        Scene*                         m_scene              = nullptr;
+        uint32_t                       m_editor_proxy_count = 0;
     };
 } // namespace ZEngine::ECS

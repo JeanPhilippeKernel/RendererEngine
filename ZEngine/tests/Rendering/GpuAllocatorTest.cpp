@@ -4,6 +4,7 @@
 #include <ZEngine/Core/Memory/GpuAllocator.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/Memory/SlabAllocationRoute.h>
+#include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/ECS/BuiltInSceneComponentSchemas.h>
@@ -30,6 +31,7 @@
 #include <ZEngine/Rendering/Textures/CookedSceneEnvironmentBatch.h>
 #include <ZEngine/Rendering/Textures/CookedSceneTextureBatch.h>
 #include <ZEngine/Rendering/Textures/CookedTextureUpload.h>
+#include <ZEngine/Rendering/Textures/RecoveryTextureUpload.h>
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
 #include <gtest/gtest.h>
@@ -2022,6 +2024,13 @@ struct RRMUploadBatchTestHelper
         manager.m_uuid_to_buffer_count = 1;
     }
 
+    static void SetRecoveryMeshUpload(RRM& manager, ZEngine::Rendering::BufferHandle mesh, uint64_t cpu_version, uint64_t signal)
+    {
+        auto& data             = manager.m_mesh_slots[mesh.Index].Data;
+        data.SourceCpuVersion  = cpu_version;
+        data.UploadSignalValue = signal;
+    }
+
     static void InitializeGraphicsQueue(ZEngine::Hardwares::VulkanDevice& device, ArenaAllocator& arena, VkQueue queue)
     {
         device.m_queue_map.init(&arena, 2);
@@ -4008,6 +4017,126 @@ TEST_F(GpuAllocatorTest, ColdSceneBackendIsPreparedPrivatelyAndFirstRecordingCan
     }
 }
 
+TEST_F(GpuAllocatorTest, TwoScenePreparationBanksRetainIndependentTargetsThroughActivation)
+{
+    PipelinePreparationWorkers workers = {};
+    ASSERT_NE(s_allocator, nullptr);
+    GlslangLifetime compiler = {};
+    ASSERT_TRUE(compiler.Ready);
+    std::vector<uint32_t> binaries[2] = {};
+    ASSERT_TRUE(CompileGizmoStage(ZEngine::Tests::GizmoShaders::Vertex, sizeof(ZEngine::Tests::GizmoShaders::Vertex) - 1, EShLangVertex, binaries[0]));
+    ASSERT_TRUE(CompileGizmoStage(ZEngine::Tests::GizmoShaders::Fragment, sizeof(ZEngine::Tests::GizmoShaders::Fragment) - 1, EShLangFragment, binaries[1]));
+    for (const bool dynamic_rendering : {false, true})
+    {
+        SCOPED_TRACE(dynamic_rendering);
+        Renderers::GizmoPass     pass  = {};
+        OffscreenGizmoGraphCycle owner = {};
+        ASSERT_TRUE(owner.Vulkan.Create(true, dynamic_rendering, true));
+        if (dynamic_rendering && !owner.Vulkan.DynamicRenderingEnabled)
+        {
+            continue;
+        }
+        ASSERT_NO_FATAL_FAILURE(owner.InitializeGraph(pass, binaries, {.AsynchronousPipeline = true}));
+        owner.Pipeline.ReleasePreparationGeneration();
+        ++owner.DrawShader->Generation;
+        ASSERT_TRUE(owner.DrawShader->LayoutBindingSpecifications.empty());
+        owner.DrawShader->LayoutBindingSpecifications.init(&owner.Arena, 1);
+        owner.DrawShader->LayoutBindingSpecifications.push(owner.DrawShader->BindingsByName.at("UBCamera"));
+        auto& required                                          = owner.Graph->PersistentPasses[1];
+        required.ScenePipelineProfile                           = {.Usage = Renderers::RGScenePipelineUsage::Core, .Formats = {Specs::ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = Renderers::RGSceneDescriptorProfile::Geometry, .Targets = Renderers::SceneTargetMask(Renderers::SceneRenderTarget::Color), .AttachmentTargets = {Renderers::SceneRenderTarget::Color}};
+        const std::array<BufferView, Bank::MaxFrames>  inputs   = {owner.Camera, owner.Camera, owner.Camera};
+        ZEngine::Rendering::Scenes::PreparedSceneFrame initial  = {.TransformBuffer = &owner.Camera, .MaterialBuffer = &owner.Camera, .DrawBuffer = &owner.Camera, .CullingInputBuffers = inputs, .CulledIndirectBuffers = inputs};
+        initial.View                                            = {{}, 96, 64, 7, true, true};
+        initial.CameraBuffer                                    = &owner.Camera;
+        ZEngine::Rendering::Textures::TextureHandle targets[2]  = {};
+        Renderers::RenderPasses::RenderPass*        backends[2] = {};
+        for (uint32_t bank = 0; bank < 2; ++bank)
+        {
+            ASSERT_TRUE(owner.Graph->SelectScenePipelinePreparationBank(bank));
+            ASSERT_TRUE(owner.Graph->BeginScenePipelinePreparation(Renderers::RGScenePipelineUsage::Core));
+            auto       state    = owner.Graph->PollScenePipelinePreparation();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (state == Renderers::RGScenePipelinePreparationState::Preparing && std::chrono::steady_clock::now() < deadline)
+            {
+                owner.Cache->FlushAsyncPipelineJobs();
+                state = owner.Graph->PollScenePipelinePreparation();
+                std::this_thread::yield();
+            }
+            ASSERT_EQ(state, Renderers::RGScenePipelinePreparationState::Ready);
+            state = Renderers::RGScenePipelinePreparationState::Preparing;
+            for (uint32_t pump = 0; pump < 32 && state == Renderers::RGScenePipelinePreparationState::Preparing; ++pump)
+            {
+                state = owner.Graph->PollSceneDescriptorPreparation(initial);
+            }
+            ASSERT_EQ(state, Renderers::RGScenePipelinePreparationState::Ready);
+            const auto* target = owner.Graph->GetPreparedSceneTarget(Renderers::SceneRenderTarget::Color);
+            ASSERT_NE(target, nullptr);
+            targets[bank]  = target->Get()->Handle;
+            backends[bank] = required.PreparedSceneBackend;
+            ASSERT_NE(backends[bank], nullptr);
+        }
+        EXPECT_NE(targets[0].Index, targets[1].Index);
+        EXPECT_NE(backends[0], backends[1]);
+        auto frame           = std::make_unique<Renderers::GizmoFrameData>();
+        frame->TriangleCount = 1;
+        frame->Triangles[0]  = {
+            .A = { -.9f, -.8f, .5f},
+              .B = { -.2f, -.8f, .5f},
+              .C = {-.55f, .15f, .5f},
+              .Color = 0xff0000ffu
+        };
+        for (uint32_t bank = 0; bank < 2; ++bank)
+        {
+            ASSERT_TRUE(owner.Graph->SelectScenePipelinePreparationBank(bank));
+            if (bank == 1)
+            {
+                // Rebuild the still-unpublished return bank after a viewport
+                // resize while the runtime bank has already rendered.
+                owner.Graph->EndScenePipelinePreparation();
+                owner.Manager->PollFrameResources();
+                RRMUploadBatchTestHelper::FlushTextureReleases(*owner.Manager);
+                owner.DrainRetiredTextures();
+                initial.View.Width  = 128;
+                initial.View.Height = 72;
+                ++initial.View.ResizeSequence;
+                ASSERT_TRUE(owner.Graph->BeginScenePipelinePreparation(Renderers::RGScenePipelineUsage::Core));
+                auto       state    = owner.Graph->PollScenePipelinePreparation();
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (state == Renderers::RGScenePipelinePreparationState::Preparing && std::chrono::steady_clock::now() < deadline)
+                {
+                    owner.Cache->FlushAsyncPipelineJobs();
+                    state = owner.Graph->PollScenePipelinePreparation();
+                    std::this_thread::yield();
+                }
+                ASSERT_EQ(state, Renderers::RGScenePipelinePreparationState::Ready);
+                state = Renderers::RGScenePipelinePreparationState::Preparing;
+                for (uint32_t pump = 0; pump < 32 && state == Renderers::RGScenePipelinePreparationState::Preparing; ++pump)
+                {
+                    state = owner.Graph->PollSceneDescriptorPreparation(initial);
+                }
+                ASSERT_EQ(state, Renderers::RGScenePipelinePreparationState::Ready);
+                const auto* target = owner.Graph->GetPreparedSceneTarget(Renderers::SceneRenderTarget::Color);
+                ASSERT_NE(target, nullptr);
+                targets[bank]  = target->Get()->Handle;
+                backends[bank] = required.PreparedSceneBackend;
+            }
+            const uint32_t width  = bank == 0 ? 96u : 128u;
+            const uint32_t height = bank == 0 ? 64u : 72u;
+            ASSERT_TRUE(owner.Graph->HasPreparedSceneTargets(width, height));
+            EXPECT_EQ(required.PreparedSceneBackend, backends[bank]);
+            EXPECT_EQ(owner.Graph->GetPreparedSceneTarget(Renderers::SceneRenderTarget::Color)->Get()->Handle, targets[bank]);
+            ASSERT_TRUE(owner.Graph->ActivateSceneDescriptors());
+            EXPECT_FALSE(owner.Graph->SelectScenePipelinePreparationBank(1u - bank));
+            ASSERT_NO_FATAL_FAILURE(owner.RenderGraphFrame(*frame, bank, width, height, false));
+            EXPECT_EQ(owner.Pixel(-.55f, -.5f), frame->Triangles[0].Color);
+            const auto active_target = owner.Graph->ResourceInspector->GetRenderTarget(Renderers::RendererResourceName::FrameColorRenderTargetName);
+            EXPECT_EQ(active_target, targets[bank]);
+            owner.Graph->EndScenePipelinePreparation();
+        }
+        EXPECT_EQ(owner.Vulkan.ValidationErrors.load(), 0u);
+    }
+}
+
 TEST_F(GpuAllocatorTest, RequiredSceneVariantPreparesBeforeFirstGraphDrawAndRejectsAttachmentDrift)
 {
     PipelinePreparationWorkers workers = {};
@@ -4891,7 +5020,7 @@ protected:
     }
 };
 
-TEST_F(RenderResourceManagerBatchTest, CookedAssetImageUsesTextureBudgetDespiteAttachmentCapability)
+TEST_F(RenderResourceManagerBatchTest, AssetImageUsesTextureBudgetDespiteAttachmentCapability)
 {
     const auto regular = CreateProducerTestTexture("regular-target");
     ASSERT_TRUE(regular.Valid());
@@ -4899,7 +5028,7 @@ TEST_F(RenderResourceManagerBatchTest, CookedAssetImageUsesTextureBudgetDespiteA
     ZEngine::Rendering::Specifications::TextureSpecification specification = {};
     specification.Width = specification.Height = 1;
     specification.Format                       = ZEngine::Rendering::Specifications::ImageFormat::R8G8B8A8_UNORM;
-    specification.IsCookedAsset                = true;
+    specification.IsAsset                      = true;
     const auto asset                           = Device->TryCreateTexture(specification, "cooked-asset");
     ASSERT_TRUE(asset.Valid());
     const auto after          = Device->GpuMem.GetAllocationStatistics();
@@ -5042,6 +5171,75 @@ TEST_F(RenderResourceManagerBatchTest, InitialBufferBundleIsPreparedBeforeReadyA
     EXPECT_FALSE(Manager->PollSceneResourcePreparation(id, &result));
     EXPECT_LT(LiveAllocationBytes(), allocation_count);
     EXPECT_TRUE(Manager->ForgetResourceTimeline(second.get()));
+}
+
+TEST_F(RenderResourceManagerBatchTest, SharedReturnRefreshRebuildsTheCameraBufferWithoutLeaking)
+{
+    RRM::SceneInitialFrameInput input      = {};
+    input.View.Captured                    = true;
+    input.View.Width                       = 640;
+    input.View.Height                      = 480;
+    RRM::SceneEnvironmentInput environment = {};
+    environment.Sky.Mode                   = ZEngine::Rendering::Scenes::SkyMode::SkySphere;
+    environment.SkyRevision                = 1;
+    RRM::SceneResourcePreparationId source = {};
+    ASSERT_TRUE(Manager->PrepareSceneResources({1, 1}, 1, {}, &source, RRM::ScenePreparationContent::MeshMaterials, &environment, &input));
+    RRM::SceneEnvironmentPreparation work         = {};
+    RRM::SceneResourceLease          source_owner = {};
+    for (uint32_t tick = 0; tick < 1000 && !source_owner; ++tick)
+    {
+        Manager->PollSceneResourcePreparations();
+        source_owner = Manager->ClaimSceneEnvironmentPreparation(&work);
+    }
+    ASSERT_TRUE(source_owner);
+    ASSERT_TRUE(Manager->CompleteSceneEnvironmentPreparation(source, true));
+    environment.SharedSource              = source;
+    RRM::SceneResourcePreparationId child = {};
+    ASSERT_TRUE(Manager->PrepareSceneResources({1, 2}, 2, {}, &child, RRM::ScenePreparationContent::MeshMaterials, &environment, &input));
+    RRM::SceneResourceLease child_owner = {};
+    for (uint32_t tick = 0; tick < 1000 && !child_owner; ++tick)
+    {
+        Manager->PollSceneResourcePreparations();
+        child_owner = Manager->ClaimSharedSceneEnvironmentPreparation(source, &work);
+    }
+    ASSERT_TRUE(child_owner);
+    ASSERT_TRUE(Manager->CompleteSceneEnvironmentPreparation(child, true));
+    auto source_frame = Manager->AcquireSceneResourceLease(source, 2);
+    auto return_frame = Manager->AcquireSceneResourceLease(child, 3);
+    ASSERT_TRUE(source_frame);
+    ASSERT_TRUE(return_frame);
+    ASSERT_TRUE(Manager->ActivateSceneEnvironmentPreparation(source));
+    auto view              = input.View;
+    view.Width             = 1024;
+    view.Height            = 720;
+    view.ResizeSequence    = 7;
+    view.Camera.View(0, 3) = -8.f;
+    view.Camera.Position   = {8.f, 2.f, 1.f};
+    EXPECT_EQ(Manager->BeginSharedSceneViewRefresh(child, view), RRM::SceneViewRefreshAdmission::Busy);
+    return_frame.Reset();
+    const auto allocations = allocator().GetAllocationStatistics().AllocationCount;
+    ASSERT_EQ(Manager->BeginSharedSceneViewRefresh(child, view), RRM::SceneViewRefreshAdmission::Accepted);
+    ZEngine::Rendering::Scenes::PreparedSceneFrame refreshed = {};
+    for (uint32_t tick = 0; tick < 1000 && !Manager->GetPreparedSceneFrame(child, &refreshed); ++tick)
+    {
+        Manager->PollSceneResourcePreparations();
+    }
+    ASSERT_NE(refreshed.CameraBuffer, nullptr);
+    EXPECT_EQ(refreshed.View.Width, 1024u);
+    EXPECT_EQ(refreshed.View.ResizeSequence, 7u);
+    Renderers::UBOCameraLayout camera = {};
+    ASSERT_EQ(vmaCopyAllocationToMemory(allocator().Allocator, refreshed.CameraBuffer->Allocation, 0, &camera, sizeof(camera)), VK_SUCCESS);
+    EXPECT_FLOAT_EQ(camera.View(0, 3), -8.f);
+    EXPECT_FLOAT_EQ(camera.InvViewProj(0, 3), 8.f);
+    EXPECT_FLOAT_EQ(camera.Position.x, 8.f);
+    EXPECT_EQ(allocator().GetAllocationStatistics().AllocationCount, allocations);
+    ASSERT_TRUE(Manager->CompleteSceneEnvironmentPreparation(child, true));
+    ASSERT_TRUE(Manager->ReleaseSceneResourcePreparation(child));
+    ASSERT_TRUE(Manager->ReleaseSceneResourcePreparation(source));
+    child_owner.Reset();
+    source_owner.Reset();
+    source_frame.Reset();
+    Manager->PollSceneResourcePreparations();
 }
 
 TEST_F(RenderResourceManagerBatchTest, DeviceLossDuringRetirementDoesNotImplyConsumerCompletion)
@@ -5490,8 +5688,22 @@ TEST_F(RenderResourceManagerBatchTest, InitialMaterialTextureTracksWorkerRejecti
     const auto                        material_id = *uuids::uuid::from_string("22222222-2222-4222-8222-222222222222");
     ZEngine::Core::Containers::String relative    = {};
     relative.init(&asset_memory.MainArena, filename.filename().string().c_str());
-    const auto texture = AssetManager::IngestTexture(texture_id, relative);
+    const auto before_texture = Device->GpuMem.GetAllocationStatistics();
+    const auto texture        = AssetManager::IngestTexture(texture_id, relative);
     ASSERT_TRUE(texture.Valid());
+    const auto after_texture  = Device->GpuMem.GetAllocationStatistics();
+    const auto texture_domain = static_cast<uint32_t>(GpuMemoryDomain::DeviceTexture);
+    const auto target_domain  = static_cast<uint32_t>(GpuMemoryDomain::RenderTarget);
+    EXPECT_GT(after_texture.DomainAdmittedBytes[texture_domain], before_texture.DomainAdmittedBytes[texture_domain]);
+    EXPECT_EQ(after_texture.DomainAdmittedBytes[target_domain], before_texture.DomainAdmittedBytes[target_domain]);
+    const auto original_limits          = Device->GpuMem.GetAllocationLimits();
+    auto       limited                  = original_limits;
+    limited.DomainBytes[texture_domain] = after_texture.DomainAdmittedBytes[texture_domain];
+    ASSERT_TRUE(Device->GpuMem.SetAllocationLimits(limited));
+    const auto refused  = Manager->SubmitTextureFile(filename.string().c_str(), {}, true);
+    const bool restored = Device->GpuMem.SetAllocationLimits(original_limits);
+    EXPECT_TRUE(restored);
+    EXPECT_FALSE(refused.Valid());
     EXPECT_EQ(Manager->GetTextureDecodeState(texture), RRM::TextureDecodeState::Pending);
     ZEngine::Importers::AssetMaterial material = {};
     material.MaterialUUID                      = material_id;
@@ -5547,6 +5759,12 @@ TEST_F(RenderResourceManagerBatchTest, ScenePreparationRestoresCachedAndEvictedG
     mesh.Indices[0] = 0;
     mesh.SubMeshes.init(&asset_memory.MainArena, 1);
     mesh.SubMeshes.push({.MaterialUUID = material_id, .VertexCount = 1, .IndexCount = 1});
+    auto* payload_memory = assets->ContainerSlab.TryAllocate(sizeof(ZEngine::Managers::AssetPayloadAllocation), alignof(ZEngine::Managers::AssetPayloadAllocation));
+    ASSERT_NE(payload_memory, nullptr);
+    auto* payload    = new (payload_memory) ZEngine::Managers::AssetPayloadAllocation{};
+    payload->Slab    = &assets->ContainerSlab;
+    payload->Version = 42;
+    assets->MeshCacheAllocations.push(payload);
     ZEngine::Core::VFS::MetaFileData meta = {};
     meta.AssetUUID                        = mesh_id;
     // CPU mesh slot zero is valid; only HasLoadedSlot distinguishes it from a scanner placeholder.
@@ -5555,8 +5773,9 @@ TEST_F(RenderResourceManagerBatchTest, ScenePreparationRestoresCachedAndEvictedG
     const std::array meshes{mesh_id};
     for (uint64_t cycle = 1; cycle <= 2; ++cycle)
     {
-        RRM::SceneResourcePreparationId id = {};
-        ASSERT_TRUE(Manager->PrepareSceneResources({1, cycle}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials));
+        RRM::SceneResourcePreparationId id                = {};
+        const std::array<uint64_t, 1>   expected_versions = {42};
+        ASSERT_TRUE(Manager->PrepareSceneResources({1, cycle}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, expected_versions));
         Manager->PollSceneResourcePreparations();
         RRM::SceneResourcePreparationResult result = {};
         ASSERT_TRUE(Manager->PollSceneResourcePreparation(id, &result));
@@ -5565,15 +5784,19 @@ TEST_F(RenderResourceManagerBatchTest, ScenePreparationRestoresCachedAndEvictedG
         Manager->BeginFrame(0);
         ASSERT_TRUE(Manager->PollSceneResourcePreparation(id, &result));
         EXPECT_EQ(result.State, RRM::SceneResourcePreparationState::Preparing); // Recorded is not completed.
+        EXPECT_EQ(Manager->GetRecoveryMeshUploadState(mesh_id, 42), RRM::RecoveryMeshUploadState::Pending);
         Manager->EndFrame();
         const auto signal = RRMUploadBatchTestHelper::LastSignal(*Manager, 0);
         ASSERT_GT(signal, 0u);
         Timeline->Wait(signal);
+        EXPECT_EQ(Manager->GetRecoveryMeshUploadState(mesh_id, 42), RRM::RecoveryMeshUploadState::Ready);
+        EXPECT_EQ(Manager->GetRecoveryMeshUploadState(mesh_id, 43), RRM::RecoveryMeshUploadState::Pending);
         Manager->BeginFrame(1);
         ASSERT_TRUE(Manager->PollSceneResourcePreparation(id, &result));
         ASSERT_EQ(result.State, RRM::SceneResourcePreparationState::ResourcesRetained);
         RRM::MeshGeometrySnapshot geometry = {};
         ASSERT_TRUE(Manager->GetPreparedSceneGeometry(id, mesh_id, &geometry));
+        EXPECT_EQ(geometry.SourceCpuVersion, 42u);
         ASSERT_NE(geometry.DrawMetadata, nullptr);
         ASSERT_EQ(geometry.DrawMetadata->SubMeshes.size(), 1u);
         EXPECT_EQ(geometry.DrawMetadata->SubMeshes[0].MaterialUUID, material_id);
@@ -5585,7 +5808,24 @@ TEST_F(RenderResourceManagerBatchTest, ScenePreparationRestoresCachedAndEvictedG
         const auto handle = Manager->FindMeshBuffer(mesh_id);
         RRMUploadBatchTestHelper::EvictSceneGeometry(*Manager, handle);
         EXPECT_FALSE(Manager->IsMeshResident(handle));
+        EXPECT_EQ(Manager->GetRecoveryMeshUploadState(mesh_id, 42), RRM::RecoveryMeshUploadState::Pending);
     }
+    RRM::SceneResourcePreparationId stale          = {};
+    const std::array<uint64_t, 1>   stale_expected = {43};
+    ASSERT_TRUE(Manager->PrepareSceneResources({1, 3}, 1, meshes, &stale, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, stale_expected));
+    Manager->PollSceneResourcePreparations();
+    Manager->BeginFrame(0);
+    Manager->EndFrame();
+    const auto signal = RRMUploadBatchTestHelper::LastSignal(*Manager, 0);
+    ASSERT_GT(signal, 0u);
+    Timeline->Wait(signal);
+    Manager->BeginFrame(1);
+    RRM::SceneResourcePreparationResult stale_result = {};
+    ASSERT_TRUE(Manager->PollSceneResourcePreparation(stale, &stale_result));
+    EXPECT_EQ(stale_result.State, RRM::SceneResourcePreparationState::Failed);
+    EXPECT_EQ(stale_result.Error, RRM::SceneResourcePreparationError::CpuAssetVersionMismatch);
+    ASSERT_TRUE(Manager->ReleaseSceneResourcePreparation(stale));
+    Manager->PollSceneResourcePreparations();
 }
 
 TEST_F(RenderResourceManagerBatchTest, StartupResizeSubmitsInitializationBeforeSwitchingSlots)
@@ -7424,6 +7664,132 @@ TEST_F(RenderResourceManagerBatchTest, GraphicsTextureStagingUploadsTheSuppliedP
     CheckTextureReadback(texture, pixels);
 }
 
+TEST_F(RenderResourceManagerBatchTest, RecoveryTexturePublishesOnlyAfterGpuAcquireAndCurrentDescriptor)
+{
+    namespace VFS         = ZEngine::Core::VFS;
+    using Upload          = ZEngine::Rendering::Textures::RecoveryTextureUpload;
+    using DescriptorState = ZEngine::Rendering::SceneTextureDescriptorState;
+    ASSERT_EQ(AssetManager::Instance(), nullptr);
+    MemoryManager asset_memory = {};
+    asset_memory.Initialize(ZMega(512), {});
+    AssetManager::Initialize(&asset_memory.MainArena, nullptr, "/project");
+    struct AssetGuard
+    {
+        ~AssetGuard()
+        {
+            AssetManager::Shutdown();
+        }
+    } asset_guard                 = {};
+    VFS::VFSMemoryBackend backend = {};
+    backend.Initialize(&asset_memory.MainArena);
+    VFS::VFSContext vfs = {};
+    vfs.Initialize(&asset_memory.MainArena);
+    struct VFSGuard
+    {
+        VFS::VFSContext& Context;
+        ~VFSGuard()
+        {
+            Context.Shutdown();
+        }
+    } vfs_guard{vfs};
+    ASSERT_TRUE(vfs.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    const auto                    path = VFS::VFSPath::Parse("/recovery.bmp").Value();
+    const std::array<uint8_t, 58> bmp  = {0x42, 0x4d, 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 20, 30, 0};
+    ASSERT_TRUE(backend.WriteFile(path, {bmp.data(), bmp.size()}).Succeeded());
+    const auto hash = VFS::MetaFileIO::ComputeHash(vfs, path);
+    ASSERT_TRUE(hash.Succeeded());
+    const auto uuid   = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
+    auto*      assets = AssetManager::Instance();
+    ASSERT_TRUE(assets->Registry->Register(uuid, ZEngine::Managers::AssetType::TEXTURE, path, {}).IsOk());
+    assets->Registry->MarkStale(uuid);
+    VFS::AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(assets->Registry->TryReadRecord(uuid, &expected));
+    ArenaAllocator scratch = {};
+    scratch.Initialize(ZMega(1), 0, "RecoveryTestScratch");
+    ArenaAllocator decode_memory = {};
+    decode_memory.Initialize(ZMega(4), 0, "RecoveryTestDecode");
+    SlabAllocationRoute route = {};
+    ASSERT_TRUE(route.Initialize(&decode_memory, ZMega(4)));
+    Upload upload = {};
+    ASSERT_TRUE(upload.Capture(*assets, vfs, expected, hash.Value(), scratch, route, {}).Succeeded());
+
+    const auto previous = CreateProducerTestTexture("recovery-previous");
+    ASSERT_TRUE(previous.Valid());
+    auto specification                  = Device->GlobalTextures.Access(previous)->Specification;
+    specification.Format                = ZEngine::Rendering::Specifications::ImageFormat::R8G8B8A8_SRGB;
+    specification.IsUsageTransferSource = true;
+    const auto target                   = Device->CreateTexture(specification, "recovery-target");
+    ASSERT_TRUE(target.Valid());
+    auto& asset_texture       = assets->Textures.push_use({});
+    asset_texture.TextureUUID = uuid;
+    asset_texture.Handle      = previous;
+    assets->UUIDToTextureHandle.insert(uuid, previous);
+    RRMUploadBatchTestHelper::InitializeTextureUploadSlots(*Manager, *Device, UploadCommands, false);
+    TextureUploadSlotsInitialized = true;
+    struct DescriptorPreparation final : ZEngine::Rendering::ISceneTextureDescriptorPreparation
+    {
+        DescriptorState                                           State   = DescriptorState::Pending;
+        ZEngine::Rendering::Textures::TextureHandle               Texture = {};
+        ZEngine::Helpers::Handle<ZEngine::Hardwares::ImageBuffer> Image   = {};
+        bool                                                      Current = false;
+        DescriptorState                                           PrepareSceneTextureDescriptor(ZEngine::Rendering::Textures::TextureHandle texture, ZEngine::Helpers::Handle<ZEngine::Hardwares::ImageBuffer> image, uint64_t* publication) override
+        {
+            Texture = texture;
+            Image   = image;
+            if (State == DescriptorState::Ready)
+            {
+                *publication = 42;
+            }
+            return State;
+        }
+        bool IsSceneTextureDescriptorCurrent(ZEngine::Rendering::Textures::TextureHandle texture, ZEngine::Helpers::Handle<ZEngine::Hardwares::ImageBuffer> image, uint64_t publication) override
+        {
+            return Current && texture == Texture && image == Image && publication == 42;
+        }
+    } descriptor = {};
+    struct DescriptorGuard
+    {
+        RRM&                                                    Manager;
+        ZEngine::Rendering::ISceneTextureDescriptorPreparation* Previous;
+        ~DescriptorGuard()
+        {
+            RRMUploadBatchTestHelper::SetTextureDescriptorPreparation(Manager, Previous);
+        }
+    } descriptor_guard{*Manager, RRMUploadBatchTestHelper::SetTextureDescriptorPreparation(*Manager, &descriptor)};
+
+    ASSERT_TRUE(upload.Prepare(*Manager));
+    ASSERT_TRUE(upload.StageOne());
+    ASSERT_EQ(upload.State(), Upload::Phase::Staged);
+    EXPECT_FALSE(upload.Submit(0, 0, previous)); // The old texture is not sRGB.
+    ASSERT_TRUE(upload.Submit(0, 0, target));
+    EXPECT_EQ(route.AllocatedBytes(), 0u);
+    EXPECT_EQ(upload.Poll(), Upload::Readiness::Pending);
+    EXPECT_EQ(upload.Publish(*assets, previous), Upload::Publication::NotPublished);
+    Manager->SubmitAsyncUploads();
+    const auto* pending = Manager->FindStreamingUploadTicket(target);
+    ASSERT_NE(pending, nullptr);
+    const auto ticket = *pending;
+    ticket.CompletionTimeline->Wait(ticket.CompletionValue);
+    RRMUploadBatchTestHelper::RetireTextureUploadSlots(*Manager);
+    EXPECT_EQ(upload.Poll(), Upload::Readiness::Pending); // Descriptor is not ready.
+    descriptor.State   = DescriptorState::Ready;
+    descriptor.Current = true;
+    EXPECT_EQ(upload.Poll(), Upload::Readiness::AwaitingConsumer);
+    EXPECT_EQ(upload.Publish(*assets, previous), Upload::Publication::NotPublished);
+    const uint8_t pixels[4] = {30, 20, 10, 255};
+    CheckTextureReadback(target, pixels);
+    ASSERT_TRUE(Manager->AcknowledgeStreamingUploadAcquire(ticket, Timeline.get(), 1, Device->GraphicFamilyIndex));
+    ASSERT_EQ(upload.Poll(), Upload::Readiness::Ready);
+    descriptor.Current = false;
+    EXPECT_EQ(upload.Publish(*assets, previous), Upload::Publication::NotPublished);
+    EXPECT_EQ(AssetManager::FindTextureHandle(uuid), previous);
+    descriptor.Current = true;
+    EXPECT_EQ(upload.Publish(*assets, target), Upload::Publication::NotPublished);
+    EXPECT_EQ(upload.Publish(*assets, previous), Upload::Publication::Published);
+    EXPECT_EQ(AssetManager::FindTextureHandle(uuid), target);
+    upload.Reset();
+}
+
 TEST_F(RenderResourceManagerBatchTest, CookedTextureStagesVerifiedPixelsAndSubmitsItsExactVersion)
 {
     namespace Cook            = ZEngine::Cook;
@@ -8492,6 +8858,34 @@ TEST_F(RenderResourceManagerBatchTest, AcknowledgedButIncompleteProducerBlocksOr
     EXPECT_EQ(Read(1), 42u);
     EXPECT_TRUE(Manager->BeginTextureVersionWrite(texture));
     EXPECT_TRUE(Manager->CanWriteTextureVersion(texture));
+    Swapchain.RenderTimeline          = nullptr;
+    Swapchain.RenderTimelineNextValue = 0;
+}
+
+TEST_F(RenderResourceManagerBatchTest, RecoveryMeshRequiresTheMatchingCompletedGpuUpload)
+{
+    RRMUploadBatchTestHelper::InitializeGeometry(*Manager, Memory.MainArena);
+    const auto mesh = RRMUploadBatchTestHelper::InstallGeometry(*Manager);
+    ASSERT_TRUE(mesh.IsValid());
+    const auto uuid = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
+    RRMUploadBatchTestHelper::RegisterGeometry(*Manager, uuid, mesh);
+    RRMUploadBatchTestHelper::SetRecoveryMeshUpload(*Manager, mesh, 7, 1);
+    using State = RRM::RecoveryMeshUploadState;
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 0), State::Invalid);
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 8), State::Pending);
+    Append(0, 42);
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 7), State::Pending);
+    auto gate                         = std::make_unique<ZEngine::Rendering::Primitives::Semaphore>(Device.get(), true);
+    Swapchain.RenderTimeline          = gate.get();
+    Swapchain.RenderTimelineNextValue = 1;
+    Manager->EndFrame();
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 7), State::Pending);
+    gate->Signal(1);
+    EXPECT_EQ(Read(1), 42u);
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 7), State::Ready);
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 8), State::Pending);
+    RRMUploadBatchTestHelper::SetRecoveryMeshUpload(*Manager, mesh, 7, 0);
+    EXPECT_EQ(Manager->GetRecoveryMeshUploadState(uuid, 7), State::Failed);
     Swapchain.RenderTimeline          = nullptr;
     Swapchain.RenderTimelineNextValue = 0;
 }

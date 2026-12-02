@@ -6,8 +6,9 @@ namespace ZEngine::ECS
 {
     void ActorManager::Initialize(Core::Memory::ArenaAllocator* arena, Scene& scene)
     {
-        m_arena = arena;
-        m_scene = &scene;
+        m_arena              = arena;
+        m_scene              = &scene;
+        m_editor_proxy_count = 0;
         m_handles.Initialize(arena, MAX_ACTORS);
     }
 
@@ -20,7 +21,15 @@ namespace ZEngine::ECS
         if (ptr && *ptr)
         {
             Actor* actor = *ptr;
-            actor->OnDestroy();
+            if (actor->m_editor_proxy)
+            {
+                ZENGINE_VALIDATE_ASSERT(m_editor_proxy_count, "Editor actor proxy count underflow")
+                --m_editor_proxy_count;
+            }
+            else
+            {
+                actor->OnDestroy();
+            }
             if (m_scene->IsAlive(actor->m_entity_id))
                 m_scene->DestroyEntity(actor->m_entity_id);
             // Actor memory is arena-owned — no delete; destructor is called explicitly
@@ -60,8 +69,10 @@ namespace ZEngine::ECS
             if (!m_handles.IsLive(h))
                 continue;
             Actor** ptr = m_handles.Access(h);
-            if (ptr && *ptr)
+            if (ptr && *ptr && !(*ptr)->m_editor_proxy)
+            {
                 (*ptr)->OnTick(dt);
+            }
         }
     }
 

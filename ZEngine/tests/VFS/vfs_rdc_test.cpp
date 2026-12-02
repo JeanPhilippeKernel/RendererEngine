@@ -5,15 +5,68 @@
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <string>
 #include <thread>
 
 using namespace ZEngine::Core::VFS;
 using ZEngine::Core::Containers::Array;
 using ZEngine::Core::Memory::MemoryManager;
 using ZEngine::Helpers::secure_strcmp;
+
+namespace ZEngine::Core::VFS
+{
+    struct VFSRDCWatcherTestAccess
+    {
+        struct Notification
+        {
+            DWORD          Action = 0;
+            const wchar_t* Name   = nullptr;
+        };
+
+        static bool Deliver(VFSRDCWatcher& watcher, const char* root, std::initializer_list<Notification> notifications)
+        {
+            VFSRDCWatcher::WatchEntry entry = {};
+            Helpers::secure_strcpy(entry.Root, sizeof(entry.Root), root);
+            size_t                   offset   = 0;
+            FILE_NOTIFY_INFORMATION* previous = nullptr;
+            for (const Notification& notification : notifications)
+            {
+                const size_t name_bytes  = std::wcslen(notification.Name) * sizeof(wchar_t);
+                const size_t record_size = (offsetof(FILE_NOTIFY_INFORMATION, FileName) + name_bytes + sizeof(DWORD) - 1) & ~(sizeof(DWORD) - 1);
+                if (record_size > sizeof(entry.Buffer) - offset)
+                {
+                    return false;
+                }
+                if (previous)
+                {
+                    previous->NextEntryOffset = static_cast<DWORD>(entry.Buffer + offset - reinterpret_cast<BYTE*>(previous));
+                }
+                auto* info            = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(entry.Buffer + offset);
+                info->NextEntryOffset = 0;
+                info->Action          = notification.Action;
+                info->FileNameLength  = static_cast<DWORD>(name_bytes);
+                if (Helpers::secure_memcpy(info->FileName, sizeof(entry.Buffer) - offset - offsetof(FILE_NOTIFY_INFORMATION, FileName), notification.Name, name_bytes) != 0)
+                {
+                    return false;
+                }
+                previous  = info;
+                offset   += record_size;
+            }
+            if (!offset)
+            {
+                return false;
+            }
+            watcher.ProcessNotifications(&entry, static_cast<DWORD>(offset));
+            return true;
+        }
+    };
+} // namespace ZEngine::Core::VFS
 
 namespace
 {
@@ -147,6 +200,42 @@ TEST_F(VFSRDCWatcherTest, ReportsFileCreation)
     EXPECT_TRUE(Contains(expected.Get(), WatchEventKind::Created));
 }
 
+TEST_F(VFSRDCWatcherTest, OverlongNotificationReportsLossInsteadOfATruncatedPath)
+{
+    VFSRDCWatcher watcher = {};
+    Init(watcher);
+    const std::wstring name(240, L'x');
+    ASSERT_GE(std::strlen(RootPath()) + 1 + name.size(), MAX_FILE_PATH_COUNT);
+    ASSERT_TRUE(
+        VFSRDCWatcherTestAccess::Deliver(
+            watcher,
+            RootPath(),
+            {
+            {FILE_ACTION_ADDED, name.c_str()}
+    }));
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    ASSERT_EQ(EventCount(), 1u);
+    EXPECT_EQ(m_events[0].Kind, WatchEventKind::Overflow);
+    EXPECT_EQ(watcher.AddWatch(std::string(MAX_FILE_PATH_COUNT, 'x').c_str(), false), INVALID_WATCH_HANDLE);
+}
+
+TEST_F(VFSRDCWatcherTest, WatchesUtf8ProjectRoot)
+{
+    const auto      directory = m_root / std::filesystem::path(L"\u00e9\u6d4b\u8bd5");
+    std::error_code error     = {};
+    ASSERT_TRUE(std::filesystem::create_directory(directory, error));
+    ASSERT_FALSE(error);
+    const ExpectedPath root{directory};
+    VFSRDCWatcher      watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(root.Get(), false), INVALID_WATCH_HANDLE);
+    const auto         file = directory / "asset.glb";
+    const ExpectedPath expected{file};
+    WriteFile(file, "asset");
+    Drain(watcher);
+    EXPECT_TRUE(Contains(expected.Get(), WatchEventKind::Created));
+}
+
 TEST_F(VFSRDCWatcherTest, ForwardSlashWatchRootEmitsNativePaths)
 {
     VFSRDCWatcher watcher;
@@ -235,6 +324,98 @@ TEST_F(VFSRDCWatcherTest, RenameFusesIntoSingleEvent)
         }
     }
     EXPECT_TRUE(found) << "no Renamed event produced";
+}
+
+TEST_F(VFSRDCWatcherTest, SplitRenameReportsLossInsteadOfDroppingOldName)
+{
+    VFSRDCWatcher watcher;
+    Init(watcher);
+
+    ASSERT_TRUE(
+        VFSRDCWatcherTestAccess::Deliver(
+            watcher,
+            RootPath(),
+            {
+            {FILE_ACTION_RENAMED_OLD_NAME, L"old.glb"}
+    }));
+    ASSERT_TRUE(
+        VFSRDCWatcherTestAccess::Deliver(
+            watcher,
+            RootPath(),
+            {
+            {FILE_ACTION_RENAMED_NEW_NAME, L"new.glb"}
+    }));
+    watcher.Poll([](void* ctx, const VFSWatchEvent& ev) { static_cast<Array<VFSWatchEvent>*>(ctx)->push(ev); }, &m_events);
+
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
+    const ExpectedPath renamed{m_root / "new.glb"};
+    EXPECT_TRUE(Contains(renamed.Get(), WatchEventKind::Created));
+}
+
+TEST_F(VFSRDCWatcherTest, SaturatedNativeBatchReportsLossWithoutArenaGrowth)
+{
+    VFSRDCWatcher watcher = {};
+    watcher.Initialize(&m_manager.MainArena, 64, 2);
+    const auto used = m_manager.MainArena.m_current_offset;
+    ASSERT_TRUE(
+        VFSRDCWatcherTestAccess::Deliver(
+            watcher,
+            RootPath(),
+            {
+            {FILE_ACTION_ADDED,   L"one"},
+            {FILE_ACTION_ADDED,   L"two"},
+            {FILE_ACTION_ADDED, L"three"},
+            {FILE_ACTION_ADDED,  L"four"}
+    }));
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    ASSERT_EQ(EventCount(), 3u);
+    EXPECT_EQ(m_events[2].Kind, WatchEventKind::Overflow);
+    EXPECT_EQ(m_manager.MainArena.m_current_offset, used);
+}
+
+TEST_F(VFSRDCWatcherTest, AdjacentRenameNamesKeepTheOldPath)
+{
+    VFSRDCWatcher watcher;
+    Init(watcher);
+
+    ASSERT_TRUE(
+        VFSRDCWatcherTestAccess::Deliver(
+            watcher,
+            RootPath(),
+            {
+            {FILE_ACTION_RENAMED_OLD_NAME, L"old.glb"},
+            {FILE_ACTION_RENAMED_NEW_NAME, L"new.glb"}
+    }));
+    watcher.Poll([](void* ctx, const VFSWatchEvent& ev) { static_cast<Array<VFSWatchEvent>*>(ctx)->push(ev); }, &m_events);
+
+    ASSERT_EQ(EventCount(), 1u);
+    const ExpectedPath original{m_root / "old.glb"};
+    const ExpectedPath renamed{m_root / "new.glb"};
+    EXPECT_EQ(m_events[0].Kind, WatchEventKind::Renamed);
+    EXPECT_STREQ(m_events[0].OldPath, original.Get());
+    EXPECT_STREQ(m_events[0].Path, renamed.Get());
+}
+
+TEST_F(VFSRDCWatcherTest, InterleavedRenameDoesNotFuseUnrelatedPaths)
+{
+    VFSRDCWatcher watcher;
+    Init(watcher);
+
+    ASSERT_TRUE(
+        VFSRDCWatcherTestAccess::Deliver(
+            watcher,
+            RootPath(),
+            {
+            {FILE_ACTION_RENAMED_OLD_NAME,   L"old.glb"},
+            {        FILE_ACTION_MODIFIED, L"other.glb"},
+            {FILE_ACTION_RENAMED_NEW_NAME,   L"new.glb"}
+    }));
+    watcher.Poll([](void* ctx, const VFSWatchEvent& ev) { static_cast<Array<VFSWatchEvent>*>(ctx)->push(ev); }, &m_events);
+
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
+    const ExpectedPath renamed{m_root / "new.glb"};
+    EXPECT_TRUE(Contains(renamed.Get(), WatchEventKind::Created));
+    EXPECT_FALSE(Contains(renamed.Get(), WatchEventKind::Renamed));
 }
 
 TEST_F(VFSRDCWatcherTest, RecursiveWatchIsASingleHandleAndSeesNestedFiles)

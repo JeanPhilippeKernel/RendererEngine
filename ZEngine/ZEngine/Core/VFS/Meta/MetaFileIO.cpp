@@ -182,17 +182,26 @@ namespace ZEngine::Core::VFS
         return WriteFileAtomically(ctx, meta_path.Value(), {reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size()});
     }
 
-    VFSResult<MetaFileData> MetaFileIO::GetOrCreate(IVFSContext& ctx, const VFSPath& asset_path, const char* importer_name, uint64_t current_hash, bool use_embedded_identity)
+    VFSResult<MetaFileData> MetaFileIO::GetOrCreate(IVFSContext& ctx, const VFSPath& asset_path, const char* importer_name, uint64_t current_hash, bool use_embedded_identity, const uuids::uuid* expected_identity, ExistingHashPolicy policy)
     {
         // Scanner and importer callers must not mint different identities for
         // the same absent sidecar. Writes remain atomic; serialize this RMW.
         static std::mutex identity_mutex;
         std::lock_guard   identity_lock(identity_mutex);
-        auto              read_result = Read(ctx, asset_path);
+        if (expected_identity && expected_identity->is_nil())
+        {
+            return VFSResult<MetaFileData>::Fail(VFSError::InvalidPath);
+        }
+        auto read_result = Read(ctx, asset_path);
 
         if (read_result.Succeeded())
         {
             MetaFileData& existing = read_result.Value();
+
+            if (expected_identity && existing.AssetUUID != *expected_identity)
+            {
+                return VFSResult<MetaFileData>::Fail(VFSError::Corrupted);
+            }
 
             if (existing.SourceHash == current_hash)
             {
@@ -200,9 +209,13 @@ namespace ZEngine::Core::VFS
                 return VFSResult<MetaFileData>::Ok(existing);
             }
 
+            existing.Status = ImportStatus::Stale;
+            if (policy == ExistingHashPolicy::Preserve)
+            {
+                return VFSResult<MetaFileData>::Ok(existing);
+            }
             existing.SourceHash       = current_hash;
             existing.LastImportTimeNs = NowNs();
-            existing.Status           = ImportStatus::Stale;
             auto write                = Write(ctx, asset_path, existing);
             if (write.Failed())
             {
@@ -211,7 +224,7 @@ namespace ZEngine::Core::VFS
             return VFSResult<MetaFileData>::Ok(existing);
         }
 
-        if (read_result.Error() != VFSError::NotFound && read_result.Error() != VFSError::Corrupted)
+        if (expected_identity || (read_result.Error() != VFSError::NotFound && read_result.Error() != VFSError::Corrupted))
         {
             return VFSResult<MetaFileData>::Fail(read_result.Error());
         }

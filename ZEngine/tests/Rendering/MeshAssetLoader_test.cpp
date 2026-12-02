@@ -1,9 +1,11 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
+#include <ZEngine/Core/Memory/SlabAllocationRoute.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/Importers/IAssetImporter.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/Profiling/Profiling.h>
+#include <ZEngine/Rendering/Textures/RecoveryTextureUpload.h>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>
@@ -992,6 +994,345 @@ TEST_F(MeshAssetLoaderTest, CpuSourceLeaseProtectsBothImmutableOldAndCurrentReim
     EXPECT_EQ(manager->ContainerSlab.GetStatistics().LiveBlocks + 1, before.LiveBlocks);
 }
 
+TEST_F(MeshAssetLoaderTest, ExactLeaseMergeRetainsOldBytesAndRejectsDifferentReimportVersionsAtomically)
+{
+    auto*                              manager   = AssetManager::Instance();
+    ZEngine::Managers::AssetCacheLease old_owner = {}, new_owner = {}, play_owner = {};
+    ASSERT_TRUE(old_owner.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(new_owner.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(play_owner.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID, {}, nullptr, &old_owner).Succeeded());
+    uint32_t retained_draws = 0;
+    ASSERT_TRUE(manager->TryGetRetainedMeshDrawCount(ID, old_owner, &retained_draws));
+    EXPECT_EQ(retained_draws, 1u);
+    uint64_t old_version = 0;
+    ASSERT_TRUE(manager->TryGetRetainedMeshVersion(ID, old_owner, &retained_draws, &old_version));
+    ASSERT_NE(old_version, 0u);
+    auto*       old_payload  = manager->MeshCacheAllocations[0];
+    const auto* old_vertices = manager->Meshes[0].Vertices.data();
+    Mesh.Vertices[8]         = 31.f;
+    ASSERT_TRUE(AssetManager::IngestMesh(std::move(Mesh), std::move(Hierarchy)));
+    auto* new_payload = manager->MeshCacheAllocations[0];
+    ASSERT_NE(old_payload, new_payload);
+    ASSERT_TRUE(manager->RetainMeshAssets(ID, new_owner));
+    retained_draws = 91;
+    EXPECT_FALSE(manager->TryGetRetainedMeshDrawCount(ID, old_owner, &retained_draws));
+    EXPECT_EQ(retained_draws, 91u);
+    uint64_t new_version = 73;
+    EXPECT_FALSE(manager->TryGetRetainedMeshVersion(ID, old_owner, &retained_draws, &new_version));
+    EXPECT_EQ(retained_draws, 91u);
+    EXPECT_EQ(new_version, 73u);
+    ASSERT_TRUE(manager->TryGetRetainedMeshVersion(ID, new_owner, &retained_draws, &new_version));
+    EXPECT_NE(new_version, old_version);
+    EXPECT_TRUE(manager->TryGetRetainedMeshDrawCount(ID, new_owner, &retained_draws));
+    EXPECT_EQ(retained_draws, 1u);
+    const auto old_refs = old_payload->References.load();
+    const auto new_refs = new_payload->References.load();
+    EXPECT_FALSE(play_owner.MergeExact(&old_owner, &new_owner));
+    EXPECT_EQ(old_payload->References.load(), old_refs);
+    EXPECT_EQ(new_payload->References.load(), new_refs);
+    ASSERT_TRUE(play_owner.MergeExact(&old_owner));
+    EXPECT_EQ(old_payload->References.load(), old_refs + 1);
+    ASSERT_TRUE(play_owner.MergeExact(&old_owner));
+    EXPECT_EQ(old_payload->References.load(), old_refs + 1);
+    EXPECT_FALSE(play_owner.MergeExact(&new_owner));
+    EXPECT_EQ(new_payload->References.load(), new_refs);
+    old_owner.Reset();
+    EXPECT_FLOAT_EQ(old_vertices[8], 2.f);
+    EXPECT_FLOAT_EQ(manager->Meshes[0].Vertices[8], 31.f);
+    EXPECT_EQ(old_payload->References.load(), 1u);
+    play_owner.Reset();
+    new_owner.Reset();
+}
+
+TEST_F(MeshAssetLoaderTest, RecoveryReloadPublishesNewMeshWithoutDiscardingPinnedOldPayload)
+{
+    auto*                              manager   = AssetManager::Instance();
+    ZEngine::Managers::AssetCacheLease old_owner = {};
+    ASSERT_TRUE(old_owner.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID, {}, nullptr, &old_owner).Succeeded());
+    auto*       old_payload  = manager->MeshCacheAllocations[0];
+    const auto* old_vertices = manager->Meshes[0].Vertices.data();
+    const auto  old_version  = old_payload->Version;
+    const auto  ready_before = ReadyCalls;
+    Mesh.Vertices[8]         = 31.f;
+    WriteMesh();
+    const auto hash = MetaFileIO::ComputeHash(VFS, Path);
+    ASSERT_TRUE(hash.Succeeded());
+    manager->Registry->MarkStale(ID);
+    AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(manager->Registry->TryReadRecord(ID, &expected));
+    ASSERT_EQ(expected.Record.State, AssetState::Stale);
+    AssetCodec::MeshAssetReadLimits too_small = {};
+    too_small.MaxDecodedBytes                 = 1;
+    EXPECT_EQ(manager->ReloadMeshAsset(VFS, expected, hash.Value(), too_small).Error(), VFSError::SizeLimitExceeded);
+    EXPECT_EQ(manager->MeshCacheAllocations[0], old_payload);
+    EXPECT_EQ(manager->ReloadMeshAsset(VFS, expected, hash.Value() ^ 1).Error(), VFSError::Corrupted);
+    EXPECT_EQ(manager->MeshCacheAllocations[0], old_payload);
+    const auto reads_before = VFS.Reads;
+    const auto result       = manager->ReloadMeshAsset(VFS, expected, hash.Value());
+    ASSERT_TRUE(result.Succeeded());
+    EXPECT_EQ(result.Value(), 1u);
+    EXPECT_EQ(VFS.Reads, reads_before + 1);
+    ASSERT_NE(manager->MeshCacheAllocations[0], old_payload);
+    EXPECT_NE(manager->MeshCacheAllocations[0]->Version, old_version);
+    EXPECT_FLOAT_EQ(old_vertices[8], 2.f);
+    EXPECT_FLOAT_EQ(manager->Meshes[0].Vertices[8], 31.f);
+    EXPECT_TRUE(old_owner.ContainsExact(0, old_payload));
+    EXPECT_EQ(manager->Registry->FindByUUID(ID)->State, AssetState::Stale);
+    EXPECT_EQ(manager->Registry->FindByUUID(HierarchyID)->State, AssetState::Stale);
+    EXPECT_EQ(ReadyCalls, ready_before);
+    auto obsolete                    = expected;
+    obsolete.Record.Meta.SourceHash ^= 1;
+    EXPECT_EQ(manager->ReloadMeshAsset(VFS, obsolete, hash.Value()).Error(), VFSError::Cancelled);
+}
+
+TEST_F(MeshAssetLoaderTest, RecoveryReloadRejectsChangedRecordAndStaleMaterial)
+{
+    WriteMaterialDependency();
+    auto* manager = AssetManager::Instance();
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID).Succeeded());
+    auto* previous = manager->MeshCacheAllocations[0];
+    manager->CpuRetention.store(AssetManager::CpuCacheRetention::ZeroRetention);
+    const auto hash = MetaFileIO::ComputeHash(VFS, Path);
+    ASSERT_TRUE(hash.Succeeded());
+    manager->Registry->MarkStale(ID);
+    manager->Registry->MarkStale(MaterialID);
+    AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(manager->Registry->TryReadRecord(ID, &expected));
+    EXPECT_EQ(manager->ReloadMeshAsset(VFS, expected, hash.Value()).Error(), VFSError::Cancelled);
+    EXPECT_EQ(manager->MeshCacheAllocations[0], previous);
+    ASSERT_TRUE(manager->Registry->SetState(MaterialID, AssetState::Loaded));
+    struct ChangeRecord
+    {
+        AssetRegistry* Registry = nullptr;
+        uuids::uuid    UUID     = {};
+    } change              = {.Registry = manager->Registry, .UUID = ID};
+    VFS.BeforeReadContext = &change;
+    VFS.BeforeRead        = [](void* context) {
+        auto&        value = *static_cast<ChangeRecord*>(context);
+        MetaFileData meta  = {};
+        meta.AssetUUID     = value.UUID;
+        meta.SourceHash    = 456;
+        (void) value.Registry->UpdateMeta(value.UUID, meta, AssetState::Stale);
+    };
+    EXPECT_EQ(manager->ReloadMeshAsset(VFS, expected, hash.Value()).Error(), VFSError::Cancelled);
+    EXPECT_EQ(manager->MeshCacheAllocations[0], previous);
+    EXPECT_FLOAT_EQ(manager->Meshes[0].Vertices[8], 2.f);
+    VFS.BeforeRead        = nullptr;
+    VFS.BeforeReadContext = nullptr;
+}
+
+TEST_F(MeshAssetLoaderTest, RecoveryReloadDecodesTheCapturedMeshWhenSourceChangesAfterRead)
+{
+    struct ReplaceAfterCloseVFS final : VFSContext
+    {
+        VFSPath Target         = {};
+        void*   Context        = nullptr;
+        void (*Replace)(void*) = nullptr;
+        bool            Done   = false;
+        VFSResult<void> CloseChecked(IVFSFile* file) override
+        {
+            const auto path   = file ? file->Path() : VFSPath{};
+            const auto result = VFSContext::CloseChecked(file);
+            if (!Done && path == Target && Replace)
+            {
+                Done = true;
+                Replace(Context);
+            }
+            return result;
+        }
+    } vfs = {};
+    vfs.Initialize(&Memory.MainArena);
+    ASSERT_TRUE(vfs.Mount(&Backend, VFSPath::Root(), 0).Succeeded());
+    auto* manager = AssetManager::Instance();
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID).Succeeded());
+    Mesh.Vertices[8] = 31.f;
+    WriteMesh();
+    const auto hash = MetaFileIO::ComputeHash(VFS, Path);
+    ASSERT_TRUE(hash.Succeeded());
+    manager->Registry->MarkStale(ID);
+    AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(manager->Registry->TryReadRecord(ID, &expected));
+    vfs.Target   = Path;
+    auto replace = [this] {
+        Mesh.Vertices[8] = 42.f;
+        WriteMesh();
+    };
+    vfs.Context = &replace;
+    vfs.Replace = [](void* context) { (*static_cast<decltype(replace)*>(context))(); };
+    ASSERT_TRUE(manager->ReloadMeshAsset(vfs, expected, hash.Value()).Succeeded());
+    EXPECT_TRUE(vfs.Done);
+    EXPECT_FLOAT_EQ(manager->Meshes[0].Vertices[8], 31.f);
+    EXPECT_EQ(manager->Registry->FindByUUID(ID)->State, AssetState::Stale);
+    const auto changed_hash = MetaFileIO::ComputeHash(VFS, Path);
+    ASSERT_TRUE(changed_hash.Succeeded());
+    EXPECT_NE(changed_hash.Value(), hash.Value());
+    vfs.Shutdown();
+}
+
+TEST_F(MeshAssetLoaderTest, RecoveryTextureDecodesTheAuditedSnapshotAndRejectsChangedRecords)
+{
+    const auto              path       = VFSPath::Parse("/Textures/recovery.bmp").Value();
+    const auto              texture_id = *uuids::uuid::from_string("44444444-4444-4444-8444-444444444444");
+    std::array<uint8_t, 70> image      = {};
+    image[0]                           = 'B';
+    image[1]                           = 'M';
+    image[2]                           = 70;
+    image[10]                          = 54;
+    image[14]                          = 40;
+    image[18]                          = 2;
+    image[22]                          = 2;
+    image[26]                          = 1;
+    image[28]                          = 32;
+    image[34]                          = 16;
+    for (size_t offset = 54; offset < image.size(); offset += 4)
+    {
+        image[offset]     = 0x10;
+        image[offset + 1] = 0x20;
+        image[offset + 2] = 0x40;
+        image[offset + 3] = 0xff;
+    }
+    ASSERT_TRUE(Backend.CreateDir(path.Parent()).Succeeded());
+    ASSERT_TRUE(Backend.WriteFile(path, {image.data(), image.size()}).Succeeded());
+    const auto hash = MetaFileIO::ComputeHash(VFS, path);
+    ASSERT_TRUE(hash.Succeeded());
+    auto* assets = AssetManager::Instance();
+    ASSERT_TRUE(assets->Registry->Register(texture_id, AssetType::TEXTURE, path, {}).IsOk());
+    assets->Registry->MarkStale(texture_id);
+    AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(assets->Registry->TryReadRecord(texture_id, &expected));
+    ArenaAllocator scratch = {};
+    scratch.Initialize(ZMega(1), 0, "RecoveryTextureScratch");
+    ArenaAllocator route_arena = {};
+    route_arena.Initialize(ZMega(4), 0, "RecoveryTextureDecode");
+    SlabAllocationRoute route = {};
+    ASSERT_TRUE(route.Initialize(&route_arena, ZMega(4)));
+    ImageCodec::DecodedImage decoded = {};
+    EXPECT_EQ(assets->DecodeRecoveryTexture(VFS, expected, hash.Value() ^ 1, scratch, route, {}, &decoded).Error(), VFSError::Corrupted);
+    EXPECT_TRUE(decoded.Pixels().empty());
+    auto small            = ImageCodec::EncodedImageLimits{};
+    small.MaxEncodedBytes = 8;
+    EXPECT_EQ(assets->DecodeRecoveryTexture(VFS, expected, hash.Value(), scratch, route, small, &decoded).Error(), VFSError::SizeLimitExceeded);
+
+    struct ReplaceAfterCloseVFS final : VFSContext
+    {
+        VFSPath                  Target      = {};
+        VFSMemoryBackend*        Backend     = nullptr;
+        std::array<uint8_t, 70>* Replacement = nullptr;
+        bool                     Done        = false;
+        VFSResult<void>          CloseChecked(IVFSFile* file) override
+        {
+            const auto path   = file ? file->Path() : VFSPath{};
+            const auto result = VFSContext::CloseChecked(file);
+            if (!Done && path == Target)
+            {
+                Done = true;
+                EXPECT_TRUE(Backend->WriteFile(Target, {Replacement->data(), Replacement->size()}).Succeeded());
+            }
+            return result;
+        }
+    } replacing  = {};
+    auto changed = image;
+    for (size_t offset = 54; offset < changed.size(); offset += 4)
+    {
+        changed[offset + 2] = 0x80;
+    }
+    replacing.Initialize(&Memory.MainArena);
+    ASSERT_TRUE(replacing.Mount(&Backend, VFSPath::Root(), 0).Succeeded());
+    replacing.Target      = path;
+    replacing.Backend     = &Backend;
+    replacing.Replacement = &changed;
+    ASSERT_TRUE(assets->DecodeRecoveryTexture(replacing, expected, hash.Value(), scratch, route, {}, &decoded).Succeeded());
+    ASSERT_TRUE(replacing.Done);
+    ASSERT_EQ(decoded.Pixels().size(), 16u);
+    EXPECT_EQ(decoded.Pixels()[0], 0x40);
+    decoded.Reset();
+    EXPECT_EQ(route.AllocatedBytes(), 0u);
+    const auto changed_hash = MetaFileIO::ComputeHash(VFS, path);
+    ASSERT_TRUE(changed_hash.Succeeded());
+    ASSERT_NE(changed_hash.Value(), hash.Value());
+    ZEngine::Rendering::Textures::RecoveryTextureUpload upload = {};
+    ASSERT_TRUE(upload.Capture(*assets, VFS, expected, changed_hash.Value(), scratch, route, {}).Succeeded());
+    EXPECT_EQ(upload.State(), ZEngine::Rendering::Textures::RecoveryTextureUpload::Phase::SourceReady);
+    EXPECT_EQ(upload.SourceHash(), changed_hash.Value());
+    EXPECT_EQ(upload.Description().Width, 2u);
+    upload.Reset();
+    EXPECT_EQ(route.AllocatedBytes(), 0u);
+    assets->Registry->OnAssetRenamed(path, VFSPath::Parse("/Textures/moved.bmp").Value());
+    EXPECT_EQ(assets->DecodeRecoveryTexture(VFS, expected, changed_hash.Value(), scratch, route, {}, &decoded).Error(), VFSError::Cancelled);
+    replacing.Shutdown();
+}
+
+TEST_F(MeshAssetLoaderTest, RecoveryReloadPublishesMaterialFromTheAuditedBytes)
+{
+    WriteMaterialDependency();
+    auto*                              manager   = AssetManager::Instance();
+    ZEngine::Managers::AssetCacheLease old_owner = {};
+    ASSERT_TRUE(old_owner.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID, {}, nullptr, &old_owner).Succeeded());
+    const auto        slot         = *manager->UUIDToMaterialSlot.find(MaterialID);
+    auto*             previous     = manager->MaterialCacheAllocations[slot];
+    const char*       old_name     = manager->Materials[slot].Name.c_str();
+    const auto        ready_before = ReadyCalls;
+    const std::string source       = R"({"uuid":"33333333-3333-4333-8333-333333333333","name":"recovered","albedo_color":[0.9,0.4,0.2,1.0],"ambient_color":[0.0,0.0,0.0,1.0],"emissive_color":[0.0,0.0,0.0,1.0],"roughness_color":[0.0,0.6,0.0,0.0],"specular_color":[0.0,0.0,0.0,0.0],"factors":[0.0,0.0,0.0,0.0],"textures":{}})";
+    ASSERT_TRUE(Backend.CreateDir(MaterialPath.Parent()).Succeeded());
+    ASSERT_TRUE(Backend.WriteFile(MaterialPath, {reinterpret_cast<const uint8_t*>(source.data()), source.size()}).Succeeded());
+    const auto hash = MetaFileIO::ComputeHash(VFS, MaterialPath);
+    ASSERT_TRUE(hash.Succeeded());
+    manager->Registry->MarkStale(MaterialID);
+    AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(manager->Registry->TryReadRecord(MaterialID, &expected));
+    const auto before = Memory.MainArena.m_current_offset;
+    EXPECT_EQ(manager->ReloadMaterialAsset(VFS, expected, hash.Value() ^ 1, &Memory.MainArena).Error(), VFSError::Corrupted);
+    EXPECT_EQ(Memory.MainArena.m_current_offset, before);
+    EXPECT_EQ(manager->MaterialCacheAllocations[slot], previous);
+    ASSERT_TRUE(manager->ReloadMaterialAsset(VFS, expected, hash.Value(), &Memory.MainArena).Succeeded());
+    EXPECT_EQ(Memory.MainArena.m_current_offset, before);
+    EXPECT_NE(manager->MaterialCacheAllocations[slot], previous);
+    EXPECT_TRUE(old_owner.ContainsExact(ZEngine::Managers::AssetCacheLease::SlotsPerType + slot, previous));
+    EXPECT_STREQ(old_name, "triangle");
+    EXPECT_STREQ(manager->Materials[slot].Name.c_str(), "recovered");
+    EXPECT_FLOAT_EQ(manager->GPUMeshMaterials[slot].AlbedoColor.x, 0.9f);
+    EXPECT_EQ(manager->Registry->FindByUUID(MaterialID)->State, AssetState::Stale);
+    EXPECT_EQ(ReadyCalls, ready_before);
+    auto obsolete                    = expected;
+    obsolete.Record.Meta.SourceHash ^= 1;
+    EXPECT_EQ(manager->ReloadMaterialAsset(VFS, obsolete, hash.Value(), &Memory.MainArena).Error(), VFSError::Cancelled);
+    AssetRecordSnapshot staged = {};
+    ASSERT_TRUE(manager->Registry->TryReadRecord(MaterialID, &staged));
+    MetaFileData published = {};
+    published.AssetUUID    = MaterialID;
+    published.SourceHash   = hash.Value();
+    ASSERT_TRUE(manager->Registry->TryFinishImport(staged, published));
+    EXPECT_EQ(manager->Registry->FindByUUID(MaterialID)->State, AssetState::Loaded);
+    EXPECT_EQ(manager->Registry->FindByUUID(MaterialID)->Meta.SourceHash, hash.Value());
+    EXPECT_EQ(ReadyCalls, ready_before + 1);
+}
+
+TEST_F(MeshAssetLoaderTest, RecoveryReloadRefusesMaterialWithStaleTexture)
+{
+    WriteMaterialDependency();
+    auto* manager = AssetManager::Instance();
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID).Succeeded());
+    const auto        slot       = *manager->UUIDToMaterialSlot.find(MaterialID);
+    auto*             previous   = manager->MaterialCacheAllocations[slot];
+    const auto        texture_id = *uuids::uuid::from_string("44444444-4444-4444-8444-444444444444");
+    const std::string source     = R"({"uuid":"33333333-3333-4333-8333-333333333333","name":"changed","textures":{"albedo":{"uuid":"44444444-4444-4444-8444-444444444444","path":"/Textures/stale.png"}}})";
+    ASSERT_TRUE(Backend.CreateDir(MaterialPath.Parent()).Succeeded());
+    ASSERT_TRUE(Backend.WriteFile(MaterialPath, {reinterpret_cast<const uint8_t*>(source.data()), source.size()}).Succeeded());
+    const auto hash = MetaFileIO::ComputeHash(VFS, MaterialPath);
+    ASSERT_TRUE(hash.Succeeded());
+    ASSERT_TRUE(manager->Registry->Register(texture_id, AssetType::TEXTURE, VFSPath::Parse("/Textures/stale.png").Value(), {}).IsOk());
+    manager->Registry->MarkStale(texture_id);
+    manager->Registry->MarkStale(MaterialID);
+    AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(manager->Registry->TryReadRecord(MaterialID, &expected));
+    EXPECT_EQ(manager->ReloadMaterialAsset(VFS, expected, hash.Value(), &Memory.MainArena).Error(), VFSError::Cancelled);
+    EXPECT_EQ(manager->MaterialCacheAllocations[slot], previous);
+    EXPECT_STREQ(manager->Materials[slot].Name.c_str(), "triangle");
+}
+
 TEST_F(MeshAssetLoaderTest, CpuClosurePinsDependenciesAndRehydratesMaterialStringsIntoTheSameSlot)
 {
     WriteMaterialDependency();
@@ -1013,6 +1354,35 @@ TEST_F(MeshAssetLoaderTest, CpuClosurePinsDependenciesAndRehydratesMaterialStrin
     EXPECT_EQ(manager->Materials.size(), 2u); // Includes the permanent fallback.
     EXPECT_STREQ(manager->Materials[slot].Name.c_str(), "triangle");
     EXPECT_FLOAT_EQ(manager->GPUMeshMaterials[slot].AlbedoColor.x, 0.25f);
+}
+
+TEST_F(MeshAssetLoaderTest, RetainedMeshResolutionRequiresTheMaterialClosure)
+{
+    WriteMaterialDependency();
+    auto*                              manager  = AssetManager::Instance();
+    ZEngine::Managers::AssetCacheLease original = {}, partial = {};
+    ASSERT_TRUE(original.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(partial.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(manager->LoadMeshAsset(VFS, ID, {}, nullptr, &original).Succeeded());
+    uint32_t draws = 0;
+    ASSERT_TRUE(manager->TryGetRetainedMeshDrawCount(ID, original, &draws));
+    EXPECT_EQ(draws, 1u);
+    ASSERT_TRUE(partial.Retain(0, manager->MeshCacheAllocations[0]));
+    draws = 91;
+    EXPECT_FALSE(manager->TryGetRetainedMeshDrawCount(ID, partial, &draws));
+    EXPECT_EQ(draws, 91u);
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected = {};
+    ASSERT_TRUE(manager->TryGetRetainedMaterialBinding(MaterialID, original, &expected));
+    EXPECT_NE(expected.CpuVersion, 0u);
+    auto       observed                            = expected;
+    const auto slot                                = *manager->UUIDToMaterialSlot.find(MaterialID);
+    const auto old_value                           = manager->GPUMeshMaterials[slot].AlbedoColor.x;
+    manager->GPUMeshMaterials[slot].AlbedoColor.x += 1.f;
+    EXPECT_FALSE(manager->TryGetRetainedMaterialBinding(MaterialID, original, &observed));
+    EXPECT_EQ(observed, expected);
+    manager->GPUMeshMaterials[slot].AlbedoColor.x = old_value;
+    ASSERT_TRUE(manager->TryGetRetainedMaterialBinding(MaterialID, original, &observed));
+    EXPECT_EQ(observed, expected);
 }
 
 TEST_F(MeshAssetLoaderTest, MissingCpuDependencyCannotPartiallyRetainAMesh)
@@ -1082,10 +1452,16 @@ TEST_F(MeshAssetLoaderTest, CpuTextureStringsFollowSceneClosureWithoutReleasingG
     ZEngine::Managers::AssetCacheLease lease = {};
     ASSERT_TRUE(lease.Initialize(&Memory.MainArena));
     ASSERT_TRUE(manager->RetainMeshAssets(ID, lease));
+    uint32_t retained_draws = 0;
+    EXPECT_TRUE(manager->TryGetRetainedMeshDrawCount(ID, lease, &retained_draws));
+    EXPECT_EQ(retained_draws, 1u);
     ASSERT_EQ(manager->TextureCacheAllocations.size(), 1u);
     EXPECT_EQ(manager->TextureCacheAllocations[0]->References.load(), 2u);
     EXPECT_EQ(manager->TrimCpuCache(), 0u);
     lease.Reset();
+    retained_draws = 91;
+    EXPECT_FALSE(manager->TryGetRetainedMeshDrawCount(ID, lease, &retained_draws));
+    EXPECT_EQ(retained_draws, 91u);
     EXPECT_EQ(manager->TrimCpuCache(), 3u);
     EXPECT_EQ(manager->TextureCacheAllocations[0], nullptr);
     EXPECT_TRUE(manager->Textures[0].Path.empty());

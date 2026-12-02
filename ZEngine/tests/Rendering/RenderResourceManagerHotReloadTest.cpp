@@ -1,5 +1,6 @@
 #include <ZEngine/Rendering/RenderResourceManager.h>
 #include <gtest/gtest.h>
+#include <memory>
 
 // These tests exercise the hot-reload swap fix (ScheduleSwap/FlushPendingSwaps) and the
 // slot-generation ABA fix (AllocMeshSlot/AllocImageSlot/AllocGBufSlot) landed alongside it.
@@ -53,4 +54,16 @@ TEST(RenderResourceManagerHotReloadTest, ScheduleSwapIsThreadSafeFromNonRenderTh
                     "~100 iterations, no crash/UB under TSan — the regression test for the "
                     "thread-safety fix (a dedicated m_pending_swap_mutex, not the hot, "
                     "long-held m_pending_mutex that SubmitTextureFile also holds).";
+}
+
+TEST(RenderResourceManagerHotReloadTest, SwapQueueCoalescesDuplicatesAndReportsCapacity)
+{
+    auto resources = std::make_unique<ZEngine::Rendering::RenderResourceManager>();
+    EXPECT_FALSE(resources->ScheduleSwap({}, 1));
+    for (uint32_t index = 0; index < 1024; ++index)
+    {
+        ASSERT_TRUE(resources->ScheduleSwap({index, 1}, index));
+    }
+    EXPECT_TRUE(resources->ScheduleSwap({0, 1}, 77));
+    EXPECT_FALSE(resources->ScheduleSwap({1024, 1}, 1));
 }

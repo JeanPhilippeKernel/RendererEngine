@@ -20,6 +20,7 @@ namespace Tetragrama
             Paused,
             Stepping,
             Stopping,
+            EnterError,
             ReturnError
         };
 
@@ -29,10 +30,14 @@ namespace Tetragrama
 
         /// @brief Admit one Enter request; outstanding cleanup blocks admission.
         [[nodiscard]] bool                            BeginEnter(ZEngine::ECS::SceneRequestId* output) noexcept;
+        /// @brief Check that this Enter is still in preparation on the owner thread.
+        [[nodiscard]] bool                            CanPrepareEnter(ZEngine::ECS::SceneRequestId request) const noexcept;
         /// @brief Cancel Enter before commit; cleanup remains independently owned.
-        [[nodiscard]] ZEngine::ECS::SceneCancelResult CancelEnter(ZEngine::ECS::SceneRequestId request) noexcept;
+        [[nodiscard]] ZEngine::ECS::SceneCancelResult CancelEnter(ZEngine::ECS::SceneRequestId request, bool authoring_restored = true) noexcept;
         /// @brief Fail Enter before commit, retaining the terminal result.
-        [[nodiscard]] bool                            FailEnter(ZEngine::ECS::SceneRequestId request, ZEngine::ECS::SceneLoadStage stage, ZEngine::ECS::SceneLoadError error) noexcept;
+        [[nodiscard]] bool                            FailEnter(ZEngine::ECS::SceneRequestId request, ZEngine::ECS::SceneLoadStage stage, ZEngine::ECS::SceneLoadError error, bool authoring_restored = true) noexcept;
+        /// Call only after the retained session has actually resumed.
+        [[nodiscard]] bool                            CompleteEnterRecovery() noexcept;
         /// @brief Seal a prepared Enter against cancellation and reentrant transitions.
         [[nodiscard]] bool                            BeginEnterCommit(ZEngine::ECS::SceneRequestId request, uint64_t expected_generation) noexcept;
         /// @brief Record a successfully published Enter after the host switches bindings.

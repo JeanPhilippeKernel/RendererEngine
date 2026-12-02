@@ -13,6 +13,7 @@ namespace ZEngine::Managers
         Core::Memory::ArenaAllocator Arena      = {};
         Core::Memory::TLSFSlab*      Slab       = nullptr;
         std::atomic<uint32_t>        References = 1;
+        uint64_t                     Version    = 0;
         // Stable cache-slot counter, shared across immutable reimport versions.
         // A source owner names an asset UUID, not just yesterday's payload.
         std::atomic<uint32_t>*       OwnerPins  = nullptr;
@@ -81,6 +82,10 @@ namespace ZEngine::Managers
         {
             return m_allocation != nullptr;
         }
+        [[nodiscard]] uint64_t Version() const noexcept
+        {
+            return m_allocation ? m_allocation->Version : 0;
+        }
         void Reset() noexcept
         {
             AssetPayloadAllocation::Unpin(std::exchange(m_allocation, nullptr));
@@ -141,6 +146,51 @@ namespace ZEngine::Managers
         [[nodiscard]] bool Initialized() const noexcept
         {
             return m_slots != nullptr;
+        }
+
+        /// The caller must keep this lease quiescent and the allocation alive.
+        [[nodiscard]] bool ContainsExact(uint32_t slot, const AssetPayloadAllocation* allocation) const noexcept
+        {
+            return m_slots && allocation && slot < SlotCount && m_slots[slot] == allocation;
+        }
+
+        [[nodiscard]] uint64_t VersionAt(uint32_t slot) const noexcept
+        {
+            return m_slots && slot < SlotCount && m_slots[slot] ? m_slots[slot]->Version : 0;
+        }
+
+        /// Merge exact payload versions from up to two quiescent owners.
+        /// All source and destination leases must remain exclusively owned for
+        /// this call. Conflicting versions or uninitialized leases fail before
+        /// any pin is changed; no cache lookup or allocation is performed.
+        [[nodiscard]] bool MergeExact(const AssetCacheLease* first, const AssetCacheLease* second = nullptr) noexcept
+        {
+            if (!m_slots || (first && !first->m_slots) || (second && !second->m_slots))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < SlotCount; ++index)
+            {
+                auto* a       = first ? first->m_slots[index] : nullptr;
+                auto* b       = second ? second->m_slots[index] : nullptr;
+                auto* current = m_slots[index];
+                if ((a && b && a != b) || (current && ((a && current != a) || (b && current != b))))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t index = 0; index < SlotCount; ++index)
+            {
+                auto* a          = first ? first->m_slots[index] : nullptr;
+                auto* b          = second ? second->m_slots[index] : nullptr;
+                auto* allocation = a ? a : b;
+                if (allocation && !m_slots[index])
+                {
+                    AssetPayloadAllocation::Pin(allocation);
+                    m_slots[index] = allocation;
+                }
+            }
+            return true;
         }
 
         /// Before an adapter explicitly releases its borrowed arena in a

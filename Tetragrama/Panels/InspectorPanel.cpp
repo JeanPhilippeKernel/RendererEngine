@@ -9,10 +9,13 @@
 #include <ZEngine/ECS/Components/NameComponent.h>
 #include <ZEngine/ECS/Reflection/ComponentMeta.h>
 #include <ZEngine/ECS/Reflection/ComponentReflectionRegistry.h>
+#include <ZEngine/ECS/WorldCommands.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -827,13 +830,70 @@ namespace Tetragrama::Panels
     {
         if (m_name_key && commit && m_name_buffer[0] && secure_strcmp(m_name_original, m_name_buffer) != 0 && !session.RequestRename(m_name_target, m_name_original, m_name_buffer))
             ZENGINE_CORE_WARN("[Inspector] The rename request could not be queued.")
-        if (m_name_key && ctx->FocusKey == m_name_key)
+        if (ctx && m_name_key && ctx->FocusKey == m_name_key)
         {
             ctx->FocusKey = 0;
         }
         m_name_key    = 0;
         m_name_target = {};
         m_renaming    = false;
+    }
+
+    void InspectorPanel::CancelEditing(ZUIContext* ctx, EditorSession& session)
+    {
+        FinishNameEdit(ctx, session, false);
+        if (ctx && m_color_key)
+        {
+            if (ctx->PendingPopupKey == m_color_key)
+            {
+                ctx->PendingPopupKey = 0;
+            }
+            for (uint32_t depth = 0; depth < ctx->PopupStackSize; ++depth)
+            {
+                if (ctx->PopupStack[depth].Key == m_color_key)
+                {
+                    ctx->PopupStackSize = depth;
+                    break;
+                }
+            }
+        }
+        m_color_target = {};
+        m_color_key    = 0;
+        if (++m_color_binding == 0)
+        {
+            ++m_color_binding;
+        }
+        for (auto& binding : m_property_bindings)
+        {
+            if (ctx && binding.ControlKey)
+            {
+                if (ctx->FocusKey == binding.ControlKey)
+                {
+                    ctx->FocusKey = 0;
+                }
+                if (ctx->ActiveKey == binding.ControlKey)
+                {
+                    ctx->ActiveKey = 0;
+                }
+                if (ctx->HotKey == binding.ControlKey)
+                {
+                    ctx->HotKey = 0;
+                }
+                if (ctx->PendingPopupKey == binding.PopupKey)
+                {
+                    ctx->PendingPopupKey = 0;
+                }
+                for (uint32_t depth = 0; binding.PopupKey && depth < ctx->PopupStackSize; ++depth)
+                {
+                    if (ctx->PopupStack[depth].Key == binding.PopupKey)
+                    {
+                        ctx->PopupStackSize = depth;
+                        break;
+                    }
+                }
+            }
+            binding = {};
+        }
     }
 
     void InspectorPanel::DrawNameEdit(ZUIContext* ctx, EditorSession& session, EntityID entity, const char* key, float width)
@@ -907,6 +967,22 @@ namespace Tetragrama::Panels
             EmptyPanelBg(ctx, "##insp_empty", ctx->Theme.PanelBg, nullptr);
             return;
         }
+        const auto play_state         = app->PlayCaptureState();
+        const bool runtime_inspection = play_state == EditorPlayCaptureHost::State::Playing || play_state == EditorPlayCaptureHost::State::Returning || play_state == EditorPlayCaptureHost::State::ReturnError;
+        struct DisabledScope
+        {
+            ZUIContext* Context;
+            bool        Previous;
+            ~DisabledScope()
+            {
+                Context->Disabled = Previous;
+            }
+        } disabled_scope{ctx, ctx->Disabled};
+        ctx->Disabled = ctx->Disabled || runtime_inspection;
+        if (runtime_inspection)
+        {
+            m_renaming = false;
+        }
 
         // Initialize section-open state to all-true on first call
         if (!m_sec_init)
@@ -928,7 +1004,11 @@ namespace Tetragrama::Panels
 
         // No-selection guard
         const auto entity = scene->SelectedEntity(eng->ActorManager);
-        if (scene->Session && m_name_key && (m_name_target.SceneEpoch != scene->Session->SceneEpoch() || m_name_target.CachedEntity != entity || scene->Session->Resolve(m_name_target) != entity))
+        if (m_name_key && (!scene->Session || !scene->Session->Editable()))
+        {
+            FinishNameEdit(ctx, app->Session, false);
+        }
+        else if (scene->Session && m_name_key && (m_name_target.SceneEpoch != scene->Session->SceneEpoch() || m_name_target.CachedEntity != entity || scene->Session->Resolve(m_name_target) != entity))
         {
             FinishNameEdit(ctx, *scene->Session, false);
         }
@@ -1017,7 +1097,7 @@ namespace Tetragrama::Panels
                 hit->FloatPos[1] = 0.f;
                 ZUISignal hs     = ZUISignalFromBox(ctx, hit);
                 ZUIPopBox(ctx);
-                if ((hs.Flags & ZUI_SignalClicked) && nc_comp)
+                if ((hs.Flags & ZUI_SignalClicked) && nc_comp && !runtime_inspection)
                 {
                     if (scene->Session)
                     {
@@ -1048,7 +1128,7 @@ namespace Tetragrama::Panels
             ZUISignal add                   = ZUIEditorControl(ctx, "##insp_add", ZUIIcon::Plus, "Add Component", false, true, nullptr, false, true);
             ZUIEditorControl(ctx, "##insp_script", ZUIIcon::Code, "Blueprint / Add Script", false);
             ZUIEndRow(ctx);
-            if (add.Flags & ZUI_SignalClicked)
+            if (!runtime_inspection && (add.Flags & ZUI_SignalClicked))
             {
                 uint64_t            btn_key = ZUIHashStr("##insp_add", 10);
                 ZUIPersistentState* ps      = ZUIStateGetOrInsert(&ctx->StateStore, btn_key);
@@ -1072,7 +1152,7 @@ namespace Tetragrama::Panels
                     any                 = true;
                     char add_label[160] = {};
                     snprintf(add_label, sizeof(add_label), "%s##add_%s", DisplayName(ctx, meta.TypeName), meta.TypeName);
-                    if (ZUIMenuItemEx(ctx, add_label, nullptr))
+                    if (!runtime_inspection && ZUIMenuItemEx(ctx, add_label, nullptr))
                     {
                         if (scene->Session)
                         {
@@ -1247,6 +1327,16 @@ namespace Tetragrama::Panels
                 ++comp_idx;
                 return;
             }
+            alignas(std::max_align_t) std::array<std::byte, WorldCommands::MAX_COMPONENT_DATA_BYTES> runtime_copy = {};
+            if (runtime_inspection)
+            {
+                if (meta.Size > runtime_copy.size() || meta.Align > alignof(std::max_align_t) || ZEngine::Helpers::secure_memcpy(runtime_copy.data(), runtime_copy.size(), comp_data, meta.Size) != 0)
+                {
+                    ++comp_idx;
+                    return;
+                }
+                comp_data = runtime_copy.data();
+            }
 
             uint32_t open_idx = meta.TypeID < 64u ? meta.TypeID : 0u;
             SectionHeading(ctx, meta.TypeName, &m_sec_open[open_idx]);
@@ -1291,7 +1381,7 @@ namespace Tetragrama::Panels
                     // Unknown/custom fields stay visible, but cannot bypass the
                     // session until a typed mutation adapter exists for them.
                     ctx->Disabled       = disabled || scene->Session != nullptr;
-                    if (DrawField(ctx, meta.Fields[fi], comp_data, pw, comp_idx, fi))
+                    if (DrawField(ctx, meta.Fields[fi], comp_data, pw, comp_idx, fi) && !runtime_inspection)
                     {
                         scene->MarkDirty(true);
                     }

@@ -288,6 +288,7 @@ namespace Tetragrama
                 const auto loaded = Assets->LoadMeshAsset(*VFS, uuid, {}, &Cancelled.value, &Instance->SourceAssets());
                 if (loaded.Failed())
                 {
+                    ZENGINE_CORE_WARN("[Editor] Mesh {} could not be loaded (VFS error {})", uuids::to_string(uuid), static_cast<uint32_t>(loaded.Error()))
                     Diagnostics.Error("A referenced mesh failed checked loading; the active scene was preserved.");
                     return false;
                 }
@@ -397,6 +398,7 @@ namespace Tetragrama
         {
             return;
         }
+        m_play_capture.ShutdownAfterReadersJoined();
         if (ContentBrowser)
         {
             ContentBrowser->ShutdownListingsAfterWorkersJoined();
@@ -462,7 +464,7 @@ namespace Tetragrama
         {
             return;
         }
-        if (m_closing || !CurrentWindow || !Configuration || !Session.Ready() || m_scene_open_picker.valid() || SceneOpenPending() || m_editor_close_pending || SceneChangePromptState().Visible())
+        if (m_closing || m_play_capture.BlocksSceneReplacement() || !CurrentWindow || !Configuration || !Session.Ready() || Session.AuthoringSuspended() || m_scene_open_picker.valid() || SceneOpenPending() || m_editor_close_pending || SceneChangePromptState().Visible())
         {
             return;
         }
@@ -559,7 +561,7 @@ namespace Tetragrama
             return false;
         }
         const auto* owner = static_cast<const EditorScene*>(CurrentScene);
-        if (m_closing || m_publishing_scene || m_processing_scene_open || !owner || owner->Session != &Session || !Session.Ready() || expected_epoch != Session.SceneEpoch() || !IsSceneSourcePath(path) || m_editor_close_pending || SceneChangePromptState().Visible())
+        if (m_closing || m_play_capture.BlocksSceneReplacement() || m_publishing_scene || m_processing_scene_open || !owner || owner->Session != &Session || !Session.Ready() || Session.AuthoringSuspended() || expected_epoch != Session.SceneEpoch() || !IsSceneSourcePath(path) || m_editor_close_pending || SceneChangePromptState().Visible())
         {
             return false;
         }
@@ -598,11 +600,15 @@ namespace Tetragrama
     EditorCookedStartup::RestartResult Editor::RequestCookedScene(const uuids::uuid& scene, uint64_t expected_epoch, ZEngine::ECS::SceneRequestId* request)
     {
         using Result = EditorCookedStartup::RestartResult;
-        if (!Session.OnOwnerThread() || m_closing || m_publishing_scene || m_processing_scene_open || m_editor_close_pending || m_new_scene_pending || SceneChangePromptState().Visible() || expected_epoch != Session.SceneEpoch() || !m_cooked_startup_initialized || !m_cooked_startup)
+        if (!Session.OnOwnerThread() || m_play_capture.BlocksSceneReplacement() || Session.AuthoringSuspended() || m_closing || m_publishing_scene || m_processing_scene_open || m_editor_close_pending || m_new_scene_pending || SceneChangePromptState().Visible() || expected_epoch != Session.SceneEpoch() || !m_cooked_startup_initialized || !m_cooked_startup)
+        {
             return Result::Failed;
+        }
         const auto* owner = static_cast<const EditorScene*>(CurrentScene);
         if (!owner || owner->Session != &Session || !m_cooked_startup->OwnsEngine(owner->SessionEngine) || owner->SessionEngine->Scene != Session.Scene() || !owner->SessionEngine->ScenePublication.Idle())
+        {
             return Result::Failed;
+        }
         return m_cooked_startup->Restart(*this, scene, request);
     }
 
@@ -611,12 +617,16 @@ namespace Tetragrama
         auto*                                            owner   = static_cast<EditorScene*>(CurrentScene);
         auto*                                            engine  = owner ? owner->SessionEngine : nullptr;
         ZEngine::Managers::CookedCpuClosureCache::Result decoded = {};
-        if (!Session.OnOwnerThread() || m_closing || m_publishing_scene || m_processing_scene_open || SceneOpenWorkPending() || (!admitted_request && SceneOpenPending()) || m_editor_close_pending || m_new_scene_pending || SceneChangePromptState().Visible() || !owner || owner->Session != &Session || !Session.Ready() || expected_epoch != Session.SceneEpoch() || !engine || !engine->ScenePublication.Idle() || engine->CloseRequested.value.load(std::memory_order_acquire) || !RenderPipeline || !RenderPipeline->Device || !engine->RenderResourceManager || !candidate ||
-            candidate->HasRenderResourcePreparation() || !assets.Poll(&decoded) || decoded.StateValue != ZEngine::Managers::CookedCpuClosureCache::State::Ready || !decoded.Assets || !candidate->MatchesCookedClosure(decoded.Assets->ManifestDigest(), decoded.Assets->SceneUUID()) || max_textures > ZEngine::Rendering::RenderResourceManager::SceneCookedTextureCapacity)
+        if (!Session.OnOwnerThread() || m_play_capture.BlocksSceneReplacement() || Session.AuthoringSuspended() || m_closing || m_publishing_scene || m_processing_scene_open || SceneOpenWorkPending() || (!admitted_request && SceneOpenPending()) || m_editor_close_pending || m_new_scene_pending || SceneChangePromptState().Visible() || !owner || owner->Session != &Session || !Session.Ready() || expected_epoch != Session.SceneEpoch() || !engine || !engine->ScenePublication.Idle() || engine->CloseRequested.value.load(std::memory_order_acquire) || !RenderPipeline ||
+            !RenderPipeline->Device || !engine->RenderResourceManager || !candidate || candidate->HasRenderResourcePreparation() || !assets.Poll(&decoded) || decoded.StateValue != ZEngine::Managers::CookedCpuClosureCache::State::Ready || !decoded.Assets || !candidate->MatchesCookedClosure(decoded.Assets->ManifestDigest(), decoded.Assets->SceneUUID()) || max_textures > ZEngine::Rendering::RenderResourceManager::SceneCookedTextureCapacity)
+        {
             return false;
+        }
         auto work = ZEngine::Helpers::Scope<CookedOpenWork>(new (std::nothrow) CookedOpenWork{});
         if (!work)
+        {
             return false;
+        }
         const auto                   generation = engine->ScenePublication.Generation();
         ZEngine::ECS::SceneRequestId admitted   = admitted_request;
         if (admitted)
@@ -972,11 +982,10 @@ namespace Tetragrama
             {
                 char native[ZEngine::Core::VFS::VFS_MAX_PATH] = {};
                 work->Path.ResolveNative(work->Workspace.c_str(), native, sizeof(native));
-                auto&      recent      = Components::Recent();
-                const auto recent_file = work->Workspace + "/.zengine/recent_levels.txt";
-                if (recent.File != recent_file)
+                auto& recent = Components::Recent();
+                if (!recent.IsProject(work->Workspace))
                 {
-                    recent.Load(recent_file);
+                    recent.LoadProject(work->Workspace);
                 }
                 recent.Push(native);
             }

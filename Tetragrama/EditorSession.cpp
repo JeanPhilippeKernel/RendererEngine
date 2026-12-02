@@ -703,7 +703,7 @@ namespace Tetragrama
         return ReadAuthoredFloatField(*m_scene, entity, field, current) && current == request.ExpectedValue;
     }
 
-    bool EditorSession::HasPendingControl(uint64_t key) const
+    bool EditorSession::HasPendingControl(uint64_t key, uint64_t pointer_serial) const
     {
         if (!key || !m_initialized || m_owner != std::this_thread::get_id())
         {
@@ -712,7 +712,7 @@ namespace Tetragrama
         for (uint32_t i = 0; i < m_request_count; ++i)
         {
             const auto& request = m_requests[(m_request_first + i) % MaxPendingRequests];
-            if (request.Kind == RequestKind::ControlDrag && request.Control.Key == key)
+            if (request.Kind == RequestKind::ControlDrag && request.Control.Key == key && (!pointer_serial || request.Control.PointerSerial == pointer_serial))
             {
                 return true;
             }
@@ -1088,8 +1088,10 @@ namespace Tetragrama
 
     bool EditorSession::SuspendAuthoring()
     {
-        if (!Allowed() || !m_editable || !m_scene)
+        if (!Allowed() || !m_editable || !m_scene || m_suspension_serial == std::numeric_limits<uint64_t>::max())
+        {
             return false;
+        }
 
         // Cancel before suspending: rollback must still have an editable owner.
         Cancel();
@@ -1104,13 +1106,16 @@ namespace Tetragrama
         m_editable             = false;
         m_in_phase             = false;
         m_authoring_suspended  = true;
+        ++m_suspension_serial;
         return true;
     }
 
     bool EditorSession::ResumeAuthoring()
     {
-        if (!m_initialized || m_owner != std::this_thread::get_id() || !m_authoring_suspended || m_in_phase || m_replacing || !m_scene || m_scene != m_suspended_scene || m_epoch != m_suspended_epoch || m_document_revision != m_suspended_revision || m_scene->StructuralRevision() != m_suspended_structural || m_scene->Hierarchy().Revision() != m_suspended_hierarchy)
+        if (!SuspendedAuthoringIntact())
+        {
             return false;
+        }
         m_suspended_scene     = nullptr;
         m_authoring_suspended = false;
         m_editable            = true;
@@ -1120,6 +1125,11 @@ namespace Tetragrama
     bool EditorSession::AuthoringSuspended() const noexcept
     {
         return m_authoring_suspended;
+    }
+
+    bool EditorSession::SuspendedAuthoringIntact() const noexcept
+    {
+        return m_initialized && m_owner == std::this_thread::get_id() && m_authoring_suspended && !m_in_phase && !m_replacing && m_scene && m_scene == m_suspended_scene && m_epoch == m_suspended_epoch && m_document_revision == m_suspended_revision && m_scene->StructuralRevision() == m_suspended_structural && m_scene->Hierarchy().Revision() == m_suspended_hierarchy;
     }
 
     void EditorSession::SynchronizeHierarchy()

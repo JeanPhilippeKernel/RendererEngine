@@ -79,6 +79,8 @@ namespace Tetragrama
         [[nodiscard]] bool                   TryGetSelectedGridOrigin(ZEngine::Core::Maths::Vec3f& output) const;
         [[nodiscard]] bool                   IsSelected(ZEngine::ECS::EntityID entity, const ZEngine::ECS::ActorManager* actors = nullptr) const;
         [[nodiscard]] bool                   SelectActor(ZEngine::ECS::ActorManager& actors, ZEngine::ECS::ActorHandle handle);
+        /// Selection owned by a runtime render adapter, never the authoring session.
+        [[nodiscard]] bool                   SelectRuntimeEntity(const ZEngine::ECS::Scene&, ZEngine::ECS::EntityID);
         /// @brief Bind scene-owner actor/render adapters at the session mutation point.
         [[nodiscard]] bool                   AttachSession(EditorSession& session, ZEngine::EngineContext& engine);
         /// @brief Standalone compatibility removal. Attached editors must use Session::RequestDelete.
@@ -89,6 +91,11 @@ namespace Tetragrama
         void                                 ReleaseSourceAssetPins() noexcept
         {
             m_authored_assets.Release();
+        }
+        /// Owner-thread view for Play preparation; the scene owns the lease.
+        [[nodiscard]] const ZEngine::Managers::AssetCacheLease& AuthoredAssetVersions() const noexcept
+        {
+            return m_authored_assets;
         }
         void                      ExtractAsync(const EditorScene& scene);
 
@@ -112,6 +119,9 @@ namespace Tetragrama
 
     private:
         friend struct Editor;
+        friend class EditorSceneCandidate;
+        const ZEngine::ECS::Scene*             m_runtime_world     = nullptr;
+        ZEngine::ECS::EntityID                 m_runtime_selection = ZEngine::ECS::INVALID_ENTITY;
         [[nodiscard]] EditorSceneMutationHooks MutationHooks();
         [[nodiscard]] EditorSceneSettingsHooks SettingsHooks();
         void                                   CommitSessionAttachment(EditorSession& session, ZEngine::EngineContext& engine) noexcept;

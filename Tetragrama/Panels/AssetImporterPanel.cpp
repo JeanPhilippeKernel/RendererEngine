@@ -649,6 +649,11 @@ namespace Tetragrama::Panels
         {
             return;
         }
+        if (!app->SourceMutationsAllowed())
+        {
+            secure_strcpy(m_error, sizeof(m_error), "Import is unavailable while Play is active or finishing.");
+            return;
+        }
 
         auto vfs_result = VFSPath::Parse(m_path_buf);
         if (vfs_result.Failed())
@@ -796,6 +801,12 @@ namespace Tetragrama::Panels
         auto* app = m_layer ? static_cast<Editor*>(m_layer->CurrentApp) : nullptr;
         if (!app || !app->Configuration || !app->Configuration->PendingImportPath[0] || m_task_pending || m_state.value.load(std::memory_order_acquire) != ImporterState::Idle)
         {
+            return;
+        }
+        if (!app->SourceMutationsAllowed())
+        {
+            app->Configuration->PendingImportPath[0] = app->Configuration->PendingImportName[0] = '\0';
+            app->Configuration->PendingImportEpoch                                              = 0;
             return;
         }
         // Raw viewport drops progress independently of the importer panel/overlay.

@@ -1,9 +1,11 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
+#include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Core/VFS/VFSFileIO.h>
 #include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/Core/VFS/VFSScanner.h>
+#include <ZEngine/Helpers/ThreadPool.h>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>
@@ -120,10 +122,16 @@ protected:
     MemoryManager     Memory;
     VFSMemoryBackend  Backend;
     FaultContext      Context;
-    const uuids::uuid ID = uuids::uuid::from_string("550e8400-e29b-41d4-a716-446655440000").value();
+    const uuids::uuid ID       = uuids::uuid::from_string("550e8400-e29b-41d4-a716-446655440000").value();
+    bool              OwnsPool = false;
     void              SetUp() override
     {
         Memory.Initialize(ZGiga(1), {});
+        OwnsPool = !ZEngine::Helpers::ThreadPoolHelper::IsInitialized();
+        if (OwnsPool)
+        {
+            ZEngine::Helpers::ThreadPoolHelper::Initialize();
+        }
         Backend.Initialize(&Memory.MainArena);
         Context.Initialize(&Memory.MainArena, 4);
         ASSERT_TRUE(Context.Mount(&Backend, VFSPath::Root(), 0).Succeeded());
@@ -131,6 +139,10 @@ protected:
     void TearDown() override
     {
         Context.Shutdown();
+        if (OwnsPool)
+        {
+            ZEngine::Helpers::ThreadPoolHelper::Shutdown();
+        }
     }
     VFSPath P(const char* path)
     {
@@ -255,10 +267,9 @@ TEST_F(VFSAssetIdentityTest, ScannerPreservesSidecarOnMetadataHashAndPublication
         Context.Writes        = 0;
         ScanStats stats;
         Scan(scanner, cache, stats);
-        EXPECT_EQ(stats.Errors, 1u);
-        EXPECT_EQ(stats.MetasCreated + stats.MetasUpdated + stats.MetasUpToDate, 0u);
-        if (fault < 2)
-            EXPECT_EQ(Context.Writes, 0);
+        EXPECT_EQ(stats.Errors, fault < 2 ? 1u : 0u);
+        EXPECT_EQ(stats.MetasCreated + stats.MetasUpdated + stats.MetasUpToDate, fault < 2 ? 0u : 1u);
+        EXPECT_EQ(Context.Writes, 0);
         Context.FailAssetRead = Context.FailWrite = Context.FailRename = false;
         auto after                                                     = MetaFileIO::Read(Context, P("/material.zematerial"));
         ASSERT_TRUE(after.Succeeded());
@@ -267,6 +278,53 @@ TEST_F(VFSAssetIdentityTest, ScannerPreservesSidecarOnMetadataHashAndPublication
         EXPECT_EQ(after.Value().SettingsCount, 1u);
         EXPECT_STREQ(after.Value().Settings[0].Value, "settings");
     }
+}
+
+TEST_F(VFSAssetIdentityTest, RepeatedScansPreserveImportReceiptAndMarkChangedSourceStale)
+{
+    Put("/material.zematerial", Material());
+    const auto path          = P("/material.zematerial");
+    const auto original_hash = MetaFileIO::ComputeHash(Context, path);
+    ASSERT_TRUE(original_hash.Succeeded());
+    MetaFileData meta     = {};
+    meta.AssetUUID        = ID;
+    meta.SourceHash       = original_hash.Value();
+    meta.LastImportTimeNs = 123;
+    ASSERT_TRUE(MetaFileIO::Write(Context, path, meta).Succeeded());
+    AssetRegistry registry = {};
+    registry.Initialize(&Memory.MainArena);
+    ASSERT_TRUE(registry.Register(ID, ZEngine::Managers::AssetType::MATERIAL, path, meta).IsOk());
+    ASSERT_TRUE(registry.SetState(ID, AssetState::Loaded));
+    VFSDirectoryCache cache = {};
+    cache.Initialize(&Memory.MainArena);
+    VFSScanner scanner = {};
+    scanner.Initialize(&Memory.MainArena);
+    scanner.SetAssetRegistry(&registry);
+    Put("/material.zematerial", Material() + " ");
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        ScanStats stats = {};
+        Scan(scanner, cache, stats);
+        EXPECT_EQ(stats.Errors, 0u);
+        EXPECT_EQ(stats.MetasUpdated, 1u);
+        const auto retained = MetaFileIO::Read(Context, path);
+        ASSERT_TRUE(retained.Succeeded());
+        EXPECT_EQ(retained.Value().SourceHash, original_hash.Value());
+        EXPECT_EQ(retained.Value().LastImportTimeNs, 123);
+        AssetRecordSnapshot current = {};
+        ASSERT_TRUE(registry.TryReadRecord(ID, &current));
+        EXPECT_EQ(current.Record.State, AssetState::Stale);
+        EXPECT_EQ(current.Record.Meta.SourceHash, original_hash.Value());
+    }
+    AssetRegistry fresh_registry = {};
+    fresh_registry.Initialize(&Memory.MainArena);
+    scanner.SetAssetRegistry(&fresh_registry);
+    ScanStats fresh_stats = {};
+    Scan(scanner, cache, fresh_stats);
+    AssetRecordSnapshot fresh = {};
+    ASSERT_TRUE(fresh_registry.TryReadRecord(ID, &fresh));
+    EXPECT_EQ(fresh.Record.State, AssetState::Stale);
+    EXPECT_EQ(fresh.Record.Meta.SourceHash, original_hash.Value());
 }
 
 TEST_F(VFSAssetIdentityTest, ScannerReportsDirectoryErrorsAndDoesNotCreateIdentityForInvalidCookedAsset)

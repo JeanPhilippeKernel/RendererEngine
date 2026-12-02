@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 
 namespace ZEngine::Input
@@ -26,10 +27,46 @@ namespace ZEngine::Input
         return h;
     }
 
+    void InputManager::BumpRevision() noexcept
+    {
+        if (m_revision != std::numeric_limits<uint64_t>::max())
+        {
+            ++m_revision;
+        }
+    }
+
+    bool InputManager::CanRouteRuntimeActions() const noexcept
+    {
+        if (!m_actions || !m_revision || m_revision == std::numeric_limits<uint64_t>::max())
+        {
+            return false;
+        }
+        for (uint32_t i = 0; i < m_action_count; ++i)
+        {
+            const auto& action = m_actions[i];
+            if (action.Type != InputActionType::Axis1D)
+            {
+                continue;
+            }
+            bool scroll = false, held = false;
+            for (uint8_t b = 0; b < action.BindingCount; ++b)
+            {
+                scroll = scroll || action.Bindings[b].Source == InputBinding::Device::MouseScroll;
+                held   = held || action.Bindings[b].Source != InputBinding::Device::MouseScroll;
+            }
+            if (scroll && held)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void InputManager::Initialize(Core::Memory::ArenaAllocator* arena, uint32_t max_actions)
     {
         ZENGINE_VALIDATE_ASSERT(arena, "InputManager::Initialize: arena must not be null")
         ZENGINE_VALIDATE_ASSERT(max_actions <= kMaxActions, "InputManager::Initialize: max_actions exceeds kMaxActions")
+        BumpRevision();
 
         m_arena        = arena;
         m_max_actions  = max_actions;
@@ -50,6 +87,7 @@ namespace ZEngine::Input
 
     void InputManager::Dispose()
     {
+        BumpRevision();
         m_actions      = nullptr;
         m_action_count = 0;
     }
@@ -57,6 +95,7 @@ namespace ZEngine::Input
     uint32_t InputManager::RegisterAction(const char* name, InputActionType type)
     {
         ZENGINE_VALIDATE_ASSERT(m_action_count < m_max_actions, "InputManager::RegisterAction: action capacity exceeded")
+        BumpRevision();
 
         uint32_t slot                = m_action_count++;
         m_actions[slot].NameHash     = FNV32(name);
@@ -70,6 +109,7 @@ namespace ZEngine::Input
         ZENGINE_VALIDATE_ASSERT(slot < m_action_count, "InputManager::BindKey: invalid slot")
         auto& action = m_actions[slot];
         ZENGINE_VALIDATE_ASSERT(action.BindingCount < 4, "InputManager::BindKey: binding limit reached")
+        BumpRevision();
 
         auto& b  = action.Bindings[action.BindingCount++];
         b.Source = InputBinding::Device::Keyboard;
@@ -82,6 +122,7 @@ namespace ZEngine::Input
         ZENGINE_VALIDATE_ASSERT(slot < m_action_count, "InputManager::BindMouseButton: invalid slot")
         auto& action = m_actions[slot];
         ZENGINE_VALIDATE_ASSERT(action.BindingCount < 4, "InputManager::BindMouseButton: binding limit reached")
+        BumpRevision();
 
         auto& b  = action.Bindings[action.BindingCount++];
         b.Source = InputBinding::Device::MouseButton;
@@ -96,6 +137,7 @@ namespace ZEngine::Input
 
         auto& action = m_actions[slot];
         ZENGINE_VALIDATE_ASSERT(action.BindingCount < 4, "InputManager::BindScrollAxis: binding limit reached")
+        BumpRevision();
 
         auto& b              = action.Bindings[action.BindingCount++];
         b.Source             = InputBinding::Device::MouseScroll;
@@ -197,6 +239,23 @@ namespace ZEngine::Input
         for (uint32_t i = 0; i < m_action_count; ++i)
         {
             const auto& action = m_actions[i];
+
+            if (action.Type == InputActionType::Axis2D)
+            {
+                m_current.ImpulseActions |= uint64_t{1} << i;
+            }
+            else if (action.Type == InputActionType::Axis1D && action.BindingCount)
+            {
+                bool scroll_only = true;
+                for (uint8_t b = 0; b < action.BindingCount; ++b)
+                {
+                    scroll_only = scroll_only && action.Bindings[b].Source == InputBinding::Device::MouseScroll;
+                }
+                if (scroll_only)
+                {
+                    m_current.ImpulseActions |= uint64_t{1} << i;
+                }
+            }
 
             if (action.Type == InputActionType::Button)
             {

@@ -4,6 +4,7 @@
 #include <ZEngine/Core/VFS/VFSWorkingMemory.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <mutex>
+#include <span>
 
 namespace ZEngine::Core::VFS
 {
@@ -127,6 +128,8 @@ namespace ZEngine::Core::VFS
 
     struct VFSMountState;
     struct VFSMountTable;
+    class WatchRecoveryTree;
+    struct WatchRecoverySidecar;
 
     class VFSRootLease
     {
@@ -150,6 +153,8 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] VFSResult<void>            VisitRoot(uint64_t maximum_entries, Containers::ArrayView<uint8_t> buffer, VFSRootVisitorFn visitor, void* context) const;
         [[nodiscard]] VFSResult<void>            VisitDirectory(const VFSRelativePath&, uint64_t maximum_entries, Containers::ArrayView<uint8_t> buffer, VFSRootVisitorFn visitor, void* context) const;
         [[nodiscard]] VFSResult<bool>            Overlaps(const VFSRootLease& other) const;
+        // Compare identities only within a compatible backend implementation.
+        [[nodiscard]] VFSResult<bool>            SameRoot(const IVFSRootOperations& other) const;
         // Account borrowed authority without changing its allocator/lifetime.
         [[nodiscard]] VFSResult<void>            ReserveWorkingMemory(IVFSWorkingMemoryBudget&, VFSWorkingMemoryReservation*) const;
 
@@ -190,6 +195,7 @@ namespace ZEngine::Core::VFS
         using VFSRootLease::ReserveWorkingMemory;
         using VFSRootLease::Reset;
         using VFSRootLease::RootIdentity;
+        using VFSRootLease::SameRoot;
         using VFSRootLease::Stat;
         using VFSRootLease::VisitDirectory;
         using VFSRootLease::VisitRoot;
@@ -212,6 +218,45 @@ namespace ZEngine::Core::VFS
 
     private:
         friend struct VFSMountTable;
+    };
+
+    // Physical project inventory only. The mount table pins its complete
+    // logical topology, while the supplied caller-owned buffer identifies
+    // subtrees shadowed by other mounts. Do not treat this as a virtual root.
+    // The owner and unchanged buffer must outlive every tree using this anchor.
+    class VFSProjectInventoryRoot final
+    {
+    public:
+        VFSProjectInventoryRoot()                                          = default;
+        VFSProjectInventoryRoot(const VFSProjectInventoryRoot&)            = delete;
+        VFSProjectInventoryRoot& operator=(const VFSProjectInventoryRoot&) = delete;
+        [[nodiscard]] bool       IsValid() const
+        {
+            return m_root.IsValid();
+        }
+        [[nodiscard]] VFSResult<bool> SameRoot(const IVFSRootOperations& other) const
+        {
+            return m_root.SameRoot(other);
+        }
+        [[nodiscard]] bool IsShadowed(const VFSRelativePath&) const noexcept;
+        void               Reset() noexcept
+        {
+            m_root.Reset();
+            m_shadowed = {};
+            if (m_revision != UINT64_MAX)
+            {
+                ++m_revision;
+            }
+        }
+
+    private:
+        friend struct VFSMountTable;
+        friend class WatchRecoveryTree;
+        friend VFSResult<WatchRecoverySidecar> InspectWatchRecoverySidecar(VFSProjectInventoryRoot&, const VFSRootEntry&, Containers::ArrayView<uint8_t>);
+        friend VFSResult<uint64_t>             HashWatchRecoverySource(VFSProjectInventoryRoot&, const VFSRootEntry&, uint64_t, Containers::ArrayView<uint8_t>);
+        VFSReadRootLease                       m_root     = {};
+        std::span<const VFSRelativePath>       m_shadowed = {};
+        uint64_t                               m_revision = 1;
     };
 
     class VFSScratchRootLease final : public VFSRootLease

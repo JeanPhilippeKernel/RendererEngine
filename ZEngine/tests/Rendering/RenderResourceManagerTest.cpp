@@ -1,7 +1,9 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
+#include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Hardwares/VulkanDevice.h>
 #include <ZEngine/Helpers/ThreadPool.h>
+#include <ZEngine/Importers/TextureImporter.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/Rendering/RenderHandle.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
@@ -22,6 +24,7 @@
 #include <utility>
 #include <vector>
 #include "../Misc/SaturatedBackgroundPool.h"
+#include "../TemporaryDirectory.h"
 
 using namespace ZEngine;
 using namespace ZEngine::Core::Memory;
@@ -1480,6 +1483,47 @@ protected:
     }
 };
 
+TEST_F(TextureReplacementTest, FullReloadQueueRejectsImportAndPreservesTheExistingTexture)
+{
+    ZEngine::Tests::TemporaryDirectory directory = {};
+    std::error_code                    error     = {};
+    ASSERT_TRUE(directory.Create("zengine_texture_reload", error));
+    const auto    native  = directory.Path().string();
+    const uint8_t pixel[] = {40, 80, 120, 255};
+    ASSERT_NE(stbi_write_png((directory.Path() / "image.png").string().c_str(), 1, 1, 4, pixel, 4), 0);
+    auto* assets                    = AssetManager::Instance();
+    assets->CurrentWorkingSpacePath = native.c_str();
+    assets->Device                  = Device.get();
+    RRMDecodeTestHelper::SetRegistry(*Manager, assets->Registry);
+    const auto   previous = MakeTexture();
+    const auto   uuid     = Register(previous);
+    const auto   path     = VFSPath::Parse("/image.png").Value();
+    MetaFileData meta     = {};
+    meta.AssetUUID        = uuid;
+    ASSERT_TRUE(assets->Registry->RegisterLoaded(uuid, AssetType::TEXTURE, path, meta, AssetManager::CreateHandle(0, AssetType::TEXTURE)).IsOk());
+    const auto queued = [](uint32_t value) {
+        std::array<uint8_t, 16> bytes = {};
+        for (uint32_t index = 0; index < sizeof(value); ++index)
+        {
+            bytes[index] = static_cast<uint8_t>(value >> (index * 8));
+        }
+        return uuids::uuid(bytes);
+    };
+    for (uint32_t index = 1; index <= 1024; ++index)
+    {
+        ASSERT_TRUE(Manager->ScheduleTextureReload(queued(index)));
+    }
+    EXPECT_TRUE(Manager->ScheduleTextureReload(queued(1)));
+    EXPECT_FALSE(assets->Registry->WatchRecoveryRequired());
+    Importers::TextureImporter importer = {};
+    importer.Initialize(&Memory.MainArena);
+    VFSContext vfs = {};
+    EXPECT_EQ(importer.Import(vfs, path, meta).Error(), VFSError::IOError);
+    EXPECT_TRUE(assets->Registry->WatchRecoveryRequired());
+    EXPECT_EQ(AssetManager::FindTextureHandle(uuid), previous);
+    RRMDecodeTestHelper::SetRegistry(*Manager, nullptr);
+}
+
 TEST_F(TextureReplacementTest, PublicationUpdatesAllMapsButPreservesRetainedMaterialAndImage)
 {
     const auto               old_texture = MakeTexture();
@@ -1568,9 +1612,14 @@ TEST_F(TextureReplacementTest, SubmittedOrPendingDecodeAloneCannotPublish)
 
 TEST_F(TextureReplacementTest, FailedReloadPreservesMappingAndRetiresOnlyCandidate)
 {
-    const auto previous  = MakeTexture();
-    const auto candidate = MakeTexture();
-    const auto uuid      = Register(previous);
+    const auto   previous  = MakeTexture();
+    const auto   candidate = MakeTexture();
+    const auto   uuid      = Register(previous);
+    auto*        registry  = AssetManager::Instance()->Registry;
+    MetaFileData meta      = {};
+    meta.AssetUUID         = uuid;
+    ASSERT_TRUE(registry->RegisterLoaded(uuid, AssetType::TEXTURE, {}, meta, AssetManager::CreateHandle(0, AssetType::TEXTURE)).IsOk());
+    RRMDecodeTestHelper::SetRegistry(*Manager, registry);
     ASSERT_TRUE(RRMDecodeTestHelper::StageReplacement(*Manager, uuid, previous, candidate));
     RRMDecodeTestHelper::CompleteReplacement(*Manager, candidate, false);
     RRMDecodeTestHelper::PollReplacements(*Manager);
@@ -1578,6 +1627,28 @@ TEST_F(TextureReplacementTest, FailedReloadPreservesMappingAndRetiresOnlyCandida
     EXPECT_TRUE(RRMDecodeTestHelper::ReleaseQueued(*Manager, candidate));
     EXPECT_FALSE(RRMDecodeTestHelper::ReleaseQueued(*Manager, previous));
     EXPECT_EQ(RRMDecodeTestHelper::ReplacementCount(*Manager), 0u);
+    EXPECT_TRUE(registry->WatchRecoveryRequired());
+    RRMDecodeTestHelper::SetRegistry(*Manager, nullptr);
+}
+
+TEST_F(TextureReplacementTest, FailedSupersededReloadDoesNotReportASecondLoss)
+{
+    const auto   previous  = MakeTexture();
+    const auto   candidate = MakeTexture();
+    const auto   uuid      = Register(previous);
+    auto*        registry  = AssetManager::Instance()->Registry;
+    MetaFileData meta      = {};
+    meta.AssetUUID         = uuid;
+    ASSERT_TRUE(registry->RegisterLoaded(uuid, AssetType::TEXTURE, {}, meta, AssetManager::CreateHandle(0, AssetType::TEXTURE)).IsOk());
+    RRMDecodeTestHelper::SetRegistry(*Manager, registry);
+    ASSERT_TRUE(RRMDecodeTestHelper::StageReplacement(*Manager, uuid, previous, candidate));
+    ASSERT_TRUE(Manager->ScheduleTextureReload(uuid));
+    RRMDecodeTestHelper::CompleteReplacement(*Manager, candidate, false);
+    RRMDecodeTestHelper::PollReplacements(*Manager);
+    EXPECT_FALSE(registry->WatchRecoveryRequired());
+    EXPECT_EQ(AssetManager::FindTextureHandle(uuid), previous);
+    EXPECT_TRUE(RRMDecodeTestHelper::ReleaseQueued(*Manager, candidate));
+    RRMDecodeTestHelper::SetRegistry(*Manager, nullptr);
 }
 
 TEST_F(TextureReplacementTest, LaterReloadAndPendingDeletionBothRejectObsoletePublication)
@@ -1595,7 +1666,7 @@ TEST_F(TextureReplacementTest, LaterReloadAndPendingDeletionBothRejectObsoletePu
         }
         else
         {
-            Manager->ScheduleTextureReload(uuid);
+            ASSERT_TRUE(Manager->ScheduleTextureReload(uuid));
         }
         RRMDecodeTestHelper::PollReplacements(*Manager);
         EXPECT_EQ(AssetManager::FindTextureHandle(uuid).Index, previous.Index);
@@ -2014,7 +2085,7 @@ TEST_F(ThumbnailCacheTest, MaterialPreviewReadinessIncludesQueuedReloadsAndActiv
     device->TextureHandleToUpdates.clear();
     EXPECT_FALSE(resources->HasPendingTextureUploads());
     RRMDecodeTestHelper::SetDevice(*resources, nullptr);
-    resources->ScheduleTextureReload(MakeUUID());
+    ASSERT_TRUE(resources->ScheduleTextureReload(MakeUUID()));
     EXPECT_TRUE(resources->HasPendingTextureUploads());
 }
 

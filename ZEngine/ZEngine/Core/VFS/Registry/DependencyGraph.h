@@ -5,6 +5,7 @@
 #include <ZEngine/Core/VFS/Registry/AssetIndex.h> // UUIDHasher
 #include <uuid.h>
 #include <shared_mutex>
+#include <span>
 
 namespace ZEngine::Core::VFS
 {
@@ -43,25 +44,30 @@ namespace ZEngine::Core::VFS
         DependencyGraph()  = default;
         ~DependencyGraph() = default;
 
-        void     Initialize(Core::Memory::ArenaAllocator* arena);
+        void               Initialize(Core::Memory::ArenaAllocator* arena);
 
         // AddEdge(dependent, dependency): dependent uses dependency.
-        bool     AddEdge(const uuids::uuid& dependent, const uuids::uuid& dependency);
+        bool               AddEdge(const uuids::uuid& dependent, const uuids::uuid& dependency);
 
-        bool     RemoveEdge(const uuids::uuid& dependent, const uuids::uuid& dependency);
+        bool               RemoveEdge(const uuids::uuid& dependent, const uuids::uuid& dependency);
 
         // Removes all edges involving uuid (both directions).
-        void     RemoveAsset(const uuids::uuid& uuid);
+        void               RemoveAsset(const uuids::uuid& uuid);
 
-        void     CopyDependencies(const uuids::uuid& uuid, Core::Containers::Array<uuids::uuid>& out) const;
-        void     CopyDependents(const uuids::uuid& uuid, Core::Containers::Array<uuids::uuid>& out) const;
-        bool     HasEdge(const uuids::uuid& dependent, const uuids::uuid& dependency) const;
+        void               CopyDependencies(const uuids::uuid& uuid, Core::Containers::Array<uuids::uuid>& out) const;
+        void               CopyDependents(const uuids::uuid& uuid, Core::Containers::Array<uuids::uuid>& out) const;
+        bool               HasEdge(const uuids::uuid& dependent, const uuids::uuid& dependency) const;
 
         // BFS over reverse edges. `changed` is at index 0. Cycle-safe.
-        void     CollectCascade(const uuids::uuid& changed, Core::Containers::Array<uuids::uuid>& out, Core::Memory::ArenaAllocator* scratch) const;
+        void               CollectCascade(const uuids::uuid& changed, Core::Containers::Array<uuids::uuid>& out, Core::Memory::ArenaAllocator* scratch) const;
 
-        uint32_t EdgeCount() const;
-        uint32_t NodeCount() const;
+        /// Worker-side bounded traversal. Output and hash-table storage must be
+        /// disjoint; the table must have at least twice the output capacity.
+        /// Failure leaves count unchanged and invalidates workspace contents.
+        [[nodiscard]] bool TryCollectCascade(const uuids::uuid& changed, std::span<uuids::uuid> output, std::span<uuids::uuid> visited, uint32_t* count) const;
+
+        uint32_t           EdgeCount() const;
+        uint32_t           NodeCount() const;
 
     private:
         // m_forward[A] = assets A depends on

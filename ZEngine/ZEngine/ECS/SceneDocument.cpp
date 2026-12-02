@@ -637,7 +637,7 @@ namespace ZEngine::ECS
         }
     }
 
-    bool SceneDocument::Capture(const Scene& scene, const SceneDocumentSettingsView& settings, const SceneComponentSchemaRegistry& schemas, SceneDocument* out, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits)
+    bool SceneDocument::Capture(const Scene& scene, const SceneDocumentSettingsView& settings, const SceneComponentSchemaRegistry& schemas, SceneDocument* out, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits, Core::Memory::IAllocationRoute* allocation_route)
     {
         if (!out || !scene.GetArena() || !schemas.IsInitialized() || !LimitsValid(limits) || scene.AliveCount() > limits.MaxEntities || scene.AliveCount() > limits.MaxCollectionItems || settings.UUID.is_nil() || settings.Name.size() > MaxNameBytes || settings.Name.find('\0') != std::string::npos)
         {
@@ -645,7 +645,7 @@ namespace ZEngine::ECS
         }
         {
             SceneDocument candidate;
-            if (!candidate.Initialize(limits))
+            if (!candidate.Initialize(limits, allocation_route))
             {
                 return SceneDocumentDetail::Reject(diagnostics, "Cannot allocate bounded scene capture storage.");
             }

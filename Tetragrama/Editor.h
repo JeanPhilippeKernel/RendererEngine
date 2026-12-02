@@ -2,6 +2,7 @@
 #include <Tetragrama/EditorCookedSceneRequest.h>
 #include <Tetragrama/EditorCookedStartup.h>
 #include <Tetragrama/EditorMeshDrop.h>
+#include <Tetragrama/EditorPlayCaptureHost.h>
 #include <Tetragrama/EditorScene.h>
 #include <Tetragrama/EditorSceneCandidate.h>
 #include <Tetragrama/EditorSceneChange.h>
@@ -12,10 +13,12 @@
 #include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/Memory/Allocator.h>
 #include <ZEngine/Core/VFS/VFSDiskBackend.h>
+#include <ZEngine/ECS/SceneDiagnostics.h>
 #include <ZEngine/ECS/SceneLoadCoordinator.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/UI/ZUIKey.h>
+#include <array>
 #include <cstddef>
 
 namespace Tetragrama::Serializers
@@ -32,6 +35,8 @@ namespace Tetragrama::Panels
 {
     struct AssetImporterPanel;
     struct ProjectViewPanel;
+    struct InspectorPanel;
+    struct HierarchyPanel;
 } // namespace Tetragrama::Panels
 
 namespace Tetragrama
@@ -72,11 +77,52 @@ namespace Tetragrama
     {
 
         friend struct EditorPickTestAccess;
+        friend struct EditorPlayTransitionTestAccess;
 
         EditorConfigurationPtr Configuration = nullptr;
 
         Editor();
         ~Editor() override;
+        /// Register the complete trusted game-system list before Initialize.
+        /// Callback code and its dependencies must outlive the editor.
+        [[nodiscard]] bool                        ConfigurePlaySystems(std::span<const ZEngine::ECS::SystemFn>, uint32_t max_commands = ZEngine::ECS::WorldCommands::DEFAULT_COMMAND_CAPACITY) noexcept;
+        /// Prepare the isolated Play snapshot and its exact rendered resources.
+        /// This does not activate Play or admit gameplay services.
+        [[nodiscard]] bool                        BeginPlayCapture(ZEngine::EngineContext&, ZEngine::ECS::SceneDiagnostics* diagnostics = nullptr);
+        void                                      PumpPlayCapture(const ZEngine::Rendering::Scenes::SceneInitialView&, ZEngine::ECS::SceneDiagnostics* diagnostics = nullptr);
+        [[nodiscard]] bool                        CancelPlayCapture();
+        /// A CPU frame slot is one part of return capacity, not Play admission.
+        [[nodiscard]] bool                        ReservePlayReturnFrameSlot();
+        [[nodiscard]] bool                        ReservePlayReturnResourceSlot();
+        [[nodiscard]] bool                        BeginPlayReturnResources(const ZEngine::Rendering::Scenes::SceneInitialView&);
+        [[nodiscard]] bool                        PreparePlayRuntimeServices(std::span<const ZEngine::ECS::SystemFn>, uint32_t max_commands);
+        [[nodiscard]] bool                        PrepareRegisteredPlayRuntimeServices();
+        [[nodiscard]] bool                        ReservePlayRuntimeFrameSlot();
+        [[nodiscard]] bool                        InspectPlayAdmission(EditorPlayAdmissionReport*, ZEngine::ECS::SceneDiagnostics* diagnostics = nullptr);
+        /// Publish only after the complete admission report permits activation.
+        [[nodiscard]] bool                        TryEnterPlay(EditorPlayAdmissionReport*, ZEngine::ECS::SceneDiagnostics* diagnostics = nullptr);
+        [[nodiscard]] bool                        RequestPlay();
+        [[nodiscard]] bool                        RequestPause();
+        [[nodiscard]] bool                        RequestStep();
+        [[nodiscard]] bool                        RequestStop();
+        [[nodiscard]] EditorPlayCoordinator::Mode PlayMode() const noexcept
+        {
+            return m_play_capture.Mode();
+        }
+        [[nodiscard]] const char* PlayError() const noexcept
+        {
+            return m_play_error.data();
+        }
+        [[nodiscard]] EditorPlayCaptureHost::State PlayCaptureState() const noexcept
+        {
+            return m_play_capture.Status();
+        }
+        /// The document owner remains stable while the active scene is Play.
+        [[nodiscard]] EditorScene* AuthoringScene() const noexcept;
+        [[nodiscard]] bool         SourceMutationsAllowed() const noexcept
+        {
+            return Session.OnOwnerThread() && !m_closing && !m_play_capture.BlocksSceneReplacement() && !Session.AuthoringSuspended();
+        }
         /// Configure before Initialize. A cooked launch uses no project source mount.
         void ConfigureCookedStartup(std::string package_directory, const uuids::uuid& scene, bool exit_after_first_frame = false, uint32_t expected_draws = 0, std::string capture_path = {}, uint32_t reloads = 0, const uuids::uuid& alternate_scene = {}, bool cancel_reload_after_mesh = false, bool fail_reload_staging = false, bool cancel_reload_cpu = false);
         /// Test-only source capture uses the same render-graph readback as cooked startup.
@@ -132,6 +178,8 @@ namespace Tetragrama
         Layers::ZUILayer*                     ZUIUILayer                        = nullptr;
         Panels::AssetImporterPanel*           AssetImporter                     = nullptr;
         Panels::ProjectViewPanel*             ContentBrowser                    = nullptr;
+        Panels::InspectorPanel*               Inspector                         = nullptr;
+        Panels::HierarchyPanel*               Hierarchy                         = nullptr;
         Thumbnails::ThumbnailService*         AssetThumbnails                   = nullptr;
 
         /// @brief Editor-only navigation aid; it never changes game-camera behavior.
@@ -181,23 +229,36 @@ namespace Tetragrama
 
         virtual void                                        OnUpdate(float dt) override;
         virtual void                                        OnEvent(ZEngine::Core::CoreEvent&) override;
-
-        void                                                ProcessEvent(ZEngine::Core::CoreEvent&) override;
-
-        virtual void                                        OnPreRender() override;
-        virtual void                                        OnPostRender() override;
-        virtual void                                        OnRenderUI() override;
-        void                                                PrepareScene(ZEngine::Applications::RenderFrameState& state) override;
-
-        virtual void                                        OnClosing() override;
-        virtual void                                        OnClosed() override;
-        void                                                OnWorldShutdown(ZEngine::EngineContext& engine) override;
-        bool                                                OnCloseRequested() override;
-        /// The authoring world never simulates. Play requires a separate runtime
-        /// world and a complete retained-authoring lifecycle before this policy changes.
-        [[nodiscard]] bool                                  ShouldSimulate() const final
+        void                                                OnSimulationInput(ZEngine::EngineContext&) override;
+        [[nodiscard]] bool                                  ShouldSynchronizeScene() const override
         {
-            return false;
+            return !m_play_capture.SnapshotReadingAuthoring();
+        }
+
+        void               ProcessEvent(ZEngine::Core::CoreEvent&) override;
+
+        virtual void       OnPreRender() override;
+        virtual void       OnPostRender() override;
+        virtual void       OnRenderUI() override;
+        void               PrepareScene(ZEngine::Applications::RenderFrameState& state) override;
+        void               PrepareScenePublication(ZEngine::Applications::RenderFrameState& state) override;
+
+        virtual void       OnClosing() override;
+        virtual void       OnClosed() override;
+        void               OnWorldShutdown(ZEngine::EngineContext& engine) override;
+        bool               OnCloseRequested() override;
+        /// Only the isolated runtime world may simulate.
+        [[nodiscard]] bool ShouldSimulate() const final
+        {
+            return m_play_capture.ShouldSimulate();
+        }
+        [[nodiscard]] bool ShouldStepSimulation() const final
+        {
+            return m_play_capture.ShouldStepSimulation();
+        }
+        void OnSingleSimulationStepCompleted() final
+        {
+            m_play_capture.OnSingleSimulationStepCompleted();
         }
         [[nodiscard]] bool                               ProcessCloseRequest(ZEngine::EngineContext& engine);
 
@@ -248,8 +309,23 @@ namespace Tetragrama
         [[nodiscard]] bool                               PublishSceneCandidate(ZEngine::EngineContext& engine, ZEngine::Helpers::Scope<EditorSceneCandidate>& candidate, uint64_t expected_epoch, uint64_t expected_generation = 0, ZEngine::ECS::SceneRequestId request = {});
 
     private:
-        [[nodiscard]] bool                                   ApplyCookedRuntimeCamera(const ZEngine::ECS::Scene&, ZEngine::Applications::RenderFrameState&) const;
-        ZEngine::Rendering::Renderers::GridLabelFontSnapshot CaptureGridLabelFont() const;
+        [[nodiscard]] bool                                                                 CapturePlayReturnFrame(ZEngine::Applications::RenderFrameState*) const;
+        EditorPlayCaptureHost                                                              m_play_capture                       = {};
+        std::array<ZEngine::ECS::SystemFn, ZEngine::ECS::RuntimeWorldServices::MaxSystems> m_configured_play_systems            = {};
+        uint32_t                                                                           m_configured_play_system_count       = 0;
+        uint32_t                                                                           m_configured_play_commands           = ZEngine::ECS::WorldCommands::DEFAULT_COMMAND_CAPACITY;
+        bool                                                                               m_play_catalog_sealed                = false;
+        bool                                                                               m_play_catalog_finalized             = false;
+        bool                                                                               m_play_system_configuration_provided = false;
+        bool                                                                               m_play_requested                     = false;
+        bool                                                                               m_close_after_play                   = false;
+        bool                                                                               m_play_external_conflict_reported    = false;
+        bool                                                                               m_play_watch_overflow_reported       = false;
+        bool                                                                               m_play_service_failure_reported      = false;
+        std::array<char, ZEngine::ECS::SceneDiagnostics::MAX_MESSAGE_LEN>                  m_play_error                         = {};
+        void                                                                               SetPlayError(const ZEngine::ECS::SceneDiagnostics&, const char* fallback);
+        [[nodiscard]] bool                                                                 ApplyCookedRuntimeCamera(const ZEngine::ECS::Scene&, ZEngine::Applications::RenderFrameState&) const;
+        ZEngine::Rendering::Renderers::GridLabelFontSnapshot                               CaptureGridLabelFont() const;
 
         enum class ObjectPickPhase : uint32_t
         {

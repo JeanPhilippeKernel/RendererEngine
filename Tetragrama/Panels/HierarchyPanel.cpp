@@ -12,6 +12,7 @@
 #include <ZEngine/ECS/Components/UUIDComponent.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Profiling/Profiling.h>
 #include <ZEngine/Rendering/Cameras/FlyCamera.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <algorithm>
@@ -32,6 +33,10 @@ namespace Tetragrama::Panels
     // Case-insensitive three-way compare used by the sibling sort.
     static int ZUICompareCI(const char* a, const char* b)
     {
+        if (a == b)
+        {
+            return 0;
+        }
         while (*a && *b)
         {
             const int d = tolower((unsigned char) *a) - tolower((unsigned char) *b);
@@ -126,6 +131,44 @@ namespace Tetragrama::Panels
         }
     }
 
+    void HierarchyPanel::CancelEditing(ZUIContext* ctx)
+    {
+        if (ctx && m_rename_fkey)
+        {
+            if (ctx->FocusKey == m_rename_fkey)
+            {
+                ctx->FocusKey = 0;
+            }
+            if (ctx->ActiveKey == m_rename_fkey)
+            {
+                ctx->ActiveKey = 0;
+            }
+            if (ctx->HotKey == m_rename_fkey)
+            {
+                ctx->HotKey = 0;
+            }
+        }
+        if (ctx && m_dragging_target.CachedEntity.IsValid())
+        {
+            for (uint32_t i = 0; i < m_row_count; ++i)
+            {
+                if (m_rows[i].Row && ctx->DragSourceKey == m_rows[i].Row)
+                {
+                    ctx->DragSourceKey  = 0;
+                    ctx->DragPayloadLen = 0;
+                    ctx->DragDropFired  = false;
+                    break;
+                }
+            }
+        }
+        m_rename_id       = {};
+        m_rename_target   = {};
+        m_rename_fkey     = 0;
+        m_rename_started  = false;
+        m_dragging_target = {};
+        m_drag_label[0]   = '\0';
+    }
+
     void HierarchyPanel::BuildContent(ZUIContext* ctx, float rect[4])
     {
         // Actor wrappers are optional; all authored entities come from the ECS.
@@ -149,13 +192,16 @@ namespace Tetragrama::Panels
 
     void HierarchyPanel::BuildHierarchy(ZUIContext* ctx, float pw, float height, Editor* app, EditorScene* scene, EngineContext* eng)
     {
+        ZENGINE_PROFILE_SCOPE("SceneLoad.UI.Hierarchy");
         auto* ecs = scene->Session ? scene->Session->Scene() : eng->Scene;
         if (!ecs)
         {
             return;
         }
-        const uint64_t epoch        = scene->Session ? scene->Session->SceneEpoch() : 0;
-        const bool     view_changed = m_view_scene != ecs || m_view_epoch != epoch;
+        const auto     play_state         = app->PlayCaptureState();
+        const bool     runtime_inspection = play_state == EditorPlayCaptureHost::State::Playing || play_state == EditorPlayCaptureHost::State::Returning || play_state == EditorPlayCaptureHost::State::ReturnError;
+        const uint64_t epoch              = scene->Session ? scene->Session->SceneEpoch() : 0;
+        const bool     view_changed       = m_view_scene != ecs || m_view_epoch != epoch;
         if (view_changed)
         {
             // A replacement scene can reuse every runtime ID. Retire panel-local
@@ -201,7 +247,7 @@ namespace Tetragrama::Panels
             ZUISignal nsig = ZUISignalFromBox(ctx, nb);
             ZUIBoxSetColorArr(nb, ctx->HotKey == nb->Key ? ctx->Theme.ButtonHoveredBg : ctx->Theme.InputBg);
             ZUIEndRow(ctx);
-            if (nsig.Flags & ZUI_SignalClicked)
+            if ((nsig.Flags & ZUI_SignalClicked) && (app->PlayCaptureState() == EditorPlayCaptureHost::State::Idle || app->PlayCaptureState() == EditorPlayCaptureHost::State::Failed) && !scene->SourceReadOnly)
             {
                 if (scene->Session)
                 {
@@ -296,18 +342,21 @@ namespace Tetragrama::Panels
         const bool sort_asc = m_sort_asc;
         // Actor iteration is handle-index ordered. An explicit tie-break retains
         // that order without stable_sort's per-frame temporary heap allocation.
-        std::sort(nodes, nodes + node_count, [&](const OutlinerNode& l, const OutlinerNode& r) {
-            int c = (sort_col == 1) ? (l.TypeRank - r.TypeRank) : 0;
-            if (c == 0)
-            {
-                c = ZUICompareCI(l.Name, r.Name);
-            }
-            if (c == 0)
-            {
-                return l.EID.Index < r.EID.Index;
-            }
-            return sort_asc ? c < 0 : c > 0;
-        });
+        {
+            ZENGINE_PROFILE_SCOPE("SceneLoad.UI.HierarchySort");
+            std::sort(nodes, nodes + node_count, [&](const OutlinerNode& l, const OutlinerNode& r) {
+                int c = (sort_col == 1) ? (l.TypeRank - r.TypeRank) : 0;
+                if (c == 0)
+                {
+                    c = ZUICompareCI(l.Name, r.Name);
+                }
+                if (c == 0)
+                {
+                    return l.EID.Index < r.EID.Index;
+                }
+                return sort_asc ? c < 0 : c > 0;
+            });
+        }
 
         // O(1) parent lookup — exact develop UnorderedHashMap pattern
         ZEngine::Core::Containers::UnorderedHashMap<EntityID, uint32_t> eid_to_idx = {};
@@ -330,7 +379,7 @@ namespace Tetragrama::Panels
                 }
             });
         }
-        const auto select_node  = [&](const OutlinerNode& node, SelectionMode mode = SelectionMode::Replace) { return scene->Session ? scene->Session->RequestSelection(node.EID, mode) : eng->ActorManager && scene->SelectActor(*eng->ActorManager, node.Handle); };
+        const auto select_node  = [&](const OutlinerNode& node, SelectionMode mode = SelectionMode::Replace) { return scene->Session ? scene->Session->RequestSelection(node.EID, mode) : runtime_inspection ? scene->SelectRuntimeEntity(*ecs, node.EID) : eng->ActorManager && scene->SelectActor(*eng->ActorManager, node.Handle); };
         const auto drag_target  = [&](EntityID entity) { return scene->Session ? scene->Session->TargetFor(entity) : EntityTarget{{}, entity, 0}; };
         const auto resolve_drag = [&](const EntityTarget& target) {
             const auto entity = scene->Session ? scene->Session->Resolve(target) : target.SceneEpoch == 0 ? target.CachedEntity : INVALID_ENTITY;
@@ -340,7 +389,7 @@ namespace Tetragrama::Panels
         // Resolve the original target even when it is filtered/collapsed or no
         // longer selected. Never apply its buffer to another actor.
         const auto finish_rename = [&](bool commit) {
-            const auto* index = commit && m_rename_buf[0] ? eid_to_idx.find(m_rename_id) : nullptr;
+            const auto* index = commit && !runtime_inspection && m_rename_buf[0] ? eid_to_idx.find(m_rename_id) : nullptr;
             auto*       name  = index ? ecs->GetComponent<NameComponent>(nodes[*index].EID) : nullptr;
             if (name && secure_strcmp(name->Value, m_rename_buf) != 0)
             {
@@ -364,6 +413,10 @@ namespace Tetragrama::Panels
             m_rename_started = false;
         };
         const auto begin_rename = [&](EntityID id, const NameComponent* name) {
+            if (runtime_inspection)
+            {
+                return;
+            }
             if (m_rename_id.IsValid())
             {
                 finish_rename(true);
@@ -1027,7 +1080,7 @@ namespace Tetragrama::Panels
                 ctx->PopupDesiredW = 250.f;
                 if (ZUIBeginPopupContextItem(ctx, ctx_key, row_sig))
                 {
-                    if (ZUIMenuItemEx(ctx, "Rename", "F2"))
+                    if (ZUIMenuItemEx(ctx, "Rename", "F2", false, !runtime_inspection))
                     {
                         begin_rename(nodes[ni].EID, nc_comp);
                     }
@@ -1043,7 +1096,7 @@ namespace Tetragrama::Panels
                         }
                     }
                     ZUISeparator(ctx);
-                    if (ZUIBeginSubMenu(ctx, "Transform", true, (int) ZUIIcon::Move))
+                    if (ZUIBeginSubMenu(ctx, "Transform", !runtime_inspection, (int) ZUIIcon::Move))
                     {
                         if (ZUIMenuItemEx(ctx, "Reset Transform", nullptr))
                         {
@@ -1052,7 +1105,7 @@ namespace Tetragrama::Panels
                         ZUIEndSubMenu(ctx);
                     }
                     ZUIBeginSubMenu(ctx, "Pivot", false, (int) ZUIIcon::Maximize);
-                    if (ZUIBeginSubMenu(ctx, "Attach To", node_count > 1, (int) ZUIIcon::Layers))
+                    if (ZUIBeginSubMenu(ctx, "Attach To", !runtime_inspection && node_count > 1, (int) ZUIIcon::Layers))
                     {
                         for (uint32_t ai = 0, shown = 0; ai < node_count && shown < 12; ++ai)
                         {
@@ -1077,12 +1130,12 @@ namespace Tetragrama::Panels
                         if (!select_node(nodes[ni]))
                             ZENGINE_CORE_WARN("[Editor] Could not queue the hierarchy selection")
                     ZUISeparator(ctx);
-                    if (nodes[ni].Parent != INVALID_ENTITY && ZUIMenuItem(ctx, "Remove from Parent"))
+                    if (!runtime_inspection && nodes[ni].Parent != INVALID_ENTITY && ZUIMenuItem(ctx, "Remove from Parent"))
                     {
                         pending_reparent_child  = entity;
                         pending_reparent_parent = INVALID_ENTITY;
                     }
-                    if (ZUIMenuItemEx(ctx, "Delete", "Del", false, true, (int) ZUIIcon::X))
+                    if (ZUIMenuItemEx(ctx, "Delete", "Del", false, !runtime_inspection, (int) ZUIIcon::X))
                     {
                         pending_delete = entity;
                     }
@@ -1092,7 +1145,10 @@ namespace Tetragrama::Panels
                 // Preserve authored identity across filtering, reordering,
                 // entity recycling and scene replacement during a drag.
                 const auto source = drag_target(entity);
-                ZUIBeginDragSource(ctx, ctx->DT_RowBox, reinterpret_cast<const char*>(&source), sizeof(source));
+                if (!runtime_inspection)
+                {
+                    ZUIBeginDragSource(ctx, ctx->DT_RowBox, reinterpret_cast<const char*>(&source), sizeof(source));
+                }
                 if (ctx->DragSourceKey != 0 && ctx->DT_RowBox && ctx->DragSourceKey == ctx->DT_RowBox->Key)
                 {
                     m_dragging_target = source;
@@ -1183,7 +1239,7 @@ namespace Tetragrama::Panels
         // Deferred mutations — exact develop pattern
 
         // Reparent (also handles detach-to-root via INVALID_ENTITY)
-        if (ecs->IsAlive(pending_reparent_child))
+        if (!runtime_inspection && ecs->IsAlive(pending_reparent_child))
         {
             if (scene->Session)
             {
@@ -1200,7 +1256,7 @@ namespace Tetragrama::Panels
             }
         }
 
-        if (pending_reset_xform.IsValid())
+        if (!runtime_inspection && pending_reset_xform.IsValid())
         {
             if (scene->Session)
             {
@@ -1216,7 +1272,7 @@ namespace Tetragrama::Panels
 
         // Removal also updates actor/render bindings, but only after the session
         // has restored the active transaction at its exclusive mutation point.
-        if (pending_delete.IsValid())
+        if (!runtime_inspection && pending_delete.IsValid())
         {
             if (m_rename_id == pending_delete)
             {
@@ -1243,7 +1299,7 @@ namespace Tetragrama::Panels
         {
             char       status[64] = {};
             int        total      = (int) ecs->AliveCount();
-            const auto selected   = scene->Session ? scene->Session->Selection().Entities().size() : (scene->SelectedActorHandle.Valid() ? 1u : 0u);
+            const auto selected   = scene->Session ? scene->Session->Selection().Entities().size() : (scene->SelectedEntity(eng->ActorManager).IsValid() ? 1u : 0u);
             if (selected)
             {
                 snprintf(status, sizeof(status), "%d actor%s (%u selected)", total, total == 1 ? "" : "s", static_cast<unsigned>(selected));

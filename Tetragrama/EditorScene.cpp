@@ -65,7 +65,7 @@ namespace Tetragrama
         {
             constexpr cstring         default_light_name = "DirectionalLight";
 
-            ZEngine::ECS::ActorHandle handle             = ctx->ActorManager->Create();
+            ZEngine::ECS::ActorHandle handle             = ctx->ActorManager->CreateEditorProxy();
             ZEngine::ECS::Actor*      actor              = ctx->ActorManager->Access(handle);
             if (!actor)
             {
@@ -216,8 +216,23 @@ namespace Tetragrama
         {
             return Session->Resolve(Session->Selection().ActiveUUID());
         }
+        if (actors && m_runtime_world && actors->BoundScene() == m_runtime_world && m_runtime_world->IsAlive(m_runtime_selection))
+        {
+            return m_runtime_selection;
+        }
         const auto* actor = actors ? actors->Access(SelectedActorHandle) : nullptr;
         return actor ? actor->GetEntityID() : ZEngine::ECS::INVALID_ENTITY;
+    }
+
+    bool EditorScene::SelectRuntimeEntity(const ZEngine::ECS::Scene& world, ZEngine::ECS::EntityID entity)
+    {
+        if (Session || m_runtime_world != &world || !world.IsAlive(entity))
+        {
+            return false;
+        }
+        m_runtime_selection = entity;
+        SelectedActorHandle = {};
+        return true;
     }
 
     bool EditorScene::TryGetSelectedGridOrigin(ZEngine::Core::Maths::Vec3f& output) const
@@ -257,6 +272,7 @@ namespace Tetragrama
             return Session->RequestSelection(actor->GetEntityID());
         }
         SelectedActorHandle = handle;
+        m_runtime_selection = ZEngine::ECS::INVALID_ENTITY;
         return true;
     }
 
@@ -400,7 +416,7 @@ namespace Tetragrama
         {
             return {};
         }
-        const auto handle = actors.Create();
+        const auto handle = actors.CreateEditorProxy();
         auto*      actor  = actors.Access(handle);
         if (!actor)
         {
@@ -458,6 +474,8 @@ namespace Tetragrama
         SourcePath          = {};
         SourceReadOnly      = false;
         SelectedActorHandle = {};
+        m_runtime_selection = ZEngine::ECS::INVALID_ENTITY;
+        m_runtime_world     = nullptr;
         HasPendingChanges.value.store(false, std::memory_order_release);
         AssetFiles.clear();
         HashToAssetFile.clear();
@@ -649,7 +667,7 @@ namespace Tetragrama
             }
         }
         Session->InvalidateForExternalMutation(); // Restore before any entity/instance is added.
-        const auto handle = engine.ActorManager->Create();
+        const auto handle = engine.ActorManager->CreateEditorProxy();
         auto*      actor  = engine.ActorManager->Access(handle);
         if (!actor)
         {
