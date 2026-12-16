@@ -1422,7 +1422,7 @@ namespace Tetragrama
     {
         if (!engine.InputManager)
         {
-            m_play_capture.RouteRuntimeInput({}, false);
+            m_play_capture.RouteRuntimeInput(ZEngine::Input::InputFrame{}, false);
             return;
         }
         const auto* ctx     = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;

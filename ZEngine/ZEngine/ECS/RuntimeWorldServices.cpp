@@ -75,7 +75,7 @@ namespace ZEngine::ECS
         {
             return;
         }
-        m_input         = {};
+        m_input.Reset();
         m_input_blocked = {};
         m_input_granted = false;
     }
@@ -94,7 +94,7 @@ namespace ZEngine::ECS
         const bool first = !m_input_granted;
         if (first)
         {
-            m_input         = {};
+            m_input.Reset();
             m_input_blocked = {};
         }
         m_input_granted        = true;

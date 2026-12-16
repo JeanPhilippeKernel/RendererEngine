@@ -59,6 +59,21 @@ namespace ZEngine::Input
         uint32_t         ActionCount               = 0;
         // Scroll-only and mouse-delta actions represent impulses, not held axes.
         uint64_t         ImpulseActions            = 0;
+
+        void             Reset() noexcept
+        {
+            FrameNumber    = 0;
+            ActionCount    = 0;
+            ImpulseActions = 0;
+            for (auto& state : ButtonStates)
+            {
+                state = InputButtonState{};
+            }
+            for (auto& state : AxisStates)
+            {
+                state = InputAxisState{};
+            }
+        }
     };
 
 } // namespace ZEngine::Input
