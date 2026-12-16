@@ -3,9 +3,45 @@
 #include <ZEngine/Rendering/Scenes/PreparedSceneFrame.h>
 #include <gtest/gtest.h>
 #include <atomic>
+#include <memory>
 #include <thread>
 
 using namespace ZEngine::Applications;
+
+TEST(PreparedSceneViewTest, RejectsAChangedCameraOrDrawable)
+{
+    ZEngine::Rendering::Scenes::SceneInitialView prepared = {};
+    prepared.Captured                                     = true;
+    prepared.Width                                        = 640;
+    prepared.Height                                       = 480;
+    prepared.ResizeSequence                               = 3;
+    auto       camera                                     = prepared.Camera;
+    const auto matches                                    = [&] { return ZEngine::Rendering::Scenes::MatchesPreparedView(prepared, camera, 640, 480, 3); };
+    EXPECT_TRUE(matches());
+    camera.View(0, 3) = 1.f;
+    EXPECT_FALSE(matches());
+    camera                  = prepared.Camera;
+    camera.Projection(1, 1) = 2.f;
+    EXPECT_FALSE(matches());
+    camera            = prepared.Camera;
+    camera.Position.x = 1.f;
+    EXPECT_FALSE(matches());
+    camera              = prepared.Camera;
+    camera.UsesReverseZ = true;
+    EXPECT_FALSE(matches());
+    camera = prepared.Camera;
+    EXPECT_FALSE(ZEngine::Rendering::Scenes::MatchesPreparedView(prepared, camera, 800, 480, 3));
+    EXPECT_FALSE(ZEngine::Rendering::Scenes::MatchesPreparedView(prepared, camera, 640, 480, 4));
+    auto presentation = prepared;
+    EXPECT_TRUE(ZEngine::Rendering::Scenes::MatchesPreparedPresentation(prepared, presentation));
+    presentation.ShowGrid = false;
+    EXPECT_FALSE(ZEngine::Rendering::Scenes::MatchesPreparedPresentation(prepared, presentation));
+    presentation                                = prepared;
+    presentation.GridLabelFont.Glyphs[0].Size.x = 2.f;
+    EXPECT_FALSE(ZEngine::Rendering::Scenes::MatchesPreparedPresentation(prepared, presentation));
+    prepared.Captured = false;
+    EXPECT_FALSE(matches());
+}
 
 TEST(PreparedSceneBoundsTest, PreservesCenterAndOrthogonalScaleIncludingReflection)
 {
@@ -464,6 +500,41 @@ TEST_F(AppRenderSnapshotTest, ReservationSaturationFailsWithoutOverwritingExisti
     rejected.Publish();
     RenderFrameState read = {};
     ASSERT_TRUE(pipeline.TryReadFrameState(read));
+    pipeline.ReleaseFrameState();
+}
+
+TEST_F(AppRenderSnapshotTest, ReservedFrameCanRefreshWithoutAnotherSlotAndRefusalPreservesIt)
+{
+    auto frame             = std::make_unique<RenderFrameState>();
+    frame->SceneGeneration = 10;
+    Stamp(1.f);
+    AppRenderPipeline::PreparedFrameState reservations[AppRenderPipeline::MaxFrameStateBufferCount] = {};
+    for (auto& reservation : reservations)
+    {
+        ASSERT_TRUE(pipeline.PrepareFrameState(*frame, &source, &reservation));
+    }
+    Stamp(7.f);
+    frame->SceneGeneration   = 12;
+    frame->Camera.Position.x = 7.f;
+    ASSERT_TRUE(reservations[0].Rewrite(*frame, &source));
+    EXPECT_TRUE(reservations[0].Matches(pipeline, &source, 12, {}));
+    EXPECT_FALSE(reservations[0].Matches(pipeline, &source, 10, {}));
+    EXPECT_FALSE(reservations[0].Matches(pipeline, nullptr, 12, {}));
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        source.Instances.push({});
+    }
+    frame->SceneGeneration = 13;
+    EXPECT_FALSE(reservations[0].Rewrite(*frame, &source));
+    EXPECT_TRUE(reservations[0].Matches(pipeline, &source, 12, {}));
+    reservations[0].Publish();
+    EXPECT_FALSE(reservations[0].Matches(pipeline, &source, 12, {}));
+    auto read = std::make_unique<RenderFrameState>();
+    ASSERT_TRUE(pipeline.TryReadFrameState(*read));
+    EXPECT_EQ(read->SceneGeneration, 12u);
+    EXPECT_FLOAT_EQ(read->Camera.Position.x, 7.f);
+    ASSERT_EQ(read->Scene.InstanceCount, 1u);
+    EXPECT_FLOAT_EQ(read->Scene.Instances[0].Transform(0, 3), 7.f);
     pipeline.ReleaseFrameState();
 }
 

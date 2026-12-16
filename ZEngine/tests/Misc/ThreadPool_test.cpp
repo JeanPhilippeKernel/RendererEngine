@@ -134,6 +134,61 @@ TEST_F(ThreadPoolTest, ConcurrentSubmitters)
     EXPECT_EQ(counter.load(std::memory_order_acquire), expected_task_count);
 }
 
+TEST_F(ThreadPoolTest, ShutdownDrainsAcceptedTasksAndRejectsNewSubmissions)
+{
+    BlockingTaskContext  blocking  = {};
+    std::atomic<int>     completed = 0;
+    ThreadPool           pool(1);
+    ReleaseBlockedWorker release = {&blocking};
+    ASSERT_TRUE(pool.SubmitToWorker(0, &blocking, &BlockWorker));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!blocking.Started.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(blocking.Started.load(std::memory_order_acquire));
+    for (int i = 0; i < 16; ++i)
+    {
+        ASSERT_TRUE(pool.SubmitToWorker(0, &completed, &Increment));
+    }
+    std::thread shutdown([&] { pool.Shutdown(); });
+    blocking.Release.store(true, std::memory_order_release);
+    shutdown.join();
+    EXPECT_EQ(completed.load(std::memory_order_acquire), 16);
+    EXPECT_FALSE(pool.Submit(&completed, &Increment));
+    EXPECT_FALSE(pool.SubmitToWorker(0, &completed, &Increment));
+}
+
+TEST_F(ThreadPoolTest, ConcurrentShutdownCompletesEveryAcceptedSubmission)
+{
+    for (int round = 0; round < 32; ++round)
+    {
+        std::atomic<int>  accepted = 0, completed = 0;
+        std::atomic<bool> stop = false;
+        ThreadPool        pool(1);
+        std::thread       producer([&] {
+            while (!stop.load(std::memory_order_acquire))
+            {
+                const bool admitted = round % 2 ? pool.SubmitToWorker(0, &completed, &Increment) : pool.Submit(&completed, &Increment);
+                if (admitted)
+                {
+                    accepted.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+        const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (accepted.load(std::memory_order_relaxed) < 10 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        pool.Shutdown();
+        stop.store(true, std::memory_order_release);
+        producer.join();
+        EXPECT_GE(accepted.load(std::memory_order_relaxed), 10);
+        EXPECT_EQ(completed.load(std::memory_order_acquire), accepted.load(std::memory_order_relaxed));
+    }
+}
+
 TEST_F(ThreadPoolTest, SubmitToWorker)
 {
     ASSERT_NE(ThreadPoolHelper::Pool, nullptr);

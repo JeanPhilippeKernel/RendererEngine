@@ -128,6 +128,22 @@ namespace Tetragrama
         void                   Shutdown();
         [[nodiscard]] bool     BeginMutationPhase(bool editable = true);
         void                   EndMutationPhase();
+        /// @brief Cancel transient edits and suspend authoring without replacing the scene or clearing history.
+        /// @details Owner-thread only, during an editable mutation phase. Pending
+        /// requests are discarded and new requests are rejected until resume.
+        [[nodiscard]] bool     SuspendAuthoring();
+        /// @brief Resume the retained scene if its identity and tracked revisions still match.
+        /// @details Failure leaves authoring suspended for recovery; it never reloads a scene.
+        [[nodiscard]] bool     ResumeAuthoring();
+        /// @brief Report on the owner thread whether authoring is suspended for a world transition.
+        [[nodiscard]] bool     AuthoringSuspended() const noexcept;
+        [[nodiscard]] uint64_t SuspensionSerial() const noexcept
+        {
+            return m_suspension_serial;
+        }
+        /// @brief Check that the retained scene still matches its suspension checkpoint.
+        /// @details Owner-thread only. Direct untracked component writes are not detected.
+        [[nodiscard]] bool     SuspendedAuthoringIntact() const noexcept;
         [[nodiscard]] bool     BindScene(ZEngine::ECS::Scene* scene, bool saved = true);
         [[nodiscard]] bool     SetSceneMutationHooks(const EditorSceneMutationHooks& hooks);
         [[nodiscard]] bool     SetSceneSettingsHooks(const EditorSceneSettingsHooks& hooks);
@@ -154,7 +170,7 @@ namespace Tetragrama
         [[nodiscard]] bool     RequestUntrackedProperty(ZEngine::ECS::EntityID entity, EditorUntrackedProperty property, const EditorUntrackedValue& value);
         [[nodiscard]] bool     RequestDelete(ZEngine::ECS::EntityID entity);
         [[nodiscard]] bool     RequestCollection(std::string_view name);
-        [[nodiscard]] bool     HasPendingControl(uint64_t key) const;
+        [[nodiscard]] bool     HasPendingControl(uint64_t key, uint64_t pointer_serial = 0) const;
         [[nodiscard]] bool     ProcessRequests();
         void                   DiscardRequests();
         /// @brief Cancel delayed value/control input without dropping selection or history commands.
@@ -352,7 +368,7 @@ namespace Tetragrama
         }
         [[nodiscard]] bool Editable() const
         {
-            return m_initialized && !m_replacing && m_editable && m_scene;
+            return m_initialized && !m_replacing && !m_authoring_suspended && m_editable && m_scene;
         }
         [[nodiscard]] bool CanUndo() const
         {
@@ -571,6 +587,13 @@ namespace Tetragrama
         bool                                                                                    m_initialized               = false;
         bool                                                                                    m_in_phase                  = false;
         bool                                                                                    m_editable                  = true;
+        bool                                                                                    m_authoring_suspended       = false;
+        uint64_t                                                                                m_suspension_serial         = 0;
+        ZEngine::ECS::Scene*                                                                    m_suspended_scene           = nullptr;
+        uint64_t                                                                                m_suspended_epoch           = 0;
+        uint64_t                                                                                m_suspended_revision        = 0;
+        uint64_t                                                                                m_suspended_structural      = 0;
+        uint64_t                                                                                m_suspended_hierarchy       = 0;
         bool                                                                                    m_preview_changed           = false;
         bool                                                                                    m_hierarchy_pending         = false;
         bool                                                                                    m_replacing                 = false;

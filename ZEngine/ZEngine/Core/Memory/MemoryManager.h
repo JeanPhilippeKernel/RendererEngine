@@ -112,17 +112,40 @@ namespace ZEngine::Core::Memory
 
     struct MemoryManager
     {
+        struct ReservationSnapshot
+        {
+            uint64_t UsableBytes   = 0;
+            uint64_t ReservedBytes = 0;
+            uint64_t TrackingBytes = 0;
+            uint32_t Owners        = 0;
+        };
         // Configured application runs reserve each named budget independently.
         // MainArena is retained only for unconfigured allocator/unit-test use.
-        ArenaAllocator     MainArena      = {};
+        ArenaAllocator         MainArena      = {};
         // The sole long-lived owner created automatically during Initialize. It is
         // intentionally small and exists before logging, VFS, or device state.
-        ArenaAllocator     BootstrapArena = {};
-        MemoryBudgetConfig Budget         = {};
+        ArenaAllocator         BootstrapArena = {};
+        MemoryBudgetConfig     Budget         = {};
 
-        void               Initialize(uint64_t buffer_size, const MemoryBudgetConfig& config);
-        void               CreateBudgetedArena(const SubArenaConfig& config, ArenaAllocator* result);
-        void               Shutdown();
+        void                   Initialize(uint64_t buffer_size, const MemoryBudgetConfig& config);
+        void                   CreateBudgetedArena(const SubArenaConfig& config, ArenaAllocator* result);
+        /// Owner-thread snapshot of independent roots, or the single root in
+        /// unconfigured mode. Sub-arenas are already included in their root.
+        [[nodiscard]] bool     GetReservationSnapshot(ReservationSnapshot* output) const noexcept;
+        /// Sum page-rounded native reservations and tracker storage for every
+        /// configured root, including owners not yet materialized.
+        [[nodiscard]] bool     GetConfiguredReservationSnapshot(ReservationSnapshot* output) const noexcept;
+        /// True when the complete arena range belongs to one tracked root.
+        [[nodiscard]] bool     OwnsArena(const ArenaAllocator* arena) const noexcept;
+        [[nodiscard]] uint64_t ReservationCeiling() const noexcept
+        {
+            return m_reservation_ceiling;
+        }
+        [[nodiscard]] size_t NativePageSize() const noexcept
+        {
+            return m_page_size;
+        }
+        void Shutdown();
 
     private:
         static constexpr uint32_t MaxOwnedArenas = 32;
@@ -133,5 +156,6 @@ namespace ZEngine::Core::Memory
         uint32_t                  m_owned_arena_count            = 0;
         size_t                    m_page_size                    = 0;
         bool                      m_uses_independent_owners      = false;
+        uint64_t                  m_reservation_ceiling          = 0;
     };
 } // namespace ZEngine::Core::Memory

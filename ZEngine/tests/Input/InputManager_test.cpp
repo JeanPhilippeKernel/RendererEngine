@@ -184,6 +184,38 @@ TEST_F(InputManagerTest, GetCurrentFrame_InitialActionCountIsZero)
     EXPECT_EQ(input.GetCurrentFrame().ActionCount, 0u);
 }
 
+TEST_F(InputManagerTest, InputFrame_ResetClearsAllActionsAndImpulses)
+{
+    InputFrame frame     = {};
+    frame.FrameNumber    = 42;
+    frame.ActionCount    = kMaxActions;
+    frame.ImpulseActions = ~uint64_t{0};
+    for (uint32_t i = 0; i < kMaxActions; ++i)
+    {
+        frame.ButtonStates[i]         = {true, true, true};
+        frame.AxisStates[i].Value     = 1.0f;
+        frame.AxisStates[i].Value2D.x = 2.0f;
+        frame.AxisStates[i].Value2D.y = 3.0f;
+        frame.AxisStates[i].Value2D.z = 4.0f;
+        frame.AxisStates[i].Value2D.w = 5.0f;
+    }
+    frame.Reset();
+    EXPECT_EQ(frame.FrameNumber, 0u);
+    EXPECT_EQ(frame.ActionCount, 0u);
+    EXPECT_EQ(frame.ImpulseActions, 0u);
+    for (uint32_t i = 0; i < kMaxActions; ++i)
+    {
+        EXPECT_FALSE(frame.ButtonStates[i].Held);
+        EXPECT_FALSE(frame.ButtonStates[i].JustDown);
+        EXPECT_FALSE(frame.ButtonStates[i].JustUp);
+        EXPECT_FLOAT_EQ(frame.AxisStates[i].Value, 0.0f);
+        EXPECT_FLOAT_EQ(frame.AxisStates[i].Value2D.x, 0.0f);
+        EXPECT_FLOAT_EQ(frame.AxisStates[i].Value2D.y, 0.0f);
+        EXPECT_FLOAT_EQ(frame.AxisStates[i].Value2D.z, 0.0f);
+        EXPECT_FLOAT_EQ(frame.AxisStates[i].Value2D.w, 0.0f);
+    }
+}
+
 TEST_F(InputManagerTest, GetCurrentFrame_AfterRegistration_ActionCountUpdatedOnNextPoll)
 {
     const auto _A = input.RegisterAction("A", InputActionType::Button);

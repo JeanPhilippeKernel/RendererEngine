@@ -35,6 +35,37 @@ namespace ZEngine::Importers::AssetCodec
 {
     namespace
     {
+        VFSResult<void> MaterializeMaterialDocument(Core::Memory::ArenaAllocator* arena, const MaterialAssetDocument& document, AssetMaterial& material)
+        {
+            Core::Memory::ArenaCheckpoint checkpoint(arena);
+            AssetMaterial                 candidate = {};
+            candidate.MaterialUUID                  = document.UUID;
+            candidate.AlphaMode                     = document.AlphaMode;
+            String*      paths[]                    = {&candidate.AlbedoTexPath, &candidate.EmissiveTexPath, &candidate.NormalTexPath, &candidate.OpacityTexPath, &candidate.SpecularTexPath};
+            uuids::uuid* ids[]                      = {&candidate.AlbedoTexUUID, &candidate.EmissiveTexUUID, &candidate.NormalTexUUID, &candidate.OpacityTexUUID, &candidate.SpecularTexUUID};
+            if (!candidate.Name.try_init(arena, document.Name))
+            {
+                return VFSResult<void>::Fail(VFSError::OutOfMemory);
+            }
+            for (size_t index = 0; index < document.Textures.size(); ++index)
+            {
+                *ids[index] = document.Textures[index].UUID;
+                if (!paths[index]->try_init(arena, document.Textures[index].Path))
+                {
+                    return VFSResult<void>::Fail(VFSError::OutOfMemory);
+                }
+            }
+            const Core::Containers::FixedArray<float, 4>* vectors[] = {&document.AmbientColor, &document.AlbedoColor, &document.EmissiveColor, &document.RoughnessColor, &document.SpecularColor, &document.Factors};
+            float*                                        outputs[] = {candidate.AmbientColor, candidate.AlbedoColor, candidate.EmissiveColor, candidate.RoughnessColor, candidate.SpecularColor, candidate.Factors};
+            for (size_t index = 0; index < std::size(vectors); ++index)
+            {
+                std::copy(vectors[index]->begin(), vectors[index]->end(), outputs[index]);
+            }
+            material = std::move(candidate);
+            checkpoint.Commit();
+            return VFSResult<void>::Ok();
+        }
+
         bool HasExactEnvironmentMapFileSize(std::ifstream& input, const EnvironmentMapFileHeader& header)
         {
             input.seekg(0, std::ios::end);
@@ -489,33 +520,18 @@ namespace ZEngine::Importers::AssetCodec
             }
             document = parsed.Value();
         }
-        Core::Memory::ArenaCheckpoint strings_checkpoint(arena);
-        AssetMaterial                 candidate = {};
-        candidate.MaterialUUID                  = document->UUID;
-        candidate.AlphaMode                     = document->AlphaMode;
-        String*      paths[]                    = {&candidate.AlbedoTexPath, &candidate.EmissiveTexPath, &candidate.NormalTexPath, &candidate.OpacityTexPath, &candidate.SpecularTexPath};
-        uuids::uuid* ids[]                      = {&candidate.AlbedoTexUUID, &candidate.EmissiveTexUUID, &candidate.NormalTexUUID, &candidate.OpacityTexUUID, &candidate.SpecularTexUUID};
-        if (!candidate.Name.try_init(arena, document->Name))
+        return MaterializeMaterialDocument(arena, *document, material);
+    }
+
+    VFSResult<void> ReadMaterialAssetBytes(Core::Memory::ArenaAllocator* arena, ArrayView<const uint8_t> bytes, AssetMaterial& material, const uuids::uuid& expected_uuid)
+    {
+        if (!arena || !arena->m_memory || !bytes.data())
         {
-            return VFSResult<void>::Fail(VFSError::OutOfMemory);
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
         }
-        for (size_t index = 0; index < document->Textures.size(); ++index)
-        {
-            *ids[index] = document->Textures[index].UUID;
-            if (!paths[index]->try_init(arena, document->Textures[index].Path))
-            {
-                return VFSResult<void>::Fail(VFSError::OutOfMemory);
-            }
-        }
-        const Core::Containers::FixedArray<float, 4>* vectors[] = {&document->AmbientColor, &document->AlbedoColor, &document->EmissiveColor, &document->RoughnessColor, &document->SpecularColor, &document->Factors};
-        float*                                        outputs[] = {candidate.AmbientColor, candidate.AlbedoColor, candidate.EmissiveColor, candidate.RoughnessColor, candidate.SpecularColor, candidate.Factors};
-        for (size_t index = 0; index < std::size(vectors); ++index)
-        {
-            std::copy(vectors[index]->begin(), vectors[index]->end(), outputs[index]);
-        }
-        material = std::move(candidate);
-        strings_checkpoint.Commit();
-        return VFSResult<void>::Ok();
+        MaterialAssetReader reader = {};
+        const auto          parsed = reader.Read(bytes, expected_uuid, ZMega(1), MaterialReadPolicy::SourceCompatible);
+        return parsed.Failed() ? VFSResult<void>::Fail(parsed.Error()) : MaterializeMaterialDocument(arena, *parsed.Value(), material);
     }
 
     void DeserializeTextureAssetFile(Core::Memory::ArenaAllocator* arena, const char* asset_file, Core::Containers::Array<AssetTexture>& textures)

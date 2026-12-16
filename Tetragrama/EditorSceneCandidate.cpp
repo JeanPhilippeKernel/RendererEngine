@@ -50,7 +50,67 @@ namespace Tetragrama
 
     bool EditorSceneCandidate::PrepareRenderResources(ZEngine::Rendering::RenderResourceManager& resources, SceneRequestId request, uint64_t generation, const ZEngine::Rendering::Scenes::SceneInitialView& view, const ZEngine::Managers::CookedCpuAssetSet* cooked, bool* terminal_failure)
     {
-        return m_scene_resources.Prepare(*m_instance, m_render, {m_required_meshes.data(), m_required_meshes.size()}, resources, request, generation, view, cooked, terminal_failure);
+        if (m_retain_resource_versions && !m_required_meshes.empty() && (!m_has_cpu_versions || !m_has_material_bindings))
+        {
+            if (terminal_failure)
+            {
+                *terminal_failure = true;
+            }
+            return false;
+        }
+        return m_scene_resources.Prepare(*m_instance, m_render, {m_required_meshes.data(), m_required_meshes.size()}, resources, request, generation, view, cooked, terminal_failure, m_retain_resource_versions, {m_expected_cpu_versions.data(), m_expected_cpu_versions.size()}, {m_expected_materials.data(), m_expected_materials.size()}, m_has_material_bindings);
+    }
+
+    bool EditorSceneCandidate::SetRetainedMeshVersions(std::span<const uint64_t> versions)
+    {
+        if (!m_retain_resource_versions || m_has_cpu_versions || m_scene_resources.HasPreparation() || versions.size() != m_required_meshes.size() || versions.size() > ZEngine::Rendering::RenderResourceManager::SceneGeometryMeshCapacity)
+        {
+            return false;
+        }
+        for (const auto version : versions)
+        {
+            if (!version)
+            {
+                return false;
+            }
+        }
+        m_expected_cpu_versions.m_allocator = m_instance->Arena();
+        if (!versions.empty() && !m_expected_cpu_versions.try_reserve(versions.size()))
+        {
+            return false;
+        }
+        for (const auto version : versions)
+        {
+            m_expected_cpu_versions.push(version);
+        }
+        m_has_cpu_versions = true;
+        return true;
+    }
+
+    bool EditorSceneCandidate::SetRetainedMaterialBindings(std::span<const ZEngine::Rendering::Meshes::RetainedMaterialBinding> bindings)
+    {
+        if (!m_retain_resource_versions || m_has_material_bindings || m_scene_resources.HasPreparation() || bindings.size() > ZEngine::Rendering::RenderResourceManager::SceneMaterialCapacity)
+        {
+            return false;
+        }
+        for (size_t i = 0; i < bindings.size(); ++i)
+        {
+            if (bindings[i].UUID.is_nil() || !bindings[i].CpuVersion || (i && !(bindings[i - 1].UUID < bindings[i].UUID)))
+            {
+                return false;
+            }
+        }
+        m_expected_materials.m_allocator = m_instance->Arena();
+        if (!bindings.empty() && !m_expected_materials.try_reserve(bindings.size()))
+        {
+            return false;
+        }
+        for (const auto& binding : bindings)
+        {
+            m_expected_materials.push(binding);
+        }
+        m_has_material_bindings = true;
+        return true;
     }
 
     bool EditorSceneCandidate::PollRenderResources(ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationResult* out) const
@@ -107,6 +167,16 @@ namespace Tetragrama
 
     bool EditorSceneCandidate::PreparePopulated(std::unique_ptr<SceneInstance>&& instance, const ZEngine::Core::VFS::VFSPath& source, const EditorSceneAssetResolver& assets, ZEngine::Helpers::Scope<EditorSceneCandidate>* out, SceneDiagnostics* diagnostics, const EditorSceneCandidateLimits& limits)
     {
+        return PreparePopulatedImpl(std::move(instance), source, assets, out, diagnostics, limits, false);
+    }
+
+    bool EditorSceneCandidate::PreparePopulatedForPlay(std::unique_ptr<SceneInstance>&& instance, const ZEngine::Core::VFS::VFSPath& source, const EditorSceneAssetResolver& assets, ZEngine::Helpers::Scope<EditorSceneCandidate>* out, SceneDiagnostics* diagnostics, const EditorSceneCandidateLimits& limits)
+    {
+        return PreparePopulatedImpl(std::move(instance), source, assets, out, diagnostics, limits, true);
+    }
+
+    bool EditorSceneCandidate::PreparePopulatedImpl(std::unique_ptr<SceneInstance>&& instance, const ZEngine::Core::VFS::VFSPath& source, const EditorSceneAssetResolver& assets, ZEngine::Helpers::Scope<EditorSceneCandidate>* out, SceneDiagnostics* diagnostics, const EditorSceneCandidateLimits& limits, bool allow_untitled)
+    {
         if (!out || !instance || !instance->Document().Settings() || instance->Actors().Count() || !instance->Commands().IsEmpty() || instance->Tick().SystemCount())
         {
             return Reject(diagnostics, "Editor binding requires a complete unpublished engine owner with no actor lifecycle work.");
@@ -116,10 +186,15 @@ namespace Tetragrama
         {
             return Reject(diagnostics, "Cannot allocate editor scene ownership.");
         }
-        candidate->m_instance = std::move(instance);
-        if (!candidate->PrepareRenderAdapter(source, assets, diagnostics, limits))
+        candidate->m_instance                 = std::move(instance);
+        candidate->m_retain_resource_versions = allow_untitled;
+        if (!candidate->PrepareRenderAdapter(source, assets, diagnostics, limits, false, allow_untitled))
         {
             return false;
+        }
+        if (allow_untitled)
+        {
+            candidate->m_render.m_runtime_world = &candidate->m_instance->World();
         }
         *out = std::move(candidate);
         return true;
@@ -186,12 +261,12 @@ namespace Tetragrama
         return PreparePopulatedCooked(std::move(reconstruction.Instance), source, *result.Assets, out, diagnostics, limits) ? CookedCandidateState::Ready : CookedCandidateState::Failed;
     }
 
-    bool EditorSceneCandidate::PrepareRenderAdapter(const ZEngine::Core::VFS::VFSPath& source, const EditorSceneAssetResolver& assets, SceneDiagnostics* diagnostics, const EditorSceneCandidateLimits& limits, bool cooked)
+    bool EditorSceneCandidate::PrepareRenderAdapter(const ZEngine::Core::VFS::VFSPath& source, const EditorSceneAssetResolver& assets, SceneDiagnostics* diagnostics, const EditorSceneCandidateLimits& limits, bool cooked, bool allow_untitled)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Worker.RenderAdapter");
         constexpr auto gpu_budget = ZEngine::Rendering::Scenes::SceneData::MAX_DRAW_COMMANDS;
         const auto*    settings   = Document().Settings();
-        if (!settings || (cooked ? (!source.IsValid() || source.IsRoot()) : !IsSceneSourcePath(source)) || limits.MaxInstances > gpu_budget || limits.MaxDrawCommands > gpu_budget)
+        if (!settings || (cooked ? (!source.IsValid() || source.IsRoot()) : !(IsSceneSourcePath(source) || (allow_untitled && !source.IsValid()))) || limits.MaxInstances > gpu_budget || limits.MaxDrawCommands > gpu_budget)
         {
             return Reject(diagnostics, "Invalid scene source or editor render limits.");
         }

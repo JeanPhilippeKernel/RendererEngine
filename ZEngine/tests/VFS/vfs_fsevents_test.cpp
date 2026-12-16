@@ -7,12 +7,24 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <thread>
 
 using namespace ZEngine::Core::VFS;
 using ZEngine::Core::Containers::Array;
 using ZEngine::Core::Memory::MemoryManager;
 using ZEngine::Helpers::secure_strcmp;
+
+namespace ZEngine::Core::VFS
+{
+    struct VFSFSEventsWatcherTestAccess
+    {
+        static void Push(VFSFSEventsWatcher& watcher, const VFSWatchEvent& event)
+        {
+            watcher.PushEvent(event);
+        }
+    };
+} // namespace ZEngine::Core::VFS
 
 namespace
 {
@@ -108,20 +120,68 @@ TEST_F(VFSFSEventsWatcherTest, ReportsFileCreation)
     VFSFSEventsWatcher watcher;
     Init(watcher);
     ASSERT_TRUE(watcher.IsValid());
+    EXPECT_FALSE(watcher.IsOperational());
 
     const WatchHandle handle = watcher.AddWatch(m_root.c_str(), /*recursive=*/true);
     ASSERT_NE(handle, INVALID_WATCH_HANDLE);
     EXPECT_EQ(watcher.WatchCount(), 1u);
 
     watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
 
     const auto file = m_root / "created.glb";
     WriteFile(file, "x");
 
     Drain(watcher);
     watcher.StopThread();
+    EXPECT_FALSE(watcher.IsOperational());
 
     EXPECT_TRUE(ContainsPath(file.c_str()));
+}
+
+TEST_F(VFSFSEventsWatcherTest, NativeQueueOverflowReportsLossWithoutGrowingTheArena)
+{
+    VFSFSEventsWatcher watcher = {};
+    watcher.Initialize(&m_manager.MainArena, 64, 2);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+    const auto    used  = m_manager.MainArena.m_current_offset;
+    VFSWatchEvent event = {};
+    event.Kind          = WatchEventKind::Modified;
+    for (int index = 0; index < 4; ++index)
+    {
+        const auto path = (m_root / std::to_string(index)).string();
+        ASSERT_EQ(ZEngine::Helpers::secure_strcpy(event.Path, sizeof(event.Path), path.c_str()), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+        VFSFSEventsWatcherTestAccess::Push(watcher, event);
+    }
+    watcher.Poll([](void* context, const VFSWatchEvent& value) { static_cast<Array<VFSWatchEvent>*>(context)->push(value); }, &m_events);
+    ASSERT_EQ(m_events.size(), 3u);
+    EXPECT_EQ(m_events[2].Kind, WatchEventKind::Overflow);
+    EXPECT_EQ(m_manager.MainArena.m_current_offset, used);
+}
+
+TEST_F(VFSFSEventsWatcherTest, OverlongEventReportsLossInsteadOfATruncatedPath)
+{
+    VFSFSEventsWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+    EXPECT_EQ(watcher.AddWatch(std::string(MAX_FILE_PATH_COUNT, 'x').c_str(), false), INVALID_WATCH_HANDLE);
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+    const auto file = m_root / std::string(220, 'x');
+    ASSERT_GE(file.string().size(), MAX_FILE_PATH_COUNT);
+    {
+        std::ofstream out(file);
+        ASSERT_TRUE(out.is_open());
+        out << "asset";
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!Contains("", WatchEventKind::Overflow) && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    }
+    watcher.StopThread();
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
 }
 
 TEST_F(VFSFSEventsWatcherTest, ReportsFileModification)
@@ -272,6 +332,61 @@ TEST_F(VFSFSEventsWatcherTest, TwoRootsBothStayLiveAcrossStreamRebuild)
 
     EXPECT_TRUE(ContainsPath(a.c_str()));
     EXPECT_TRUE(ContainsPath(b.c_str()));
+}
+
+TEST_F(VFSFSEventsWatcherTest, ChangingLiveWatchSetReportsPotentialCoverageLoss)
+{
+    std::error_code error  = {};
+    const auto      first  = m_root / "first";
+    const auto      second = m_root / "second";
+    ASSERT_TRUE(std::filesystem::create_directories(first, error));
+    ASSERT_FALSE(error);
+    ASSERT_TRUE(std::filesystem::create_directories(second, error));
+    ASSERT_FALSE(error);
+
+    VFSFSEventsWatcher watcher = {};
+    Init(watcher);
+    const auto first_handle = watcher.AddWatch(first.c_str(), true);
+    ASSERT_NE(first_handle, INVALID_WATCH_HANDLE);
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+    const auto second_handle = watcher.AddWatch(second.c_str(), true);
+    ASSERT_NE(second_handle, INVALID_WATCH_HANDLE);
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
+
+    ClearEvents();
+    watcher.RemoveWatch(second_handle);
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
+    watcher.StopThread();
+}
+
+TEST_F(VFSFSEventsWatcherTest, MovingWatchedRootReportsLostCoverage)
+{
+    const auto      watched = m_root / "watched";
+    const auto      moved   = m_root / "moved";
+    std::error_code error   = {};
+    ASSERT_TRUE(std::filesystem::create_directory(watched, error));
+    ASSERT_FALSE(error);
+    VFSFSEventsWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(watched.c_str(), true), INVALID_WATCH_HANDLE);
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+    std::filesystem::rename(watched, moved, error);
+    ASSERT_FALSE(error);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!Contains("", WatchEventKind::Overflow) && std::chrono::steady_clock::now() < deadline)
+    {
+        watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+        if (!Contains("", WatchEventKind::Overflow))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    watcher.StopThread();
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
 }
 
 TEST_F(VFSFSEventsWatcherTest, AddWatchBeforeInitializeFails)

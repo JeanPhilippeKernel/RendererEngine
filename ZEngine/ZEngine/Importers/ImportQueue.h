@@ -7,24 +7,29 @@
 
 namespace ZEngine::Importers
 {
-    // Thread-safe max-heap ordered by ImportPriority with O(1) path-hash deduplication.
-    // Enqueueing a path already in the queue upgrades its priority if the new priority
-    // is higher; otherwise it is a no-op. All operations are guarded by m_mutex.
+    // Thread-safe bounded max-heap with path-hash lookup. Matching requests
+    // preserve callbacks and may upgrade priority; conflicting requests fail.
     class ImportQueue
     {
     public:
-        void     Initialize(Core::Memory::ArenaAllocator* arena);
+        enum class EnqueueResult : uint8_t
+        {
+            Inserted,
+            Merged,
+            Rejected,
+        };
+        void                        Initialize(Core::Memory::ArenaAllocator* arena);
 
-        // Insert a job. If the same path is already queued at a lower priority,
-        // upgrade it. If priority is equal or lower, no-op.
-        void     Enqueue(ImportJob job);
+        // Identical queued imports share one job and preserve all callbacks.
+        // Conflicting metadata, hash collisions and exhausted capacity fail.
+        [[nodiscard]] EnqueueResult Enqueue(const ImportJob& job);
 
         // Remove and return the highest-priority job. Returns false if empty.
-        bool     TryPop(ImportJob& out_job);
+        bool                        TryPop(ImportJob& out_job);
 
-        bool     IsEmpty() const;
-        uint32_t Size() const;
-        bool     Contains(const Core::VFS::VFSPath& path) const;
+        bool                        IsEmpty() const;
+        uint32_t                    Size() const;
+        bool                        Contains(const Core::VFS::VFSPath& path) const;
 
     private:
         mutable std::mutex                                     m_mutex;

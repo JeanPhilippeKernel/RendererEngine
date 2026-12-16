@@ -1,11 +1,13 @@
 #include <ZEngine/Core/Containers/UnorderedHashMap.h>
 #include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
+#include <ZEngine/Core/VFS/VFSDiskRoot.h>
 #include <ZEngine/Core/VFS/VFSScanner.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Importers/ImportCoordinator.h>
 #include <ZEngine/Logging/LoggerDefinition.h>
 #include <cstring>
+#include <new>
 #include <typeinfo>
 
 #if defined(__APPLE__)
@@ -20,7 +22,9 @@ namespace ZEngine::Core::VFS
 {
     namespace
     {
-        bool IsEngineCachePath(const VFSPath& path)
+        constexpr size_t PLATFORM_EVENT_CAPACITY = 1024;
+
+        bool             IsEngineCachePath(const VFSPath& path)
         {
             return path.ComponentCount() > 0 && path.ComponentAt(0).Equals(".zodiacengine");
         }
@@ -44,7 +48,7 @@ namespace ZEngine::Core::VFS
     {
         // Inherited sizeof(base) is not a complete custom-facade contract.
         // Derived contexts must explicitly describe their complete storage.
-        if (typeid(*this) != typeid(VFSContext) || !m_arena || m_platform_watcher || m_file_watcher || m_directory_cache || m_scanner || m_registry || m_coordinator || m_file_change_listener || m_file_change_context || m_active_import_publication.Publication.IsValid())
+        if (typeid(*this) != typeid(VFSContext) || !m_arena || m_platform_watcher || m_file_watcher || m_directory_cache || m_scanner || m_registry || m_coordinator || m_file_change_listener || m_file_change_context || m_active_import_publication.Publication.IsValid() || m_watch_deferral_id || m_deferred_watch_count || m_deferred_watch_overflow)
         {
             return VFSResult<VFSContextStorage>::Fail(VFSError::Unsupported);
         }
@@ -77,28 +81,190 @@ namespace ZEngine::Core::VFS
         return m_mount_table.AcquireReadRoot(root, output, budget);
     }
 
+    VFSResult<void> VFSContext::AcquireProjectInventoryRoot(IVFSBackend* backend, VFSProjectInventoryRoot* output, std::span<VFSRelativePath> shadows, IVFSWorkingMemoryBudget* budget)
+    {
+        if (DenySourceAccess(VFSPath::Root()))
+        {
+            return VFSResult<void>::Fail(VFSError::PermissionDenied);
+        }
+        return m_mount_table.AcquireProjectInventoryRoot(backend, output, shadows, budget);
+    }
+
+    bool VFSContext::CaptureRecoveryWatchPath(uint64_t observation, VFSRecoveryWatchPath* output) const noexcept
+    {
+        if (!output || output->m_context || !m_file_watcher || !m_platform_watcher || !m_project_root_native[0] || WatchRecoveryObservationChanged(observation))
+        {
+            return false;
+        }
+        if (Helpers::secure_strcpy(output->m_native_path, sizeof(output->m_native_path), m_project_root_native) != Helpers::MEMORY_OP_SUCCESS)
+        {
+            return false;
+        }
+        output->m_context     = this;
+        output->m_observation = observation;
+        return true;
+    }
+
+    bool VFSContext::IsRecoveryWatchPathCurrent(const VFSRecoveryWatchPath& path) const noexcept
+    {
+        return path.m_context == this && m_file_watcher && m_platform_watcher && !WatchRecoveryObservationChanged(path.m_observation);
+    }
+
+    VFSResult<bool> VFSRecoveryWatchPath::MatchesInventory(const VFSProjectInventoryRoot& inventory) const
+    {
+        using Result = VFSResult<bool>;
+        if (!m_context || !m_native_path[0] || !inventory.IsValid())
+        {
+            return Result::Fail(VFSError::InvalidPath);
+        }
+        auto provider = CreateDiskRootProvider(m_native_path, VFSBackendCaps::Read);
+        if (!provider)
+        {
+            return Result::Fail(VFSError::OutOfMemory);
+        }
+        auto root = provider->Acquire(VFSPath::Root(), VFSRootAccess::ReadOnly);
+        if (root.Failed())
+        {
+            return Result::Fail(root.Error());
+        }
+        return inventory.SameRoot(*root.Value());
+    }
+
+    bool VFSContext::TryBeginWatchDeferral(uint64_t* output) noexcept
+    {
+        return BeginWatchDeferral(output, false);
+    }
+
+    bool VFSContext::TryBeginWatchRecoveryObservation(uint64_t* output) noexcept
+    {
+        return BeginWatchDeferral(output, true);
+    }
+
+    bool VFSContext::BeginWatchDeferral(uint64_t* output, bool recovery) noexcept
+    {
+        const bool     recovery_required   = WatchRecoveryRequired();
+        const uint64_t registry_generation = m_registry ? m_registry->WatchRecoveryGeneration() : 0;
+        if (!output || *output || !m_arena || m_watch_deferral_id || m_deferred_watch_count || m_deferred_watch_overflow || recovery_required != recovery || (recovery && (m_watch_recovery_generation == UINT64_MAX || registry_generation == UINT64_MAX)) || m_replaying_watch_events || m_rescan_requested || m_active_import_publication.Publication.IsValid() || (m_scanner && !m_scanner->IsQuiescent()) || (m_file_watcher && m_file_watcher->HasPendingEvents()) || !m_next_watch_deferral_id || m_next_watch_deferral_id == UINT64_MAX)
+        {
+            return false;
+        }
+        if (m_scanner && m_directory_cache)
+        {
+            for (const auto& publication : m_completed_import_publications)
+            {
+                if (publication.RequiresScan)
+                {
+                    return false;
+                }
+            }
+        }
+        if (!m_deferred_watch_events)
+        {
+            std::lock_guard lock(m_arena_mutex);
+            auto*           events = static_cast<VFSWatchEvent*>(m_arena->AllocateNoZero(sizeof(VFSWatchEvent) * MAX_DEFERRED_WATCH_EVENTS, alignof(VFSWatchEvent)));
+            if (!events)
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < MAX_DEFERRED_WATCH_EVENTS; ++index)
+            {
+                new (&events[index]) VFSWatchEvent{};
+            }
+            m_deferred_watch_events = events;
+        }
+        m_watch_deferral_changed       = false;
+        m_observing_recovery           = recovery;
+        m_recovery_observation_lost    = false;
+        m_observed_recovery_generation = m_watch_recovery_generation;
+        m_observed_recovery_registry   = m_registry;
+        m_observed_registry_generation = registry_generation;
+        m_watch_deferral_id            = m_next_watch_deferral_id++;
+        *output                        = m_watch_deferral_id;
+        return true;
+    }
+
+    bool VFSContext::WatchDeferralChanged(uint64_t id) const noexcept
+    {
+        return !id || id != m_watch_deferral_id || m_watch_deferral_changed || WatchRecoveryRequired();
+    }
+
+    bool VFSContext::WatchDeferralOverflowed(uint64_t id) const noexcept
+    {
+        return !id || id != m_watch_deferral_id || m_deferred_watch_overflow || WatchRecoveryRequired();
+    }
+
+    bool VFSContext::WatchRecoveryObservationChanged(uint64_t id) const noexcept
+    {
+        return WatchRecoveryObservationOverflowed(id) || m_watch_deferral_changed;
+    }
+
+    bool VFSContext::WatchRecoveryObservationOverflowed(uint64_t id) const noexcept
+    {
+        return !id || id != m_watch_deferral_id || !m_observing_recovery || m_recovery_observation_lost || m_deferred_watch_overflow || m_watch_recovery_generation != m_observed_recovery_generation || m_registry != m_observed_recovery_registry || (m_registry && m_registry->WatchRecoveryGeneration() != m_observed_registry_generation);
+    }
+
+    bool VFSContext::WatchRecoveryRequired() const noexcept
+    {
+        return m_watch_recovery_required || (m_registry && m_registry->WatchRecoveryRequired());
+    }
+
+    void VFSContext::EndWatchDeferral(uint64_t id) noexcept
+    {
+        if (id && id == m_watch_deferral_id)
+        {
+            m_watch_deferral_id          = 0;
+            m_observing_recovery         = false;
+            m_observed_recovery_registry = nullptr;
+        }
+    }
+
     void VFSContext::InitWatcher(const char* project_root_native, VFSDirectoryCache* cache, VFSScanner* scanner, AssetRegistry* registry, Importers::ImportCoordinator* coordinator, FileChangeListener file_change_listener, void* file_change_context)
     {
+        const auto fail_initialization = [this, registry]() {
+            RequireWatchRecovery();
+            if (registry && registry != m_registry)
+            {
+                registry->MarkWatchRecoveryRequired();
+            }
+        };
         if (!m_arena)
         {
             ZENGINE_LOG_VFS_ERR("InitWatcher: arena is null");
+            fail_initialization();
             return;
         }
         if (!project_root_native || project_root_native[0] == '\0')
         {
             ZENGINE_LOG_VFS_ERR("InitWatcher: project_root_native is null or empty");
+            fail_initialization();
+            return;
+        }
+        const size_t length = Helpers::secure_strlen(project_root_native);
+        if (length >= MAX_FILE_PATH_COUNT)
+        {
+            ZENGINE_LOG_VFS_ERR("InitWatcher: project root exceeds the native watcher path limit");
+            fail_initialization();
             return;
         }
 
-        m_directory_cache      = cache;
-        m_scanner              = scanner;
-        m_registry             = registry;
+        if (m_watch_deferral_id)
+        {
+            m_watch_deferral_changed     = true;
+            m_recovery_observation_lost |= m_observing_recovery;
+        }
+
+        m_directory_cache = cache;
+        m_scanner         = scanner;
+        m_registry        = registry;
+        if (m_registry && m_watch_recovery_required)
+        {
+            m_registry->MarkWatchRecoveryRequired();
+        }
         m_coordinator          = coordinator;
         m_file_change_listener = file_change_listener;
         m_file_change_context  = file_change_context;
 
-        const size_t length    = Helpers::secure_strlen(project_root_native);
-        Helpers::secure_strncpy(m_project_root_native, sizeof(m_project_root_native), project_root_native, length < MAX_FILE_PATH_COUNT ? length : MAX_FILE_PATH_COUNT - 1);
+        Helpers::secure_strncpy(m_project_root_native, sizeof(m_project_root_native), project_root_native, length);
 
 #if defined(_WIN32)
         // Match the native backslash-separated paths emitted by VFSRDCWatcher.
@@ -117,14 +283,16 @@ namespace ZEngine::Core::VFS
             if (!storage)
             {
                 ZENGINE_LOG_VFS_ERR("InitWatcher: arena allocation failed for VFSFSEventsWatcher");
+                fail_initialization();
                 return;
             }
             auto* fsevents = new (storage) VFSFSEventsWatcher();
-            fsevents->Initialize(m_arena);
+            fsevents->Initialize(m_arena, 64, PLATFORM_EVENT_CAPACITY);
             if (!fsevents->IsValid())
             {
                 ZENGINE_LOG_VFS_ERR("InitWatcher: VFSFSEventsWatcher failed to initialize");
                 fsevents->~VFSFSEventsWatcher();
+                fail_initialization();
                 return;
             }
             m_platform_watcher = fsevents;
@@ -135,14 +303,16 @@ namespace ZEngine::Core::VFS
             if (!storage)
             {
                 ZENGINE_LOG_VFS_ERR("InitWatcher: arena allocation failed for VFSInotifyWatcher");
+                fail_initialization();
                 return;
             }
             auto* inotify = new (storage) VFSInotifyWatcher();
-            inotify->Initialize(m_arena);
+            inotify->Initialize(m_arena, 64, PLATFORM_EVENT_CAPACITY);
             if (!inotify->IsValid())
             {
                 ZENGINE_LOG_VFS_ERR("InitWatcher: VFSInotifyWatcher failed to initialize");
                 inotify->~VFSInotifyWatcher();
+                fail_initialization();
                 return;
             }
             m_platform_watcher = inotify;
@@ -153,20 +323,23 @@ namespace ZEngine::Core::VFS
             if (!storage)
             {
                 ZENGINE_LOG_VFS_ERR("InitWatcher: arena allocation failed for VFSRDCWatcher");
+                fail_initialization();
                 return;
             }
             auto* rdc = new (storage) VFSRDCWatcher();
-            rdc->Initialize(m_arena);
+            rdc->Initialize(m_arena, 64, PLATFORM_EVENT_CAPACITY);
             if (!rdc->IsValid())
             {
                 ZENGINE_LOG_VFS_ERR("InitWatcher: VFSRDCWatcher failed to initialize");
                 rdc->~VFSRDCWatcher();
+                fail_initialization();
                 return;
             }
             m_platform_watcher = rdc;
         }
 #else
         ZENGINE_LOG_VFS_ERR("InitWatcher: unsupported platform");
+        fail_initialization();
         return;
 #endif
 
@@ -176,6 +349,7 @@ namespace ZEngine::Core::VFS
             ZENGINE_LOG_VFS_ERR("InitWatcher: arena allocation failed for VFSFileWatcher");
             m_platform_watcher->~IVFSPlatformWatcher();
             m_platform_watcher = nullptr;
+            fail_initialization();
             return;
         }
         m_file_watcher = new (fw_storage) VFSFileWatcher(m_platform_watcher);
@@ -194,14 +368,27 @@ namespace ZEngine::Core::VFS
             m_file_watcher = nullptr;
             m_platform_watcher->~IVFSPlatformWatcher();
             m_platform_watcher = nullptr;
+            fail_initialization();
             return;
         }
 
         m_platform_watcher->StartThread();
+#if defined(__APPLE__)
+        if (!static_cast<VFSFSEventsWatcher*>(m_platform_watcher)->IsOperational())
+        {
+            ZENGINE_LOG_VFS_ERR("InitWatcher: FSEvents stream failed to start");
+            fail_initialization();
+            ShutdownWatcher();
+        }
+#endif
     }
 
     VFSImportPublication VFSContext::BeginImportPublication()
     {
+        if (m_watch_deferral_id)
+        {
+            m_watch_deferral_changed = true;
+        }
         if (m_active_import_publication.Publication.IsValid())
         {
             ++m_active_import_publication.Depth;
@@ -271,7 +458,7 @@ namespace ZEngine::Core::VFS
                 m_active_import_publication.RequiresScan = true;
                 continue;
             }
-            ProcessWatchEvent(event);
+            DeliverWatchEvent(event);
         }
         m_active_import_publication.DeferredEvents.clear();
 
@@ -354,8 +541,26 @@ namespace ZEngine::Core::VFS
         return path.Succeeded() && IsPublicationArtifact(artifacts, path.Value());
     }
 
+    void VFSContext::RequireWatchRecovery() noexcept
+    {
+        m_watch_recovery_required = true;
+        if (m_watch_recovery_generation != UINT64_MAX)
+        {
+            ++m_watch_recovery_generation;
+        }
+        if (m_registry)
+        {
+            m_registry->MarkWatchRecoveryRequired();
+        }
+    }
+
     void VFSContext::HandleWatchEvent(const VFSWatchEvent& event)
     {
+        if (event.Kind == WatchEventKind::Overflow)
+        {
+            RequireWatchRecovery();
+            m_watch_deferral_changed |= m_watch_deferral_id != 0;
+        }
         if (m_active_import_publication.Publication.IsValid() && event.ObservedAtNanoseconds >= m_active_import_publication.StartedAtNs)
         {
             m_active_import_publication.DeferredEvents.push(event);
@@ -372,7 +577,70 @@ namespace ZEngine::Core::VFS
             }
         }
 
-        ProcessWatchEvent(event);
+        DeliverWatchEvent(event);
+    }
+
+    void VFSContext::DeliverWatchEvent(const VFSWatchEvent& event)
+    {
+        if (!m_watch_deferral_id && !m_deferred_watch_count && !m_deferred_watch_overflow && !m_replaying_watch_events)
+        {
+            ProcessWatchEvent(event);
+            return;
+        }
+        if (event.Kind != WatchEventKind::Overflow)
+        {
+            const auto path = ToRelativeVFSPath(event.Path);
+            if (path.Failed())
+            {
+                return;
+            }
+            if (IsEngineCachePath(path.Value()))
+            {
+                const auto old_path = event.Kind == WatchEventKind::Renamed && event.OldPath[0] ? ToRelativeVFSPath(event.OldPath) : VFSResult<VFSPath>::Fail(VFSError::InvalidPath);
+                if (event.Kind != WatchEventKind::Renamed || old_path.Failed() || IsEngineCachePath(old_path.Value()))
+                {
+                    return;
+                }
+            }
+        }
+        m_watch_deferral_changed |= m_watch_deferral_id != 0;
+        if (event.Kind == WatchEventKind::Overflow || m_deferred_watch_count == MAX_DEFERRED_WATCH_EVENTS)
+        {
+            m_deferred_watch_overflow = true;
+            RequireWatchRecovery();
+            return;
+        }
+        if (!m_deferred_watch_overflow)
+        {
+            const uint32_t tail           = (m_deferred_watch_head + m_deferred_watch_count) % MAX_DEFERRED_WATCH_EVENTS;
+            m_deferred_watch_events[tail] = event;
+            ++m_deferred_watch_count;
+        }
+    }
+
+    void VFSContext::ReplayDeferredWatchEvents()
+    {
+        if (m_watch_deferral_id || m_replaying_watch_events)
+        {
+            return;
+        }
+        m_replaying_watch_events = true;
+        uint32_t count           = 0;
+        while (m_deferred_watch_count && count < WATCH_REPLAY_PER_TICK)
+        {
+            const auto event      = m_deferred_watch_events[m_deferred_watch_head];
+            m_deferred_watch_head = (m_deferred_watch_head + 1) % MAX_DEFERRED_WATCH_EVENTS;
+            --m_deferred_watch_count;
+            ++count;
+            ProcessWatchEvent(event);
+        }
+        if (!m_deferred_watch_count && m_deferred_watch_overflow && count < WATCH_REPLAY_PER_TICK)
+        {
+            m_deferred_watch_overflow = false;
+            ZENGINE_LOG_VFS_WARN("Watcher changes exceeded deferred capacity; requesting a project rescan")
+            ProcessWatchEvent({.Kind = WatchEventKind::Overflow});
+        }
+        m_replaying_watch_events = false;
     }
 
     void VFSContext::ProcessWatchEvent(const VFSWatchEvent& event)
@@ -482,7 +750,11 @@ namespace ZEngine::Core::VFS
             }
         }
 
-        if (m_scanner && m_directory_cache && !m_scanner->IsScanning())
+        if (m_replaying_watch_events && m_scanner && m_directory_cache)
+        {
+            m_rescan_requested = true;
+        }
+        else if (m_scanner && m_directory_cache && !m_scanner->IsScanning())
         {
             m_rescan_requested |= !m_scanner->Scan(this, target, m_directory_cache);
         }
@@ -530,6 +802,15 @@ namespace ZEngine::Core::VFS
 
     void VFSContext::ScanProject()
     {
+        if (m_watch_deferral_id || m_deferred_watch_count || m_deferred_watch_overflow || m_replaying_watch_events)
+        {
+            if (m_scanner && m_directory_cache)
+            {
+                m_rescan_requested        = true;
+                m_watch_deferral_changed |= m_watch_deferral_id != 0;
+            }
+            return;
+        }
         if (m_scanner && m_directory_cache)
         {
             m_rescan_requested = !m_scanner->Scan(this, VFSPath::Root(), m_directory_cache);
@@ -538,9 +819,14 @@ namespace ZEngine::Core::VFS
 
     void VFSContext::Tick()
     {
+        ReplayDeferredWatchEvents();
         if (m_file_watcher)
         {
-            m_file_watcher->Tick();
+            m_file_watcher->Tick(m_watch_deferral_id != 0);
+        }
+        if (m_watch_deferral_id || m_deferred_watch_count || m_deferred_watch_overflow)
+        {
+            return;
         }
         FlushDeferredImportScan();
         if (m_rescan_requested && m_scanner && !m_scanner->IsScanning())
@@ -551,6 +837,11 @@ namespace ZEngine::Core::VFS
 
     void VFSContext::ShutdownWatcher()
     {
+        if (m_watch_deferral_id)
+        {
+            m_watch_deferral_changed     = true;
+            m_recovery_observation_lost |= m_observing_recovery;
+        }
         if (m_platform_watcher)
         {
             m_platform_watcher->StopThread();
@@ -668,13 +959,29 @@ namespace ZEngine::Core::VFS
         Containers::UnorderedHashMap<cstring, bool> seen{};
         seen.init(scratch.Arena, 16);
 
+        bool     listed_any = false;
+        VFSError absent     = VFSError::NotFound;
         for (size_t m = 0; m < matches.size(); ++m)
         {
             VFSResult<Containers::Array<VFSDirEntry>> sub = matches[m].Backend->List(scratch.Arena, matches[m].RelativePath);
             if (sub.Failed())
             {
+                // An overlay may not contain this directory. Other failures
+                // mean the merged listing is incomplete and must not look like
+                // a successful empty or partial directory to the scanner.
+                if (sub.Error() != VFSError::NotFound && sub.Error() != VFSError::NotADirectory)
+                {
+                    const VFSError error = sub.Error();
+                    ZReleaseScratch(scratch);
+                    return ResultT::Fail(error);
+                }
+                if (sub.Error() == VFSError::NotADirectory)
+                {
+                    absent = VFSError::NotADirectory;
+                }
                 continue;
             }
+            listed_any                              = true;
 
             Containers::Array<VFSDirEntry>& entries = sub.Value();
             seen.reserve((merged.size() + entries.size()) * 2 + 16);
@@ -683,13 +990,20 @@ namespace ZEngine::Core::VFS
                 VFSPathComponent name                   = entries[e].Path.Filename();
 
                 char             filename[VFS_MAX_PATH] = {};
+                if (!name.Data || !name.Length || name.Length >= sizeof(filename))
+                {
+                    ZReleaseScratch(scratch);
+                    return ResultT::Fail(VFSError::InvalidPath);
+                }
                 Helpers::secure_memcpy(filename, sizeof(filename), name.Data, name.Length);
                 filename[name.Length]    = '\0';
 
                 VFSResult<VFSPath> child = absolute_dir.Append(filename);
                 if (child.Failed())
                 {
-                    continue;
+                    const VFSError error = child.Error();
+                    ZReleaseScratch(scratch);
+                    return ResultT::Fail(error);
                 }
 
                 if (seen.contains(child.Value().CStr()))
@@ -714,6 +1028,10 @@ namespace ZEngine::Core::VFS
         }
 
         ZReleaseScratch(scratch);
+        if (!listed_any)
+        {
+            return ResultT::Fail(absent);
+        }
         return ResultT::Ok(std::move(merged));
     }
 
@@ -828,7 +1146,17 @@ namespace ZEngine::Core::VFS
     {
         ShutdownWatcher();
         m_mount_table.Clear();
-        m_arena = nullptr;
+        m_watch_deferral_id          = 0;
+        m_deferred_watch_events      = nullptr;
+        m_deferred_watch_head        = 0;
+        m_deferred_watch_count       = 0;
+        m_deferred_watch_overflow    = false;
+        m_watch_deferral_changed     = false;
+        m_observing_recovery         = false;
+        m_observed_recovery_registry = nullptr;
+        m_recovery_observation_lost  = false;
+        m_replaying_watch_events     = false;
+        m_arena                      = nullptr;
     }
 
     VFSResult<ResolveResult> VFSContext::ResolveWritable(const VFSPath& path) const

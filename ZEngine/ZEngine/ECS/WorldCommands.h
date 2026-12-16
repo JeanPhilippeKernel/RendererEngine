@@ -5,7 +5,9 @@
 #include <ZEngine/ECS/EntityID.h>
 #include <ZEngine/ECS/Scene.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Input/InputTypes.h>
 #include <cstdint>
+#include <utility>
 
 namespace ZEngine::ECS
 {
@@ -33,14 +35,51 @@ namespace ZEngine::ECS
     {
     public:
         static constexpr uint32_t MAX_COMPONENT_DATA_BYTES = 256;
+        static constexpr uint32_t DEFAULT_COMMAND_CAPACITY = 256;
 
         void                      Initialize(Core::Memory::ArenaAllocator* arena);
 
-        void                      SpawnEntity(SpawnCallback cb = {});
-        void                      DestroyEntity(EntityID id);
+        /// Opt into a fixed, already-reserved queue budget. A failed append
+        /// seals the current batch until Clear; Flush refuses batches that have
+        /// already failed. Callback-side mutations during Flush are not transactional.
+        [[nodiscard]] bool        ConfigureBounds(uint32_t max_commands, uint32_t max_callbacks) noexcept;
+        [[nodiscard]] bool        ReleaseBounds() noexcept;
+        [[nodiscard]] bool        Failed() const noexcept
+        {
+            return m_failed;
+        }
+        [[nodiscard]] bool IsBounded() const noexcept
+        {
+            return m_bounded;
+        }
+        [[nodiscard]] bool HasBounds(uint32_t commands, uint32_t callbacks) const noexcept
+        {
+            return m_bounded && m_max_commands == commands && m_max_callbacks == callbacks;
+        }
+        [[nodiscard]] Core::Memory::ArenaAllocator* Arena() const noexcept
+        {
+            return m_commands.m_allocator;
+        }
+        /// Read-only input for the current isolated runtime step. The view is
+        /// valid only during the callback and must never be retained.
+        [[nodiscard]] const Input::InputFrame* RuntimeInput() const noexcept
+        {
+            return m_runtime_input;
+        }
+
+        void               SpawnEntity(SpawnCallback cb = {});
+        void               DestroyEntity(EntityID id);
+        [[nodiscard]] bool TrySpawnEntity(SpawnCallback cb = {});
+        [[nodiscard]] bool TryDestroyEntity(EntityID id);
 
         template <typename T>
         void AddComponent(EntityID id, T component)
+        {
+            (void) TryAddComponent(id, std::move(component));
+        }
+
+        template <typename T>
+        [[nodiscard]] bool TryAddComponent(EntityID id, T component)
         {
             static_assert(sizeof(T) <= MAX_COMPONENT_DATA_BYTES, "WorldCommands::AddComponent: component exceeds MAX_COMPONENT_DATA_BYTES");
 
@@ -54,18 +93,24 @@ namespace ZEngine::ECS
                 scene.AddComponent<T>(target, static_cast<T&&>(comp));
             };
             Helpers::secure_memcpy(cmd.Data, MAX_COMPONENT_DATA_BYTES, &component, sizeof(T));
-            m_commands.push(cmd);
+            return Append(cmd);
         }
 
         template <typename T>
         void RemoveComponent(EntityID id)
+        {
+            (void) TryRemoveComponent<T>(id);
+        }
+
+        template <typename T>
+        [[nodiscard]] bool TryRemoveComponent(EntityID id)
         {
             Command cmd{};
             cmd.Kind   = CommandKind::RemoveComponent;
             cmd.Target = id;
             cmd.TypeID = ComponentTypeOf<T>();
             cmd.Apply  = [](Scene& scene, EntityID target, const uint8_t*) { scene.RemoveComponent<T>(target); };
-            m_commands.push(cmd);
+            return Append(cmd);
         }
 
         void Flush(Scene& scene);
@@ -84,6 +129,7 @@ namespace ZEngine::ECS
         }
 
     private:
+        friend class RuntimeWorldServices;
         enum class CommandKind : uint8_t
         {
             SpawnEntity,
@@ -104,7 +150,15 @@ namespace ZEngine::ECS
             int32_t         SpawnCallbackIndex             = -1; // index into m_spawn_callbacks; -1 = none
         };
 
+        [[nodiscard]] bool                     CanAppend(size_t commands, size_t callbacks) noexcept;
+        [[nodiscard]] bool                     Append(const Command& command);
+
         Core::Containers::Array<Command>       m_commands;
         Core::Containers::Array<SpawnCallback> m_spawn_callbacks;
+        uint32_t                               m_max_commands  = 0;
+        uint32_t                               m_max_callbacks = 0;
+        bool                                   m_bounded       = false;
+        bool                                   m_failed        = false;
+        const Input::InputFrame*               m_runtime_input = nullptr;
     };
 } // namespace ZEngine::ECS

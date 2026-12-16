@@ -8,6 +8,11 @@ namespace ZEngine::Core::VFS
 {
     struct MetaFileIO
     {
+        enum class ExistingHashPolicy : uint8_t
+        {
+            Update,
+            Preserve
+        };
         // Covers all fixed-capacity fields, including worst-case JSON escaping.
         static constexpr size_t MaxFileSize = 64 * 1024;
         static_assert(MaxFileSize >= 6 * sizeof(MetaFileData) + 4096, "Metadata capacity must cover escaped fields and JSON formatting");
@@ -31,10 +36,13 @@ namespace ZEngine::Core::VFS
         // High-level entry point for importers and the scanner:
         //   - No .meta or corrupt .meta  -> generate UUID, write, return New
         //   - .meta exists, hash matches -> return UpToDate (no write)
-        //   - .meta exists, hash differs -> update hash + timestamp, write, return Stale
+        //   - .meta exists, hash differs -> return Stale; update hash and timestamp
+        //     only when the policy is Update.
         // Valid existing identities are preserved; missing/corrupt cooked sidecars can use the embedded identity.
         // Access and size-limit errors are returned without changing the sidecar.
-        static VFSResult<MetaFileData>       GetOrCreate(IVFSContext& ctx, const VFSPath& asset_path, const char* importer_name, uint64_t current_hash, bool use_embedded_identity = false);
+        // When expected_identity is supplied, missing/corrupt or different
+        // sidecars fail without being created or rewritten.
+        static VFSResult<MetaFileData>       GetOrCreate(IVFSContext& ctx, const VFSPath& asset_path, const char* importer_name, uint64_t current_hash, bool use_embedded_identity = false, const uuids::uuid* expected_identity = nullptr, ExistingHashPolicy policy = ExistingHashPolicy::Update);
 
         // Computes the rapidhash-64 digest of the asset file content.
         static VFSResult<uint64_t>           ComputeHash(IVFSContext& ctx, const VFSPath& asset_path);

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace ZEngine::Core::VFS
 {
@@ -20,13 +21,162 @@ namespace ZEngine::Core::VFS
 
         AssetRegistry()            = default;
         ~AssetRegistry()           = default;
-        void EnableLookupDenialAudit() noexcept
+        /// Exclusive mutation freeze. The registry must outlive its token.
+        class Freeze final
+        {
+        public:
+            Freeze() = default;
+            ~Freeze()
+            {
+                Reset();
+            }
+            Freeze(const Freeze&)            = delete;
+            Freeze& operator=(const Freeze&) = delete;
+            Freeze(Freeze&& other) noexcept : m_registry(std::exchange(other.m_registry, nullptr)) {}
+            Freeze& operator=(Freeze&& other) noexcept
+            {
+                if (this != &other)
+                {
+                    Reset();
+                    m_registry = std::exchange(other.m_registry, nullptr);
+                }
+                return *this;
+            }
+            explicit operator bool() const noexcept
+            {
+                return m_registry != nullptr;
+            }
+            void Reset() noexcept;
+
+        private:
+            friend class AssetRegistry;
+            AssetRegistry* m_registry = nullptr;
+        };
+        [[nodiscard]] bool TryFreeze(Freeze* token) noexcept;
+
+        /// A recovery owner excludes ordinary registry mutations while applying
+        /// snapshot-guarded changes. The registry must outlive the token, and
+        /// the owner must serialize token use and destruction.
+        class Recovery final
+        {
+        public:
+            enum class ChangeKind : uint8_t
+            {
+                Refresh = 0,
+                Rename,
+                Remove,
+            };
+            struct Change
+            {
+                uint32_t           RecordIndex = UINT32_MAX;
+                ChangeKind         Kind        = ChangeKind::Refresh;
+                Core::VFS::VFSPath NewPath     = {};
+            };
+            enum BatchFlag : uint8_t
+            {
+                Affected = 1u << 0,
+                Removed  = 1u << 1,
+                Renamed  = 1u << 2,
+            };
+            struct BatchWorkspace
+            {
+                std::span<AssetRecordSnapshot> Current   = {};
+                std::span<uint32_t>            UUIDOrder = {};
+                std::span<uint8_t>             Flags     = {};
+                std::span<uuids::uuid>         Cascade   = {};
+                std::span<uuids::uuid>         Visited   = {};
+            };
+            Recovery() = default;
+            ~Recovery()
+            {
+                Reset();
+            }
+            Recovery(const Recovery&)                = delete;
+            Recovery& operator=(const Recovery&)     = delete;
+            Recovery(Recovery&&)                     = delete;
+            Recovery&          operator=(Recovery&&) = delete;
+
+            /// A new loss or rejected ordinary mutation invalidates the lease.
+            [[nodiscard]] bool IsCurrent() const noexcept;
+            /// Renames and marks stale without cache or listener publication.
+            /// The caller verifies filesystem identity and watcher continuity.
+            /// An applied rename can race another loss. Check IsCurrent before
+            /// further publication; an invalid lease requires reconciliation to
+            /// restart and does not roll back already applied changes.
+            [[nodiscard]] bool TryRename(const AssetRecordSnapshot&, const Core::VFS::VFSPath&);
+            /// Worker-side bounded dependency traversal. A failed or invalidated
+            /// attempt invalidates the output and leaves count unchanged.
+            [[nodiscard]] bool TryCollectCascade(const AssetRecordSnapshot&, std::span<uuids::uuid> output, std::span<uuids::uuid> visited, uint32_t* count) const;
+            /// Marks exactly one unchanged record stale without notifications.
+            /// The caller also marks and publishes its dependent records.
+            [[nodiscard]] bool TryMarkStale(const AssetRecordSnapshot&);
+            /// Announces an already-stale record to cache and reload listeners.
+            /// Callbacks run without the mutation mutex and can invalidate the
+            /// lease. Failure may follow partial notifications and requires a
+            /// fresh recovery attempt; the caller must not assume rollback.
+            [[nodiscard]] bool TryPublishStale(const AssetRecordSnapshot&);
+            /// Notify removal while the record is still readable. The caller
+            /// publishes the affected dependency cascade separately. A loss
+            /// can interrupt delivery after some notifications have run.
+            [[nodiscard]] bool TryPublishRemoved(const AssetRecordSnapshot&);
+            /// Worker-side removal after the latest successful removal
+            /// notification for this record. This also removes dependency edges
+            /// but does not wait for GPU retirement.
+            /// A concurrent loss can invalidate the result after removal.
+            [[nodiscard]] bool TryRemove(const AssetRecordSnapshot&);
+            /// Apply an already verified set of source changes and its complete
+            /// dependent closure. Run off the frame-critical thread. Records
+            /// must be the complete, unchanged registry snapshot, and all
+            /// buffers must be exclusive and non-overlapping. On success,
+            /// Current and Flags are indexed like records; affected, nonremoved
+            /// entries require downstream revalidation or rebuild. Callbacks
+            /// must be safe on the worker running this operation. A failure
+            /// invalidates the output and
+            /// may follow partial mutation or notification; recovery must be
+            /// restarted. The caller still owns filesystem/watcher verification,
+            /// new-source registration, imports and GPU publication.
+            [[nodiscard]] bool TryApplyBatch(std::span<const AssetRecordSnapshot> records, std::span<const Change> changes, BatchWorkspace workspace);
+            void               Reset() noexcept;
+
+        private:
+            friend class AssetRegistry;
+            [[nodiscard]] bool           MatchesExpected(const AssetRecordSnapshot&) const;
+            [[nodiscard]] bool           PublishChange(const AssetRecordSnapshot&, bool removed);
+            void                         ForgetRemoval() noexcept;
+            AssetRegistry*               m_registry         = nullptr;
+            uint64_t                     m_generation       = 0;
+            uuids::uuid                  m_notified_removal = {};
+            Helpers::Handle<AssetRecord> m_notified_handle  = {};
+        };
+        /// Expected generation must come from the observation being applied.
+        /// Acquire before capturing the registry snapshot, or revalidate every
+        /// observed record after acquisition before applying a recovery plan.
+        [[nodiscard]] bool TryBeginRecovery(uint64_t expected_generation, Recovery*) noexcept;
+        void               EnableLookupDenialAudit() noexcept
         {
             m_deny_lookup.store(true, std::memory_order_release);
         }
         [[nodiscard]] uint64_t DeniedLookupCount() const noexcept
         {
             return m_denied_lookups.load(std::memory_order_acquire);
+        }
+
+        /// Lost watcher events invalidate the registry's change history until a
+        /// verified recovery replaces it. A plain rescan cannot clear this flag.
+        void MarkWatchRecoveryRequired() noexcept
+        {
+            uint64_t generation = m_watch_recovery_generation.load(std::memory_order_relaxed);
+            while (generation != UINT64_MAX && !m_watch_recovery_generation.compare_exchange_weak(generation, generation + 1, std::memory_order_release, std::memory_order_relaxed))
+            {
+            }
+        }
+        [[nodiscard]] bool WatchRecoveryRequired() const noexcept
+        {
+            return m_watch_recovery_generation.load(std::memory_order_acquire) != 0;
+        }
+        [[nodiscard]] uint64_t WatchRecoveryGeneration() const noexcept
+        {
+            return m_watch_recovery_generation.load(std::memory_order_acquire);
         }
 
         // arena: persistent arena. scratch_size: byte size of BFS scratch sub-arena.
@@ -38,6 +188,7 @@ namespace ZEngine::Core::VFS
         RegisterResult     RegisterLoaded(const uuids::uuid& uuid, Managers::AssetType type, const Core::VFS::VFSPath& path, const Core::VFS::MetaFileData& meta, Managers::AssetHandle slot_handle);
         [[nodiscard]] bool TryReadRecord(const uuids::uuid& uuid, AssetRecordSnapshot* out) const;
         [[nodiscard]] bool TryReadRecordByPath(const Core::VFS::VFSPath& path, AssetRecordSnapshot* out) const;
+        [[nodiscard]] bool TryCopySnapshots(std::span<AssetRecordSnapshot> destination, uint32_t* count) const;
         [[nodiscard]] bool TryReadSlot(const uuids::uuid& uuid, Managers::AssetType type, Managers::AssetHandle* out) const;
         /// No callbacks are fired until the cache owner has published complete CPU data
         /// and calls SetState(Loaded). Failure changes neither record.
@@ -45,7 +196,14 @@ namespace ZEngine::Core::VFS
         // Snapshot-guarded, allocation/callback-free binding. Caller commits CPU
         // data before announcing readiness through SetState.
         [[nodiscard]] bool TryBindLoadedAsset(const AssetRecordSnapshot& expected, Managers::AssetHandle slot);
-
+        /// Recovery staging binds complete CPU data while keeping readiness
+        /// stale until source metadata and GPU publication are verified.
+        [[nodiscard]] bool TryBindStaleAsset(const AssetRecordSnapshot& expected, Managers::AssetHandle slot);
+        [[nodiscard]] bool TryBindStaleMesh(const AssetRecordSnapshot& expected, const uuids::uuid& hierarchy, Managers::AssetHandle mesh_slot, Managers::AssetHandle hierarchy_slot, const AssetRecordSnapshot* retained_hierarchy = nullptr);
+        /// Publish metadata and Loaded state only for the exact retained record.
+        /// A listener can report a new loss after publication, in which case
+        /// false requires recovery and does not roll the committed state back.
+        [[nodiscard]] bool TryFinishImport(const AssetRecordSnapshot& expected, const Core::VFS::MetaFileData& meta);
         bool               Remove(const uuids::uuid& uuid);
         bool               Remove(Helpers::Handle<AssetRecord> handle);
 
@@ -58,11 +216,9 @@ namespace ZEngine::Core::VFS
         bool               UpdateMeta(const uuids::uuid& uuid, const Core::VFS::MetaFileData& new_meta, AssetState new_state = AssetState::Loaded);
 
         // Lookup
-        AssetRecord*       FindByUUID(const uuids::uuid& uuid);
         const AssetRecord* FindByUUID(const uuids::uuid& uuid) const;
-        AssetRecord*       FindByPath(const Core::VFS::VFSPath& path);
         const AssetRecord* FindByPath(const Core::VFS::VFSPath& path) const;
-        AssetRecord*       Access(Helpers::Handle<AssetRecord> handle);
+        const AssetRecord* Access(Helpers::Handle<AssetRecord> handle) const;
 
         // Query
         struct QueryFilter
@@ -120,7 +276,7 @@ namespace ZEngine::Core::VFS
         void                   OnAssetRenamed(const Core::VFS::VFSPath& old_path, const Core::VFS::VFSPath& new_path);
 
         // Called per-file from the scanner's ScanComplete callback.
-        void                   OnScanFileDiscovered(Core::VFS::IVFSContext& ctx, const Core::VFS::VFSPath& path, Managers::AssetType type);
+        void                   OnScanFileDiscovered(Core::VFS::IVFSContext& ctx, const Core::VFS::VFSPath& path, Managers::AssetType type, uint64_t observed_hash);
 
         uint32_t               RecordCount() const;
         uint32_t               EdgeCount() const;
@@ -136,6 +292,24 @@ namespace ZEngine::Core::VFS
         static bool                ExtensionMatches(const Core::VFS::VFSPath& path, const char* ext);
 
     private:
+        class Mutation final
+        {
+        public:
+            explicit Mutation(AssetRegistry& registry) noexcept;
+            ~Mutation();
+            Mutation(const Mutation&)            = delete;
+            Mutation& operator=(const Mutation&) = delete;
+            explicit  operator bool() const noexcept
+            {
+                return m_registry != nullptr;
+            }
+
+        private:
+            AssetRegistry* m_registry = nullptr;
+        };
+        std::mutex         m_mutation_mutex   = {};
+        uint32_t           m_active_mutations = 0;
+        bool               m_frozen           = false;
         [[nodiscard]] bool DenyLookup() const noexcept
         {
             if (!m_deny_lookup.load(std::memory_order_acquire))
@@ -143,21 +317,22 @@ namespace ZEngine::Core::VFS
             m_denied_lookups.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
-        std::atomic<bool>             m_deny_lookup              = false;
-        mutable std::atomic<uint64_t> m_denied_lookups           = 0;
-        AssetIndex                    m_index                    = {};
-        DependencyGraph               m_graph                    = {};
-        void*                         m_reload_cb_ctx            = nullptr;
-        void (*m_reload_cb)(void*, std::span<const uuids::uuid>) = nullptr;
+        std::atomic<bool>             m_deny_lookup               = false;
+        std::atomic<uint64_t>         m_watch_recovery_generation = 0;
+        mutable std::atomic<uint64_t> m_denied_lookups            = 0;
+        AssetIndex                    m_index                     = {};
+        DependencyGraph               m_graph                     = {};
+        void*                         m_reload_cb_ctx             = nullptr;
+        void (*m_reload_cb)(void*, std::span<const uuids::uuid>)  = nullptr;
 
-        void*                     m_ready_cb_ctx                 = nullptr;
-        AssetReadyCallback        m_ready_cb                     = nullptr;
-        void*                     m_stale_cb_ctx                 = nullptr;
-        AssetStaleCallback        m_stale_cb                     = nullptr;
-        void*                     m_removed_cb_ctx               = nullptr;
-        AssetRemovedCallback      m_removed_cb                   = nullptr;
+        void*                     m_ready_cb_ctx                  = nullptr;
+        AssetReadyCallback        m_ready_cb                      = nullptr;
+        void*                     m_stale_cb_ctx                  = nullptr;
+        AssetStaleCallback        m_stale_cb                      = nullptr;
+        void*                     m_removed_cb_ctx                = nullptr;
+        AssetRemovedCallback      m_removed_cb                    = nullptr;
 
-        static constexpr uint32_t kMaxEventListeners             = 4;
+        static constexpr uint32_t kMaxEventListeners              = 4;
         struct ReadyListener
         {
             void*              Context  = nullptr;
@@ -179,6 +354,7 @@ namespace ZEngine::Core::VFS
         std::recursive_mutex         m_listener_mutex                        = {};
 
         void                         NotifyReadyListeners(const uuids::uuid& uuid, Managers::AssetHandle handle);
+        void                         NotifyLoaded(const uuids::uuid& uuid, Managers::AssetHandle handle);
         void                         NotifyStaleListeners(const uuids::uuid& uuid);
         void                         NotifyRemovedListeners(const uuids::uuid& uuid, Managers::AssetType type);
 

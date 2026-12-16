@@ -51,24 +51,27 @@ namespace ZEngine::Rendering::Scenes
     /// @brief Immutable GPU-resource snapshot selected by one rendered frame.
     struct SkyEnvironmentSnapshot
     {
-        SkyConfig                    Config          = {};
+        SkyConfig                    Config               = {};
         /// @brief Resolved sun direction used to generate this immutable revision.
         /// @details Per-view atmosphere work consumes this copy rather than
         /// reading mutable scene light state on the render thread.
-        SkyCelestialLight            CelestialLight  = {};
-        AtmosphereStaticResources    Atmosphere      = {};
-        Textures::TextureHandle      SourceRadiance  = {};
-        EnvironmentLightingResources Lighting        = {};
-        uint64_t                     Revision        = 0;
-        uint64_t                     LastUseTimeline = 0;
+        SkyCelestialLight            CelestialLight       = {};
+        AtmosphereStaticResources    Atmosphere           = {};
+        Textures::TextureHandle      SourceRadiance       = {};
+        EnvironmentLightingResources Lighting             = {};
+        /// @brief Identity of the baked resources; a later request may reuse them.
+        uint64_t                     Revision             = 0;
+        uint64_t                     LastUseTimeline      = 0;
         /// @brief Conservative persistent-memory reservation for this snapshot.
         /// @details Static atmosphere LUTs are counted by every snapshot that
         /// references them, which can defer a bake early but never undercounts.
-        uint64_t                     MemoryBytes     = 0;
-        uint32_t                     PinCount        = 0;
-        SkyEnvironmentState          State           = SkyEnvironmentState::Fallback;
-        bool                         IsFallback      = false;
-        bool                         Retired         = false;
+        uint64_t                     MemoryBytes          = 0;
+        uint32_t                     PinCount             = 0;
+        SkyEnvironmentState          State                = SkyEnvironmentState::Fallback;
+        bool                         IsFallback           = false;
+        bool                         Retired              = false;
+        /// @brief An explicit bake verified the complete resource set and GPU stages.
+        bool                         ExplicitBakeVerified = false;
     };
 
     /// @brief Scene candidates must explicitly activate their completed resources.
@@ -120,20 +123,47 @@ namespace ZEngine::Rendering::Scenes
     /// that frame's graphics timeline has completed.
     struct SkyEnvironment
     {
-        static constexpr uint32_t                         MaxSnapshots                              = 8;
-        static constexpr uint32_t                         MaxPendingFramePins                       = 16;
-        static constexpr uint32_t                         BakeFaceCount                             = 6;
+        static constexpr uint32_t MaxSnapshots                              = 8;
+        static constexpr uint32_t MaxPendingFramePins                       = 16;
+        static constexpr uint32_t BakeFaceCount                             = 6;
         /// @brief Base-mip sample evaluations admitted per specular batch. Lower
         /// mips use the same proportional row partition, without reducing quality.
-        static constexpr uint64_t                         SpecularBakeSampleBudget                  = 262144;
+        static constexpr uint64_t SpecularBakeSampleBudget                  = 262144;
         /// @brief Bounds source-radiance churn from an animated primary sun.
         /// @details Non-celestial edits always schedule immediately. A running
         ///          day/night controller submits at most one new source bake for
         ///          every eight observed sky revisions; an availability change
         ///          or a direction change of at least five degrees bypasses the
         ///          budget so an intentional editor edit is never delayed.
-        static constexpr uint64_t                         DynamicCelestialBakeRevisionInterval      = 8;
-        static constexpr float                            DynamicCelestialBakeDirectionCosThreshold = 0.9961947f; // cos(5 degrees)
+        static constexpr uint64_t DynamicCelestialBakeRevisionInterval      = 8;
+        static constexpr float    DynamicCelestialBakeDirectionCosThreshold = 0.9961947f; // cos(5 degrees)
+
+        /// Render-owner lease on an exact prepared snapshot and its presentation
+        /// values. The environment must outlive all leases, including shutdown.
+        class SnapshotPin final
+        {
+        public:
+            SnapshotPin() = default;
+            ~SnapshotPin();
+            SnapshotPin(const SnapshotPin&)            = delete;
+            SnapshotPin& operator=(const SnapshotPin&) = delete;
+            SnapshotPin(SnapshotPin&&) noexcept;
+            SnapshotPin& operator=(SnapshotPin&&) noexcept;
+            explicit     operator bool() const noexcept
+            {
+                return m_owner != nullptr;
+            }
+            [[nodiscard]] const SkyEnvironmentSnapshot* Get() const noexcept;
+            void                                        Reset() noexcept;
+
+        private:
+            friend struct SkyEnvironment;
+            SkyEnvironment*   m_owner             = nullptr;
+            uint32_t          m_slot              = MaxSnapshots;
+            uint64_t          m_snapshot_revision = 0;
+            SkyConfig         m_config            = {};
+            SkyCelestialLight m_celestial_light   = {};
+        };
 
         /// @brief Establishes the engine-provided source and lighting fallbacks.
         void                                              Initialize(Textures::TextureHandle fallback_source, const EnvironmentLightingResources& fallback_lighting = {}, const EnvironmentLightingBakeSettings& bake_settings = {});
@@ -146,16 +176,22 @@ namespace ZEngine::Rendering::Scenes
 
         /// @brief Coalesces an immutable config revision while preserving its identity.
         /// @details Explicit publication leaves presentation and frame selection
-        /// unchanged until ActivatePrepared. It schedules a complete candidate
-        /// bake instead of applying interactive celestial throttling or relabelling
-        /// another revision's in-flight work.
+        /// unchanged until ActivatePrepared. A matching verified atmosphere bake
+        /// may be reused; otherwise a complete candidate bake is scheduled.
+        /// In-flight work is never relabelled as an explicit candidate.
         /// @return False if the revision is stale or already observed.
         bool                                              SubmitConfig(const SkyConfig& config, uint64_t revision, const EnvironmentLightingBakeSettings& bake_settings = {}, const SkyCelestialLight& celestial_light = {}, uint64_t hdri_source_hash = 0, bool hdri_artifact_ready = true, SkyEnvironmentPublication publication = SkyEnvironmentPublication::Immediate);
 
         /// @brief Returns a completed candidate without selecting it for rendering.
         /// @details Render-thread only; the snapshot remains owned until activation,
         /// cancellation, supersession, or shutdown, and counts against the same budget.
+        /// Its resource revision may precede the request revision when reused.
         [[nodiscard]] const SkyEnvironmentSnapshot*       GetPreparedSnapshot(uint64_t revision) const;
+        /// Pins the exact prepared environment without publishing it.
+        [[nodiscard]] bool                                PinPrepared(uint64_t revision, SnapshotPin* output) noexcept;
+        /// Restore a retained snapshot under a fresh monotonically increasing
+        /// renderer revision. In-flight older bakes become stale and drain normally.
+        [[nodiscard]] bool                                ActivateRetained(const SnapshotPin&, uint64_t revision) noexcept;
         /// @brief Selects an exact prepared revision without allocation or GPU work.
         bool                                              ActivatePrepared(uint64_t revision);
         /// @brief Invalidates only the matching candidate; submitted bake work still
@@ -200,6 +236,10 @@ namespace ZEngine::Rendering::Scenes
         /// @brief Releases the earliest frame pin when the frame was never submitted.
         void                                              ReleaseCancelledFrame();
 
+        /// @brief Reports whether a retired non-fallback snapshot has no CPU pins.
+        /// Render-thread only. The render timeline must still be checked before
+        /// releasing its resources.
+        [[nodiscard]] bool                                HasUnpinnedRetiredSnapshot() const noexcept;
         /// @brief Returns all owned textures from one GPU-idle retired revision.
         bool                                              TakeRetiredSnapshot(uint64_t completed_timeline_value, SkyEnvironmentResources& out_resources);
         /// @brief Marks all non-fallback snapshots collectible after the device has gone idle.
@@ -263,6 +303,7 @@ namespace ZEngine::Rendering::Scenes
         uint32_t                        m_prepared_slot                        = MaxSnapshots;
         uint32_t                        m_frame_pin_head                       = 0;
         uint32_t                        m_frame_pin_count                      = 0;
+        uint32_t                        m_snapshot_pin_count                   = 0;
         uint64_t                        m_latest_revision                      = 0;
         uint64_t                        m_prepared_revision                    = 0;
         uint64_t                        m_latest_bake_revision                 = 0;

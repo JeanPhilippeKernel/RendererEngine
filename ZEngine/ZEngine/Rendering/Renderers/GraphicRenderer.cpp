@@ -30,6 +30,7 @@ using namespace ZEngine::Helpers;
 using namespace ZEngine::Rendering::Specifications;
 using namespace ZEngine::Core::Containers;
 using namespace ZEngine::Core::Maths;
+using SceneViewRefreshAdmission = ZEngine::Rendering::RenderResourceManager::SceneViewRefreshAdmission;
 
 namespace ZEngine::Rendering::Renderers
 {
@@ -40,7 +41,29 @@ namespace ZEngine::Rendering::Renderers
         constexpr VkFormatFeatureFlags RequiredSkyFormatFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
         constexpr VkImageUsageFlags    RequiredSkyImageUsage     = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
 
-        uint32_t                       GetFullMipCount(uint32_t resolution)
+        RGScenePipelineUsage           SharedSceneUsage(const Scenes::SkyConfig& sky, bool atmosphere_view_supported)
+        {
+            auto usage = RGScenePipelineUsage::Core;
+            if (sky.IsSkySphere())
+            {
+                usage = usage | RGScenePipelineUsage::Sphere;
+            }
+            else if (sky.IsHDRI())
+            {
+                usage = usage | RGScenePipelineUsage::HDRI | RGScenePipelineUsage::EnvironmentLighting;
+            }
+            else if (sky.IsAtmosphere())
+            {
+                usage = usage | RGScenePipelineUsage::Atmosphere | RGScenePipelineUsage::EnvironmentLighting;
+                if (atmosphere_view_supported)
+                {
+                    usage = usage | RGScenePipelineUsage::AtmosphereView;
+                }
+            }
+            return usage;
+        }
+
+        uint32_t GetFullMipCount(uint32_t resolution)
         {
             uint32_t mip_count = 1;
             while (resolution > 1)
@@ -294,6 +317,7 @@ namespace ZEngine::Rendering::Renderers
             RenderSceneData->ActiveCulledIndirectBuffer = nullptr;
         }
         ReleaseSceneEnvironmentPreparation();
+        ReleaseSharedSceneEnvironmentPreparation();
         if (RenderGraph)
         {
             RenderGraph->ReleaseDescriptorStorageAfterReadersJoined();
@@ -306,8 +330,9 @@ namespace ZEngine::Rendering::Renderers
         m_frame_output_index.value.store(UINT64_MAX, std::memory_order_relaxed);
         m_frame_output_generation.value.store(0, std::memory_order_relaxed);
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_release);
-        DiscardSkyResources(m_sky_environment.Shutdown());
         EndScenePipelinePreparation();
+        ReleaseSharedSceneEnvironmentPreparation();
+        DiscardSkyResources(m_sky_environment.Shutdown());
         m_sky_frame_acquired = false;
         m_scene_sky_lease.Reset();
         m_scene_sky_id                                        = {};
@@ -593,12 +618,18 @@ namespace ZEngine::Rendering::Renderers
         {
             m_scene_pipeline_preparation->EndScenePipelinePreparation();
         }
-        m_scene_pipeline_state      = RGScenePipelinePreparationState::Idle;
-        m_scene_pipeline_generation = 0;
-        m_scene_pipeline_active     = false;
+        if (m_scene_pipeline_preparation && m_active_scene_preparation_bank != 0)
+        {
+            const bool restored = m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+            ZENGINE_VALIDATE_ASSERT(restored, "Cannot restore the primary scene preparation bank after recording")
+        }
+        m_scene_pipeline_state          = RGScenePipelinePreparationState::Idle;
+        m_scene_pipeline_generation     = 0;
+        m_scene_pipeline_active         = false;
+        m_active_scene_preparation_bank = 0;
     }
 
-    GraphicRenderer::SceneTextureSourceState GraphicRenderer::PrepareSceneGridLabelFont(const Scenes::PreparedSceneFrame& frame, bool* enabled)
+    GraphicRenderer::SceneTextureSourceState GraphicRenderer::PrepareSceneGridLabelFont(const Scenes::PreparedSceneFrame& frame, bool* enabled, RenderResourceManager::TextureVersionPin& retained_font)
     {
         *enabled                  = false;
         auto grid                 = frame.Grid;
@@ -619,15 +650,15 @@ namespace ZEngine::Rendering::Renderers
         {
             return SceneTextureSourceState::Failed;
         }
-        if (!m_scene_grid_font_source)
+        if (!retained_font)
         {
-            m_scene_grid_font_source = resources->PinTextureVersion(labels.Atlas);
-            if (!m_scene_grid_font_source)
+            retained_font = resources->PinTextureVersion(labels.Atlas);
+            if (!retained_font)
             {
                 return SceneTextureSourceState::Pending;
             }
         }
-        const auto retained = m_scene_grid_font_source.Get()->Handle;
+        const auto retained = retained_font.Get()->Handle;
         if (retained.Index != labels.Atlas.Index || retained.Generation != labels.Atlas.Generation)
         {
             return SceneTextureSourceState::Failed;
@@ -688,6 +719,269 @@ namespace ZEngine::Rendering::Renderers
         return SceneTextureSourceState::Ready;
     }
 
+    void GraphicRenderer::ReleaseSharedSceneEnvironmentPreparation()
+    {
+        if (!m_shared_scene_sky_lease)
+        {
+            return;
+        }
+        if (!m_scene_pipeline_preparation || !m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+        {
+            return; // An activated bank must finish recording first.
+        }
+        if (m_shared_scene_pipeline_active)
+        {
+            m_scene_pipeline_preparation->EndScenePipelinePreparation();
+        }
+        for (auto& source : m_shared_scene_texture_sources)
+        {
+            source.Reset();
+        }
+        m_shared_scene_grid_font_source.Reset();
+        m_shared_scene_sky_pin.Reset();
+        m_shared_scene_sky_lease.Reset();
+        m_shared_scene_sky_id           = {};
+        m_shared_scene_source_id        = {};
+        m_shared_scene_pipeline_state   = RGScenePipelinePreparationState::Idle;
+        m_shared_scene_pipeline_active  = false;
+        m_shared_scene_source_activated = false;
+        m_shared_scene_refreshing       = false;
+        m_shared_scene_refresh_failed   = false;
+        const bool restored             = m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+        ZENGINE_VALIDATE_ASSERT(restored, "Cannot restore the primary scene preparation bank")
+    }
+
+    void GraphicRenderer::PollSharedSceneEnvironmentPreparation(RenderResourceManager& resources)
+    {
+        if (!m_scene_pipeline_preparation)
+        {
+            return;
+        }
+        if (m_shared_scene_sky_lease)
+        {
+            if (m_shared_scene_refreshing)
+            {
+                RenderResourceManager::SceneResourcePreparationResult result = {};
+                if (resources.PollSceneResourcePreparation(m_shared_scene_sky_id, &result) && result.State == RenderResourceManager::SceneResourcePreparationState::Failed)
+                {
+                    if (!m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+                    {
+                        return;
+                    }
+                    if (m_shared_scene_pipeline_active)
+                    {
+                        m_scene_pipeline_preparation->EndScenePipelinePreparation();
+                    }
+                    m_shared_scene_pipeline_active = false;
+                    m_shared_scene_pipeline_state  = RGScenePipelinePreparationState::Failed;
+                    m_shared_scene_refreshing      = false;
+                    m_shared_scene_refresh_failed  = true;
+                    (void) m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+                    return;
+                }
+            }
+            RenderResourceManager::SceneEnvironmentPreparation current = {};
+            if (!resources.GetSceneEnvironmentPreparation(m_shared_scene_sky_id, &current) || current.Cancelled || current.State == RenderResourceManager::SceneEnvironmentPreparationState::Failed)
+            {
+                RenderResourceManager::SceneResourcePreparationResult result = {};
+                if (m_shared_scene_refresh_failed && resources.PollSceneResourcePreparation(m_shared_scene_sky_id, &result) && result.State != RenderResourceManager::SceneResourcePreparationState::Releasing && (current.State == RenderResourceManager::SceneEnvironmentPreparationState::Failed || result.State == RenderResourceManager::SceneResourcePreparationState::Failed))
+                {
+                    return;
+                }
+                ReleaseSharedSceneEnvironmentPreparation();
+                return;
+            }
+            if (!m_shared_scene_source_activated)
+            {
+                RenderResourceManager::SceneResourcePreparationResult source             = {};
+                RenderResourceManager::SceneEnvironmentPreparation    source_environment = {};
+                if (!resources.PollSceneResourcePreparation(m_shared_scene_source_id, &source) || source.State != RenderResourceManager::SceneResourcePreparationState::ResourcesRetained || !resources.GetSceneEnvironmentPreparation(m_shared_scene_source_id, &source_environment) || source_environment.Cancelled || source_environment.State != RenderResourceManager::SceneEnvironmentPreparationState::Ready)
+                {
+                    (void) resources.FailSharedSceneEnvironmentPreparation(m_shared_scene_sky_id);
+                    ReleaseSharedSceneEnvironmentPreparation();
+                    return;
+                }
+            }
+            if (current.State == RenderResourceManager::SceneEnvironmentPreparationState::Ready || current.State == RenderResourceManager::SceneEnvironmentPreparationState::Activated)
+            {
+                return;
+            }
+        }
+        else
+        {
+            RenderResourceManager::SceneEnvironmentPreparation parent = {};
+            if (!m_scene_sky_lease || !m_scene_texture_sources_ready || !resources.GetSceneEnvironmentPreparation(m_scene_sky_id, &parent) || parent.Cancelled || parent.State != RenderResourceManager::SceneEnvironmentPreparationState::Ready || !m_sky_environment.GetPreparedSnapshot(m_scene_sky_revision) || !m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+            {
+                return;
+            }
+            RenderResourceManager::SceneEnvironmentPreparation child       = {};
+            auto                                               child_lease = resources.ClaimSharedSceneEnvironmentPreparation(m_scene_sky_id, &child);
+            if (!child_lease)
+            {
+                (void) m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+                return;
+            }
+            m_shared_scene_sky_lease = std::move(child_lease);
+            m_shared_scene_sky_id    = child.Id;
+            m_shared_scene_source_id = m_scene_sky_id;
+            bool retained            = m_sky_environment.PinPrepared(m_scene_sky_revision, &m_shared_scene_sky_pin);
+            for (uint32_t i = 0; i < m_scene_texture_sources.size() && retained; ++i)
+            {
+                if (m_scene_texture_sources[i])
+                {
+                    m_shared_scene_texture_sources[i] = resources.RetainTextureVersion(m_scene_texture_sources[i]);
+                    retained                          = bool(m_shared_scene_texture_sources[i]);
+                }
+            }
+            const auto usage = SharedSceneUsage(child.Input.Sky, m_atmosphere_view_resources_supported);
+            if (!retained || !m_scene_pipeline_preparation->BeginScenePipelinePreparation(usage))
+            {
+                (void) resources.CompleteSceneEnvironmentPreparation(child.Id, false, RenderResourceManager::SceneResourcePreparationError::RequiredPipeline);
+                ReleaseSharedSceneEnvironmentPreparation();
+                return;
+            }
+            m_shared_scene_pipeline_active = true;
+            m_shared_scene_pipeline_state  = RGScenePipelinePreparationState::Preparing;
+            (void) m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+        }
+        if (!m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+        {
+            return;
+        }
+        struct RestoreBank
+        {
+            IScenePipelinePreparation* Pipeline = nullptr;
+            ~RestoreBank()
+            {
+                (void) Pipeline->SelectScenePipelinePreparationBank(0);
+            }
+        } restore{m_scene_pipeline_preparation};
+        RenderResourceManager::SceneEnvironmentPreparation child = {};
+        if (!resources.GetSceneEnvironmentPreparation(m_shared_scene_sky_id, &child) || child.Cancelled)
+        {
+            ReleaseSharedSceneEnvironmentPreparation();
+            return;
+        }
+        const auto fail_preparation = [&](RenderResourceManager::SceneResourcePreparationError error) {
+            (void) resources.CompleteSceneEnvironmentPreparation(child.Id, false, error);
+            if (m_shared_scene_refreshing)
+            {
+                if (m_shared_scene_pipeline_active)
+                {
+                    m_scene_pipeline_preparation->EndScenePipelinePreparation();
+                }
+                m_shared_scene_pipeline_active = false;
+                m_shared_scene_pipeline_state  = RGScenePipelinePreparationState::Failed;
+                m_shared_scene_refreshing      = false;
+                m_shared_scene_refresh_failed  = true;
+            }
+            else
+            {
+                ReleaseSharedSceneEnvironmentPreparation();
+            }
+        };
+        m_shared_scene_pipeline_state = m_scene_pipeline_preparation->PollScenePipelinePreparation();
+        if (m_shared_scene_pipeline_state == RGScenePipelinePreparationState::Failed || m_shared_scene_pipeline_state == RGScenePipelinePreparationState::Idle)
+        {
+            fail_preparation(RenderResourceManager::SceneResourcePreparationError::RequiredPipeline);
+            return;
+        }
+        if (m_shared_scene_pipeline_state != RGScenePipelinePreparationState::Ready)
+        {
+            return;
+        }
+        const auto* snapshot = m_shared_scene_sky_pin.Get();
+        if (!snapshot)
+        {
+            (void) resources.CompleteSceneEnvironmentPreparation(child.Id, false);
+            ReleaseSharedSceneEnvironmentPreparation();
+            return;
+        }
+        Scenes::PreparedSceneFrame frame = {};
+        if (!resources.GetPreparedSceneFrame(child.Id, &frame))
+        {
+            return;
+        }
+        {
+            bool       labels_enabled = false;
+            const auto font           = PrepareSceneGridLabelFont(frame, &labels_enabled, m_shared_scene_grid_font_source);
+            if (font == SceneTextureSourceState::Pending)
+            {
+                return;
+            }
+            if (font == SceneTextureSourceState::Failed)
+            {
+                fail_preparation(RenderResourceManager::SceneResourcePreparationError::RequiredDescriptor);
+                return;
+            }
+            const auto                       atmosphere  = Scenes::MakeAtmosphereViewSettings(snapshot->Config.Atmosphere, child.Input.Sky.Atmosphere);
+            const auto                       view_class  = Scenes::ClassifyAtmosphereView(atmosphere, frame.View.Camera.Position);
+            const bool                       composited  = m_atmosphere_view_resources_supported && snapshot->Config.IsAtmosphere() && snapshot->Atmosphere.Valid() && snapshot->CelestialLight.IsAvailable && snapshot->CelestialLight.IsValid() && (view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere);
+            const SceneDescriptorEnvironment environment = {
+                .SourceRadiance = &m_shared_scene_texture_sources[0], .DiffuseIrradiance = &m_shared_scene_texture_sources[3], .SpecularEnvironment = &m_shared_scene_texture_sources[4], .BrdfIntegrationLut = &m_shared_scene_texture_sources[5], .AtmosphereTransmittance = &m_shared_scene_texture_sources[1], .AtmosphereMultiscattering = &m_shared_scene_texture_sources[2], .UseCompositedSceneColor = composited, .GridLabelFont = &m_shared_scene_grid_font_source, .SelectionTokenBuffers = frame.SelectionTokenBuffers, .GridLabelsEnabled = labels_enabled};
+            const auto descriptors = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
+            if (descriptors == RGScenePipelinePreparationState::Preparing)
+            {
+                return;
+            }
+            if (descriptors != RGScenePipelinePreparationState::Ready)
+            {
+                fail_preparation(RenderResourceManager::SceneResourcePreparationError::RequiredDescriptor);
+                return;
+            }
+        }
+        if (resources.CompleteSceneEnvironmentPreparation(child.Id, true))
+        {
+            m_shared_scene_refreshing     = false;
+            m_shared_scene_refresh_failed = false;
+        }
+    }
+
+    RenderResourceManager::SceneViewRefreshAdmission GraphicRenderer::BeginSharedSceneViewRefresh(RenderResourceManager::SceneResourcePreparationId id, const Scenes::SceneInitialView& view)
+    {
+        if (!Device || !Device->RRM || !m_scene_pipeline_preparation || !m_shared_scene_sky_lease || id != m_shared_scene_sky_id || !m_shared_scene_source_activated || !m_shared_scene_sky_pin.Get() || m_shared_scene_refreshing)
+        {
+            return SceneViewRefreshAdmission::Rejected;
+        }
+        if (m_scene_pipeline_active || m_scene_sky_lease || !m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+        {
+            return SceneViewRefreshAdmission::Busy;
+        }
+        auto*                                              resources = static_cast<RenderResourceManager*>(Device->RRM);
+        RenderResourceManager::SceneEnvironmentPreparation child     = {};
+        if (!resources->GetSceneEnvironmentPreparation(id, &child))
+        {
+            (void) m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+            return SceneViewRefreshAdmission::Rejected;
+        }
+        const auto admitted = resources->BeginSharedSceneViewRefresh(id, view);
+        if (admitted == SceneViewRefreshAdmission::Accepted)
+        {
+            if (m_shared_scene_pipeline_active)
+            {
+                m_scene_pipeline_preparation->EndScenePipelinePreparation();
+            }
+            m_shared_scene_grid_font_source.Reset();
+            m_shared_scene_pipeline_active = false;
+            if (!m_scene_pipeline_preparation->BeginScenePipelinePreparation(SharedSceneUsage(child.Input.Sky, m_atmosphere_view_resources_supported)))
+            {
+                (void) resources->CompleteSceneEnvironmentPreparation(id, false, RenderResourceManager::SceneResourcePreparationError::RequiredPipeline);
+                m_shared_scene_pipeline_state = RGScenePipelinePreparationState::Failed;
+                m_shared_scene_refresh_failed = true;
+            }
+            else
+            {
+                m_shared_scene_pipeline_active = true;
+                m_shared_scene_pipeline_state  = RGScenePipelinePreparationState::Preparing;
+                m_shared_scene_refreshing      = true;
+                m_shared_scene_refresh_failed  = false;
+            }
+        }
+        const bool restored = m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+        ZENGINE_VALIDATE_ASSERT(restored, "Cannot restore the primary scene preparation bank after return refresh")
+        return admitted;
+    }
+
     void GraphicRenderer::PollSceneEnvironmentPreparations()
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.EnvironmentPreparation");
@@ -699,6 +993,10 @@ namespace ZEngine::Rendering::Renderers
         PollSkyBake();
         CollectRetiredSkySnapshots();
         StartPendingSkyBake();
+        if (m_shared_scene_sky_lease)
+        {
+            PollSharedSceneEnvironmentPreparation(*rrm);
+        }
         if (!m_scene_sky_lease)
         {
             // Activation is not recording. Keep the shader transaction pinned
@@ -795,7 +1093,7 @@ namespace ZEngine::Rendering::Renderers
                 if (rrm->GetPreparedSceneFrame(m_scene_sky_id, &frame))
                 {
                     bool       grid_labels_enabled = false;
-                    const auto font_state          = PrepareSceneGridLabelFont(frame, &grid_labels_enabled);
+                    const auto font_state          = PrepareSceneGridLabelFont(frame, &grid_labels_enabled, m_scene_grid_font_source);
                     if (font_state == SceneTextureSourceState::Pending)
                     {
                         return;
@@ -833,11 +1131,34 @@ namespace ZEngine::Rendering::Renderers
                 ReleaseSceneEnvironmentPreparation();
             }
         }
+        if (m_scene_sky_lease && !m_shared_scene_sky_lease)
+        {
+            PollSharedSceneEnvironmentPreparation(*rrm);
+        }
     }
 
-    bool GraphicRenderer::HasPreparedSceneTargets(RenderResourceManager::SceneResourcePreparationId resources, uint32_t width, uint32_t height) const
+    bool GraphicRenderer::HasPreparedSceneTargets(RenderResourceManager::SceneResourcePreparationId resources, uint32_t width, uint32_t height)
     {
-        return resources && resources == m_scene_sky_id && m_scene_pipeline_active && RenderGraph && RenderGraph->HasPreparedSceneTargets(width, height);
+        if (!resources || !RenderGraph || !m_scene_pipeline_preparation)
+        {
+            return false;
+        }
+        if (resources == m_scene_sky_id && m_scene_pipeline_active)
+        {
+            return m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0) && RenderGraph->HasPreparedSceneTargets(width, height);
+        }
+        if (resources == m_shared_scene_sky_id && m_shared_scene_pipeline_active && m_shared_scene_source_activated)
+        {
+            if (!m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+            {
+                return false;
+            }
+            const bool ready    = RenderGraph->HasPreparedSceneTargets(width, height);
+            const bool restored = m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+            ZENGINE_VALIDATE_ASSERT(restored, "Cannot restore the primary scene preparation bank after target inspection")
+            return ready && restored;
+        }
+        return false;
     }
 
     bool GraphicRenderer::ApplySkyConfig(const Scenes::SkyConfig& sky, const Scenes::SkyCelestialLight& celestial_light, uint64_t revision, uint64_t scene_generation, RenderResourceManager::SceneResourcePreparationId resources)
@@ -856,12 +1177,59 @@ namespace ZEngine::Rendering::Renderers
             retained_preparation = &preparation;
             if (preparation.State == RenderResourceManager::SceneEnvironmentPreparationState::Ready)
             {
-                if (preparation.Cancelled || resources != m_scene_sky_id || !m_scene_texture_sources_ready || !m_sky_environment.GetPreparedSnapshot(m_scene_sky_revision) || !m_scene_pipeline_preparation->ActivateSceneDescriptors() || !rrm->ActivateSceneEnvironmentPreparation(resources))
+                if (resources == m_shared_scene_sky_id)
+                {
+                    if (preparation.Cancelled || !m_shared_scene_source_activated || m_scene_pipeline_active || m_scene_sky_lease || !m_shared_scene_pipeline_active || !m_shared_scene_sky_pin.Get() || m_sky_revision_sequence == UINT64_MAX || m_sky_revision_sequence + 1 <= m_sky_environment.GetLatestRevision() || !m_scene_pipeline_preparation || !rrm->CanActivateSceneEnvironmentPreparation(resources) || !m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(1))
+                    {
+                        return false;
+                    }
+                    if (!m_scene_pipeline_preparation->ActivateSceneDescriptors())
+                    {
+                        (void) m_scene_pipeline_preparation->SelectScenePipelinePreparationBank(0);
+                        return false;
+                    }
+                    const bool admitted = rrm->ActivateSceneEnvironmentPreparation(resources);
+                    ZENGINE_VALIDATE_ASSERT(admitted, "Retained scene environment lost its activation lease")
+                    if (!admitted)
+                    {
+                        return false;
+                    }
+                    const uint64_t sky_revision = ++m_sky_revision_sequence;
+                    const bool     activated    = m_sky_environment.ActivateRetained(m_shared_scene_sky_pin, sky_revision);
+                    ZENGINE_VALIDATE_ASSERT(activated, "Retained scene environment lost its prepared snapshot")
+                    m_presented_scene_generation    = scene_generation;
+                    m_presented_sky_revision        = preparation.Input.SkyRevision;
+                    m_presented_render_sky_revision = sky_revision;
+                    m_scene_pipeline_generation     = scene_generation;
+                    m_scene_pipeline_state          = m_shared_scene_pipeline_state;
+                    m_scene_pipeline_active         = true;
+                    m_active_scene_preparation_bank = 1;
+                    m_scene_texture_sources         = std::move(m_shared_scene_texture_sources);
+                    m_scene_texture_sources_ready   = true;
+                    m_scene_grid_font_source        = std::move(m_shared_scene_grid_font_source);
+                    if (RenderGraph)
+                    {
+                        RenderGraph->SetSceneTextureSources(m_scene_texture_sources);
+                    }
+                    m_shared_scene_sky_pin.Reset();
+                    m_shared_scene_sky_lease.Reset();
+                    m_shared_scene_sky_id           = {};
+                    m_shared_scene_source_id        = {};
+                    m_shared_scene_pipeline_state   = RGScenePipelinePreparationState::Idle;
+                    m_shared_scene_pipeline_active  = false;
+                    m_shared_scene_source_activated = false;
+                    return true;
+                }
+                if (preparation.Cancelled || resources != m_scene_sky_id || !m_scene_texture_sources_ready || !m_sky_environment.GetPreparedSnapshot(m_scene_sky_revision) || !rrm->CanActivateSceneEnvironmentPreparation(resources) || !m_scene_pipeline_preparation->ActivateSceneDescriptors() || !rrm->ActivateSceneEnvironmentPreparation(resources))
                 {
                     return false;
                 }
                 const bool activated = m_sky_environment.ActivatePrepared(m_scene_sky_revision);
                 ZENGINE_VALIDATE_ASSERT(activated, "Ready scene environment lost its render-owned snapshot")
+                if (resources == m_shared_scene_source_id)
+                {
+                    m_shared_scene_source_activated = true;
+                }
                 m_presented_scene_generation    = scene_generation;
                 m_presented_sky_revision        = preparation.Input.SkyRevision;
                 m_presented_render_sky_revision = m_scene_sky_revision;
@@ -1330,8 +1698,10 @@ namespace ZEngine::Rendering::Renderers
     void GraphicRenderer::CollectRetiredSkySnapshots()
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.SkyRetirement");
-        if (!Device || !Device->SwapchainPtr || !Device->SwapchainPtr->RenderTimeline)
+        if (!Device || !Device->SwapchainPtr || !Device->SwapchainPtr->RenderTimeline || !m_sky_environment.HasUnpinnedRetiredSnapshot())
+        {
             return;
+        }
 
         uint64_t completed_timeline_value = 0;
         {

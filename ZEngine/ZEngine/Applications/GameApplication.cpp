@@ -45,14 +45,23 @@ namespace ZEngine::Applications
         Engine::Run();
     }
 
-    void GameApplication::Update(Core::TimeStep dt)
+    void GameApplication::PollFrameInput()
     {
-        // Poll input once per frame before any system consumes it.
         auto* ctx = Engine::GetContext();
         if (ctx && ctx->InputManager && ctx->Window)
         {
             ctx->InputManager->Poll(static_cast<GLFWwindow*>(ctx->Window->GetNativeWindow()));
         }
+        m_input_polled = true;
+    }
+
+    void GameApplication::Update(Core::TimeStep dt)
+    {
+        if (!m_input_polled)
+        {
+            PollFrameInput();
+        }
+        m_input_polled = false;
 
         // OnUpdate runs first so subclasses (e.g. Editor) can gate the camera
         // controller (Resume/PauseEventProcessing) before Update consumes input.

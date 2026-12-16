@@ -1,6 +1,10 @@
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/EditorCookedSceneRequest.h>
+#include <Tetragrama/EditorPlayAssets.h>
+#include <Tetragrama/EditorPlayPreparation.h>
+#include <Tetragrama/EditorPlaySnapshot.h>
 #include <Tetragrama/EditorSceneCandidate.h>
+#include <Tetragrama/EditorSession.h>
 #include <ZEngine/Applications/AppRenderPipeline.h>
 #include <ZEngine/Applications/CookedRuntimeReconstruction.h>
 #include <ZEngine/Applications/RuntimeSceneHost.h>
@@ -11,9 +15,11 @@
 #include <ZEngine/ECS/BinarySceneCodec.h>
 #include <ZEngine/ECS/BuiltInSceneComponentSchemas.h>
 #include <ZEngine/ECS/Components/LightComponent.h>
+#include <ZEngine/ECS/Components/MaterialComponent.h>
 #include <ZEngine/ECS/Components/MeshComponent.h>
 #include <ZEngine/ECS/Components/NameComponent.h>
 #include <ZEngine/ECS/Components/ParentComponent.h>
+#include <ZEngine/ECS/Components/RigidBodyComponent.h>
 #include <ZEngine/ECS/Components/TransformComponent.h>
 #include <ZEngine/ECS/Components/UUIDComponent.h>
 #include <ZEngine/ECS/CookedSceneReconstruction.h>
@@ -32,6 +38,13 @@ using namespace Tetragrama;
 using namespace ZEngine::Core::VFS;
 using namespace ZEngine::ECS;
 using namespace ZEngine::ECS::Components;
+using ZEngine::Managers::AssetCacheLease;
+using ZEngine::Managers::AssetPayloadAllocation;
+
+struct PlayAdmissionUnknownComponent
+{
+    uint32_t Value = 0;
+};
 
 class EditorSceneCandidateTest : public testing::Test
 {
@@ -120,6 +133,107 @@ protected:
         return Engine->EditorSceneLoadArenaAInUse.value.load() || Engine->EditorSceneLoadArenaBInUse.value.load();
     }
 };
+
+class EditorPlayAssetIntegrationTest : public EditorSceneCandidateTest
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+        Memory.Initialize(ZMega(512), {});
+        ZEngine::Managers::AssetManager::Initialize(&Memory.MainArena, nullptr, "/project");
+        Engine = std::make_unique<ZEngine::EngineContext>();
+        Memory.MainArena.CreateSubArena(ZMega(32), &Engine->EditorSceneLoadArenaA, "PlayAssetTest/A");
+        Memory.MainArena.CreateSubArena(ZMega(32), &Engine->EditorSceneLoadArenaB, "PlayAssetTest/B");
+        Source.Initialize(&Memory.MainArena);
+        Engine->Scene = &Source;
+        Schemas.Initialize(&Memory.MainArena);
+        ASSERT_TRUE(RegisterBuiltInSceneComponentSchemas(Schemas, &Diagnostics));
+        Settings.UUID = Identity(100000);
+        Settings.Name = "Play asset scene";
+    }
+    void TearDown() override
+    {
+        Candidate.reset();
+        ResourceService.reset();
+        Source.Shutdown();
+        Engine.reset();
+        ZEngine::Managers::AssetManager::Shutdown();
+    }
+    bool IngestMesh(float vertex, const uuids::uuid& material = {})
+    {
+        ZEngine::Importers::AssetMesh          mesh      = {};
+        ZEngine::Importers::AssetNodeHierarchy hierarchy = {};
+        mesh.MeshUUID                                    = Identity(500000);
+        mesh.Vertices.init(&Memory.MainArena, 24, 24);
+        mesh.Vertices[8] = vertex;
+        mesh.Indices.init(&Memory.MainArena, 3);
+        mesh.Indices.push(0);
+        mesh.Indices.push(1);
+        mesh.Indices.push(2);
+        mesh.SubMeshes.init(&Memory.MainArena, 1);
+        mesh.SubMeshes.push({.MaterialUUID = material, .VertexCount = 3, .IndexCount = 3, .VertexUnitStreamSize = 32, .IndexUnitStreamSize = 4, .TotalByteSize = 108});
+        hierarchy.MeshUUID          = mesh.MeshUUID;
+        hierarchy.NodeHierarchyUUID = Identity(500001);
+        return ZEngine::Managers::AssetManager::IngestMesh(std::move(mesh), std::move(hierarchy));
+    }
+};
+
+TEST_F(EditorSceneCandidateTest, PlayServiceInspectionFailsClosedAndReportsRequiredCapabilities)
+{
+    ActorManager  actors   = {};
+    WorldTick     tick     = {};
+    WorldCommands commands = {};
+    actors.Initialize(&Memory.MainArena, Source);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    const auto entity = AddEntity(7);
+    auto       report = InspectPlayServices(Source, actors, tick, commands);
+    EXPECT_EQ(report.Result, EditorPlayAdmissionReport::Outcome::UnsupportedServices);
+    EXPECT_EQ(report.RequiredServices, PlayBit(PlayService::Gameplay));
+    EXPECT_EQ(report.UnsupportedServices, report.RequiredServices);
+    EXPECT_FALSE(report.CanActivate());
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    Source.AddComponent<RigidBodyComponent>(entity, {});
+    Source.AddComponent<PlayAdmissionUnknownComponent>(entity, {});
+    const auto actor = actors.Create();
+    ASSERT_TRUE(actor.Valid());
+    (void) tick.RegisterSystem(+[](Scene&, float, WorldCommands&) {}, {});
+    commands.SpawnEntity();
+    report = InspectPlayServices(Source, actors, tick, commands);
+    EXPECT_EQ(report.Result, EditorPlayAdmissionReport::Outcome::PendingCommands);
+    EXPECT_EQ(report.ActorCount, 1u);
+    EXPECT_EQ(report.SystemCount, 1u);
+    EXPECT_EQ(report.RigidBodyCount, 1u);
+    EXPECT_EQ(report.UnclassifiedEntityCount, 1u);
+    EXPECT_NE(report.UnsupportedServices & PlayBit(PlayService::ActorRestoration), 0u);
+    EXPECT_NE(report.UnsupportedServices & PlayBit(PlayService::Physics), 0u);
+    EXPECT_NE(report.UnsupportedServices & PlayBit(PlayService::UnclassifiedComponents), 0u);
+    commands.Clear();
+    actors.Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayRejectsNonemptyMaterialOverridesUntilTheyAreRenderedAndRetained)
+{
+    ActorManager  actors   = {};
+    WorldTick     tick     = {};
+    WorldCommands commands = {};
+    actors.Initialize(&Memory.MainArena, Source);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    const auto entity = AddEntity(8);
+    Source.AddComponent<MaterialComponent>(entity, {});
+    auto report = InspectPlayServices(Source, actors, tick, commands);
+    EXPECT_EQ(report.MaterialOverrideCount, 0u);
+    EXPECT_EQ(report.UnsupportedServices & PlayBit(PlayService::MaterialOverrides), 0u);
+    Source.GetComponent<MaterialComponent>(entity)->MaterialUUID = Identity(900);
+    report                                                       = InspectPlayServices(Source, actors, tick, commands);
+    EXPECT_EQ(report.MaterialOverrideCount, 1u);
+    EXPECT_NE(report.RequiredServices & PlayBit(PlayService::MaterialOverrides), 0u);
+    EXPECT_NE(report.UnsupportedServices & PlayBit(PlayService::MaterialOverrides), 0u);
+    EXPECT_FALSE(report.CanActivate());
+    actors.Shutdown();
+}
 
 TEST_F(EditorSceneCandidateTest, RenderPreparationCopiesTheCandidatesResolvedSunInsteadOfOutgoingLightState)
 {
@@ -908,4 +1022,617 @@ TEST_F(EditorSceneCandidateTest, InitializedOwnerCannotClaimASecondSlot)
     EXPECT_FALSE(Candidate->Render().InitializeDeserialized(*Engine));
     EXPECT_EQ(Candidate->Render().LocalArena, original);
     EXPECT_FALSE(Engine->EditorSceneLoadArenaBInUse.value.load());
+}
+
+TEST_F(EditorSceneCandidateTest, PlaySnapshotCapturesUnsavedAuthoringIntoAnIndependentBoundedWorld)
+{
+    const auto entity  = AddEntity(7);
+    auto       session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    const auto target = session->TargetFor(entity);
+    ASSERT_TRUE(session->BeginTransform({&target, 1}));
+    auto value       = CaptureLocalTransform(*Source.GetComponent<TransformComponent>(entity));
+    value.Position.x = 42.f;
+    ASSERT_TRUE(session->PreviewTransforms({&value, 1}));
+    ASSERT_TRUE(session->Commit());
+    ASSERT_TRUE(session->Dirty());
+    const auto epoch = session->SceneEpoch();
+    ASSERT_TRUE(session->SuspendAuthoring());
+    EditorPlayCoordinator coordinator = {};
+    SceneRequestId        request     = {};
+    ASSERT_TRUE(coordinator.BeginEnter(&request));
+    SceneStorageLease storage = {};
+    ASSERT_TRUE(Engine->TryAcquireSceneStorage(&storage));
+    std::unique_ptr<SceneInstance> snapshot = {};
+    ASSERT_TRUE(CapturePlaySnapshot(*session, coordinator, request, std::move(storage), Settings, Schemas, ZMega(4), &snapshot, &Diagnostics));
+    ASSERT_NE(snapshot, nullptr);
+    EXPECT_NE(&snapshot->World(), &Source);
+    EXPECT_EQ(snapshot->Actors().Count(), 0u);
+    EXPECT_TRUE(snapshot->Commands().IsEmpty());
+    EXPECT_EQ(snapshot->Tick().SystemCount(), 0u);
+    EXPECT_GT(snapshot->DocumentMemory().Allocated, 0u);
+    EXPECT_LE(snapshot->DocumentMemory().Peak, snapshot->DocumentMemory().Capacity);
+    bool found = false;
+    snapshot->World().ForEach<UUIDComponent, TransformComponent>([&](EntityID, const UUIDComponent& id, TransformComponent& transform) {
+        if (id.Value == Identity(7))
+        {
+            found = true;
+            EXPECT_FLOAT_EQ(transform.Position.x, 42.f);
+            transform.Position.x = 99.f;
+        }
+    });
+    EXPECT_TRUE(found);
+    EXPECT_FLOAT_EQ(Source.GetComponent<TransformComponent>(entity)->Position.x, 42.f);
+    EXPECT_TRUE(session->Dirty());
+    EXPECT_EQ(session->SceneEpoch(), epoch);
+    ASSERT_TRUE(EditorSceneCandidate::PreparePopulated(std::move(snapshot), Path, Resolver(), &Candidate, &Diagnostics));
+    EXPECT_NE(&Candidate->World(), &Source);
+    Candidate.reset();
+    EXPECT_EQ(coordinator.CancelEnter(request), SceneCancelResult::Cancelled);
+    ASSERT_TRUE(coordinator.FinishCleanup(request));
+    ASSERT_TRUE(session->ResumeAuthoring());
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->Undo());
+    EXPECT_FLOAT_EQ(Source.GetComponent<TransformComponent>(entity)->Position.x, 7.f);
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlaySnapshotRejectsUnsuspendedSessionAndReleasesFailedAdmission)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorPlayCoordinator coordinator = {};
+    SceneRequestId        request     = {};
+    ASSERT_TRUE(coordinator.BeginEnter(&request));
+    SceneStorageLease storage = {};
+    ASSERT_TRUE(Engine->TryAcquireSceneStorage(&storage));
+    std::unique_ptr<SceneInstance> snapshot = {};
+    EXPECT_FALSE(CapturePlaySnapshot(*session, coordinator, request, std::move(storage), Settings, Schemas, ZMega(4), &snapshot, &Diagnostics));
+    EXPECT_NE(storage.Arena(), nullptr);
+    EXPECT_EQ(snapshot, nullptr);
+    ASSERT_TRUE(session->SuspendAuthoring());
+    EXPECT_FALSE(CapturePlaySnapshot(*session, coordinator, request, std::move(storage), Settings, Schemas, 1, &snapshot, &Diagnostics));
+    EXPECT_EQ(snapshot, nullptr);
+    EXPECT_FALSE(AnySlotBusy());
+    EXPECT_EQ(session->Scene(), &Source);
+    EXPECT_TRUE(session->AuthoringSuspended());
+    ASSERT_TRUE(coordinator.FailEnter(request, SceneLoadStage::Admission, SceneLoadError::Resources));
+    ASSERT_TRUE(coordinator.FinishCleanup(request));
+    ASSERT_TRUE(session->ResumeAuthoring());
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlaySnapshotRejectsSceneChangedAfterSuspensionBeforeConsumingStorage)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    ASSERT_TRUE(session->SuspendAuthoring());
+    AddEntity(8);
+
+    EditorPlayCoordinator coordinator = {};
+    SceneRequestId        request     = {};
+    ASSERT_TRUE(coordinator.BeginEnter(&request));
+    SceneStorageLease storage = {};
+    ASSERT_TRUE(Engine->TryAcquireSceneStorage(&storage));
+    std::unique_ptr<SceneInstance> snapshot = {};
+    EXPECT_FALSE(CapturePlaySnapshot(*session, coordinator, request, std::move(storage), Settings, Schemas, ZMega(4), &snapshot, &Diagnostics));
+    EXPECT_NE(storage.Arena(), nullptr);
+    EXPECT_EQ(snapshot, nullptr);
+    EXPECT_TRUE(session->AuthoringSuspended());
+    EXPECT_FALSE(session->ResumeAuthoring());
+    ASSERT_TRUE(coordinator.FailEnter(request, SceneLoadStage::Preparation, SceneLoadError::Invalidated));
+    ASSERT_TRUE(coordinator.FinishCleanup(request));
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlaySnapshotRejectsAnEnterAlreadySealedForPublication)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    ASSERT_TRUE(session->SuspendAuthoring());
+    EditorPlayCoordinator coordinator = {};
+    SceneRequestId        request     = {};
+    ASSERT_TRUE(coordinator.BeginEnter(&request));
+    ASSERT_TRUE(coordinator.BeginEnterCommit(request, coordinator.Generation()));
+    SceneStorageLease storage = {};
+    ASSERT_TRUE(Engine->TryAcquireSceneStorage(&storage));
+    std::unique_ptr<SceneInstance> snapshot = {};
+    EXPECT_FALSE(CapturePlaySnapshot(*session, coordinator, request, std::move(storage), Settings, Schemas, ZMega(4), &snapshot, &Diagnostics));
+    EXPECT_NE(storage.Arena(), nullptr);
+    EXPECT_EQ(snapshot, nullptr);
+    ASSERT_TRUE(coordinator.FinishEnterCommit(request));
+    ASSERT_TRUE(coordinator.FinishCleanup(request));
+    ASSERT_TRUE(session->ResumeAuthoring());
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayPreparationCapturesCommittedGridAfterCancellingPreviewAndRetainsHistory)
+{
+    const auto entity  = AddEntity(7);
+    auto       session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner                    = {};
+    owner.Session                        = session.get();
+    owner.UUID                           = Settings.UUID;
+    owner.Name                           = "Unsaved";
+    const EditorSceneSettingsHooks hooks = {
+        .Context = &owner,
+        .ReadGrid =
+            [](void* context, const Scene&, EditorGridView& view) {
+                auto& scene    = *static_cast<EditorScene*>(context);
+                view.SceneUUID = scene.UUID;
+                view.Value     = scene.AuthoredGrid;
+                view.Editable  = true;
+                return true;
+            },
+        .ApplyGrid = [](void* context, Scene&, const SceneGridSettings& value) { static_cast<EditorScene*>(context)->AuthoredGrid = value; },
+    };
+    ASSERT_TRUE(session->SetSceneSettingsHooks(hooks));
+    const auto target = session->TargetFor(entity);
+    ASSERT_TRUE(session->BeginTransform({&target, 1}));
+    auto transform       = CaptureLocalTransform(*Source.GetComponent<TransformComponent>(entity));
+    transform.Position.x = 42.f;
+    ASSERT_TRUE(session->PreviewTransforms({&transform, 1}));
+    ASSERT_TRUE(session->Commit());
+    ASSERT_TRUE(session->BeginGridSettings());
+    auto preview     = owner.AuthoredGrid;
+    preview.Origin.x = 12.f;
+    ASSERT_TRUE(session->PreviewGridSettings(preview));
+    ASSERT_FLOAT_EQ(owner.AuthoredGrid.Origin.x, 12.f);
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_NE(preparation.Snapshot(), nullptr);
+        ASSERT_NE(preparation.Snapshot()->Document().Settings(), nullptr);
+        EXPECT_FLOAT_EQ(owner.AuthoredGrid.Origin.x, 0.f);
+        EXPECT_FLOAT_EQ(preparation.Snapshot()->Document().Settings()->Grid.Origin.x, 0.f);
+        EXPECT_TRUE(session->AuthoringSuspended());
+        EXPECT_TRUE(session->Dirty());
+        ASSERT_TRUE(preparation.PrepareCandidate(Resolver(), &Diagnostics));
+        EXPECT_EQ(preparation.Snapshot(), nullptr);
+        ASSERT_NE(preparation.Candidate(), nullptr);
+        ASSERT_NE(preparation.Candidate()->Document().Settings(), nullptr);
+        EXPECT_FLOAT_EQ(preparation.Candidate()->Document().Settings()->Grid.Origin.x, 0.f);
+        EXPECT_EQ(preparation.Candidate()->Document().Settings()->Name, "Unsaved");
+        ZEngine::Helpers::Scope<EditorSceneCandidate> external = {};
+        ASSERT_TRUE(preparation.TakeCandidate(request, &external));
+        EXPECT_EQ(preparation.Candidate(), nullptr);
+        ASSERT_TRUE(preparation.ReturnCandidate(request, external));
+        EXPECT_EQ(external, nullptr);
+        ASSERT_TRUE(preparation.Cancel());
+        EXPECT_FALSE(AnySlotBusy());
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::Edit);
+        SceneLoadResult result = {};
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Cancelled);
+        ASSERT_TRUE(preparation.Acknowledge(request));
+    }
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->Undo());
+    EXPECT_FLOAT_EQ(Source.GetComponent<TransformComponent>(entity)->Position.x, 7.f);
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, CancelledExternalPlayCandidateBlocksNewPreparationUntilRetirement)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_TRUE(preparation.PrepareCandidate(Resolver(), &Diagnostics));
+        ZEngine::Helpers::Scope<EditorSceneCandidate> external = {};
+        ASSERT_TRUE(preparation.TakeCandidate(request, &external));
+        ASSERT_TRUE(preparation.Cancel());
+        EXPECT_FALSE(session->AuthoringSuspended());
+        EXPECT_TRUE(AnySlotBusy());
+        SceneLoadResult result = {};
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Cancelled);
+        EXPECT_TRUE(result.CleanupPending);
+        ASSERT_TRUE(session->BeginMutationPhase());
+        SceneRequestId next = {9, 9};
+        EXPECT_FALSE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &next, &Diagnostics));
+        EXPECT_EQ(next, (SceneRequestId{9, 9}));
+        external.reset();
+        ASSERT_TRUE(preparation.FinishExternalCleanup(request));
+        EXPECT_FALSE(AnySlotBusy());
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &next, &Diagnostics));
+        EXPECT_NE(next, request);
+        ASSERT_TRUE(preparation.Cancel());
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayCandidateFailureReleasesItsSlotAndRestoresAuthoring)
+{
+    AddEntity(7, true);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    AssetExists       = false;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        EXPECT_FALSE(preparation.PrepareCandidate(Resolver(), &Diagnostics));
+        EXPECT_EQ(preparation.Candidate(), nullptr);
+        EXPECT_EQ(preparation.Snapshot(), nullptr);
+        EXPECT_FALSE(AnySlotBusy());
+        EXPECT_FALSE(session->AuthoringSuspended());
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::Edit);
+        SceneLoadResult result = {};
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Failed);
+        EXPECT_EQ(result.Stage, SceneLoadStage::Assets);
+        EXPECT_EQ(result.Error, SceneLoadError::Resources);
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorPlayAssetIntegrationTest, CandidateUsesRetainedMeshVersionAndRejectsAReimport)
+{
+    ASSERT_TRUE(IngestMesh(2.f));
+    auto*                              assets    = ZEngine::Managers::AssetManager::Instance();
+    ZEngine::Managers::AssetCacheLease authoring = {};
+    ASSERT_TRUE(authoring.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(assets->RetainMeshAssets(Identity(500000), authoring));
+    uint32_t authoring_draws   = 0;
+    uint64_t authoring_version = 0;
+    ASSERT_TRUE(assets->TryGetRetainedMeshVersion(Identity(500000), authoring, &authoring_draws, &authoring_version));
+    const auto entity  = AddEntity(7, true);
+    auto       session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_TRUE(preparation.RetainCpuVersions(&authoring, nullptr, &Diagnostics));
+        std::unique_ptr<SceneInstance> snapshot = {};
+        ASSERT_TRUE(preparation.TakeSnapshot(request, &snapshot));
+        ZEngine::Helpers::Scope<EditorSceneCandidate> candidate = {};
+        bool                                          prepared  = false;
+        std::thread                                   worker([&] { prepared = PrepareRetainedPlayCandidate(snapshot, owner.SourcePath, *assets, &candidate, &Diagnostics); });
+        worker.join();
+        ASSERT_TRUE(prepared);
+        ASSERT_TRUE(preparation.ReturnCandidate(request, candidate));
+        ASSERT_NE(preparation.Candidate(), nullptr);
+        EXPECT_EQ(preparation.Candidate()->DrawCount(), 1u);
+        ASSERT_EQ(preparation.Candidate()->RetainedMeshVersions().size(), 1u);
+        EXPECT_EQ(preparation.Candidate()->RetainedMeshVersions()[0], authoring_version);
+        ASSERT_TRUE(preparation.ValidateRetainedCandidate(*assets, &Diagnostics));
+        ASSERT_TRUE(IngestMesh(31.f));
+        EXPECT_FALSE(preparation.ValidateRetainedCandidate(*assets, &Diagnostics));
+        ASSERT_TRUE(preparation.TakeCandidate(request, &candidate));
+        ASSERT_TRUE(assets->RetainMeshAssets(Identity(500000), candidate->Instance().SourceAssets()));
+        ASSERT_TRUE(preparation.ReturnCandidate(request, candidate));
+        EXPECT_FALSE(preparation.ValidateRetainedCandidate(*assets, &Diagnostics));
+        EXPECT_TRUE(Source.IsAlive(entity));
+        ASSERT_TRUE(preparation.Cancel());
+        ASSERT_TRUE(session->BeginMutationPhase());
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_TRUE(preparation.RetainCpuVersions(&authoring, nullptr, &Diagnostics));
+        EXPECT_FALSE(preparation.PrepareRetainedCandidate(*assets, &Diagnostics));
+        EXPECT_EQ(preparation.Candidate(), nullptr);
+        EXPECT_FALSE(AnySlotBusy());
+        EXPECT_FALSE(session->AuthoringSuspended());
+        EXPECT_TRUE(Source.IsAlive(entity));
+        SceneLoadResult result = {};
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Failed);
+        EXPECT_EQ(result.Stage, SceneLoadStage::Assets);
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorPlayAssetIntegrationTest, CandidateCapturesMaterialAndRejectsChangedGpuValues)
+{
+    const auto                        material_id = Identity(600000);
+    ZEngine::Importers::AssetMaterial material    = {};
+    material.MaterialUUID                         = material_id;
+    material.Name.init(&Memory.MainArena, "Play material");
+    ASSERT_TRUE(ZEngine::Managers::AssetManager::IngestMaterial(std::move(material)));
+    ASSERT_TRUE(IngestMesh(2.f, material_id));
+    auto*                              assets    = ZEngine::Managers::AssetManager::Instance();
+    ZEngine::Managers::AssetCacheLease authoring = {};
+    ASSERT_TRUE(authoring.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(assets->RetainMeshAssets(Identity(500000), authoring));
+    AddEntity(7, true);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_TRUE(preparation.RetainCpuVersions(&authoring, nullptr, &Diagnostics));
+        ASSERT_TRUE(preparation.PrepareRetainedCandidate(*assets, &Diagnostics));
+        ASSERT_EQ(preparation.Candidate()->RetainedMaterialBindings().size(), 1u);
+        EXPECT_EQ(preparation.Candidate()->RetainedMaterialBindings()[0].UUID, material_id);
+        ASSERT_TRUE(preparation.ValidateRetainedCandidate(*assets, &Diagnostics));
+        const auto slot = *assets->UUIDToMaterialSlot.find(material_id);
+        {
+            std::lock_guard lock(assets->IngestMutex);
+            assets->GPUMeshMaterials[slot].AlbedoColor.x += 1.f;
+        }
+        EXPECT_FALSE(preparation.ValidateRetainedCandidate(*assets, &Diagnostics));
+        ASSERT_TRUE(preparation.Cancel());
+        EXPECT_FALSE(AnySlotBusy());
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayCandidateRetainsExactCpuPinsUntilItsExternalOwnerRetires)
+{
+    AssetPayloadAllocation payload   = {};
+    AssetCacheLease        authoring = {};
+    ASSERT_TRUE(authoring.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(authoring.Retain(4, &payload));
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_TRUE(preparation.RetainCpuVersions(&authoring, nullptr, &Diagnostics));
+        EXPECT_EQ(payload.References.load(), 3u);
+        authoring.Reset();
+        EXPECT_EQ(payload.References.load(), 2u);
+        ASSERT_TRUE(preparation.PrepareCandidate(Resolver(), &Diagnostics));
+        ZEngine::Helpers::Scope<EditorSceneCandidate> external = {};
+        ASSERT_TRUE(preparation.TakeCandidate(request, &external));
+        ASSERT_TRUE(preparation.Cancel());
+        EXPECT_EQ(payload.References.load(), 2u);
+        external.reset();
+        EXPECT_EQ(payload.References.load(), 1u);
+        ASSERT_TRUE(preparation.FinishExternalCleanup(request));
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, ConflictingAuthoringCpuVersionsRejectPlayPreparationWithoutChangingOwners)
+{
+    AssetPayloadAllocation old_version = {}, new_version = {};
+    AssetCacheLease        first = {}, second = {};
+    ASSERT_TRUE(first.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(second.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(first.Retain(4, &old_version));
+    ASSERT_TRUE(second.Retain(4, &new_version));
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        EXPECT_FALSE(preparation.RetainCpuVersions(&first, &second, &Diagnostics));
+        EXPECT_EQ(old_version.References.load(), 2u);
+        EXPECT_EQ(new_version.References.load(), 2u);
+        EXPECT_FALSE(AnySlotBusy());
+        EXPECT_FALSE(session->AuthoringSuspended());
+        SceneLoadResult result = {};
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Failed);
+        EXPECT_EQ(result.Stage, SceneLoadStage::Assets);
+        EXPECT_EQ(result.Error, SceneLoadError::Invalidated);
+    }
+    session->Shutdown();
+    first.Reset();
+    second.Reset();
+}
+
+TEST_F(EditorSceneCandidateTest, IsolatedSnapshotCanMoveToWorkerAndReturnAsTheSameCandidate)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        std::unique_ptr<SceneInstance> snapshot = {};
+        ASSERT_TRUE(preparation.TakeSnapshot(request, &snapshot));
+        const auto*                                   original  = snapshot.get();
+        ZEngine::Helpers::Scope<EditorSceneCandidate> candidate = {};
+        const auto                                    assets    = Resolver();
+        bool                                          success   = false;
+        std::thread                                   worker([&] { success = EditorSceneCandidate::PreparePopulatedForPlay(std::move(snapshot), {}, assets, &candidate, &Diagnostics); });
+        worker.join();
+        ASSERT_TRUE(success);
+        ASSERT_NE(candidate, nullptr);
+        EXPECT_EQ(&candidate->Instance(), original);
+        ASSERT_TRUE(preparation.ReturnCandidate(request, candidate));
+        EXPECT_EQ(candidate, nullptr);
+        EXPECT_TRUE(session->AuthoringSuspended());
+        ASSERT_TRUE(preparation.Cancel());
+        EXPECT_FALSE(AnySlotBusy());
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayPreparationFailureRestoresSessionAndReportsAdmission)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner       = {};
+    owner.Session           = session.get();
+    owner.UUID              = Settings.UUID;
+    SceneStorageLease first = {}, second = {};
+    ASSERT_TRUE(Engine->TryAcquireSceneStorage(&first));
+    ASSERT_TRUE(Engine->TryAcquireSceneStorage(&second));
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        EXPECT_FALSE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        EXPECT_TRUE(static_cast<bool>(request));
+        EXPECT_FALSE(session->AuthoringSuspended());
+        EXPECT_EQ(session->Scene(), &Source);
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::Edit);
+        SceneLoadResult result = {};
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Failed);
+        EXPECT_EQ(result.Stage, SceneLoadStage::Admission);
+        EXPECT_EQ(result.Error, SceneLoadError::Resources);
+        ASSERT_TRUE(preparation.Acknowledge(request));
+        first.Reset();
+        second.Reset();
+        ASSERT_TRUE(session->BeginMutationPhase());
+        EXPECT_FALSE(preparation.Begin(*session, owner, *Engine, Schemas, 1, &request, &Diagnostics));
+        EXPECT_FALSE(session->AuthoringSuspended());
+        EXPECT_FALSE(AnySlotBusy());
+        ASSERT_TRUE(preparation.Poll(request, &result));
+        EXPECT_EQ(result.Outcome, SceneLoadOutcome::Failed);
+        EXPECT_EQ(result.Stage, SceneLoadStage::Preparation);
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayPreparationKeepsRecoveryStateUntilRetainedBindingIsRestored)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        ASSERT_TRUE(preparation.PrepareCandidate(Resolver(), &Diagnostics));
+        ZEngine::Helpers::Scope<EditorSceneCandidate> external = {};
+        ASSERT_TRUE(preparation.TakeCandidate(request, &external));
+        Engine->Scene = nullptr;
+        EXPECT_FALSE(preparation.Cancel());
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::EnterError);
+        EXPECT_TRUE(session->AuthoringSuspended());
+        EXPECT_TRUE(AnySlotBusy());
+        EXPECT_FALSE(preparation.RetryRecovery());
+        Engine->Scene = &Source;
+        EXPECT_FALSE(preparation.RetryRecovery());
+        external.reset();
+        ASSERT_TRUE(preparation.FinishExternalCleanup(request));
+        EXPECT_FALSE(AnySlotBusy());
+        ASSERT_TRUE(preparation.RetryRecovery());
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::Edit);
+        EXPECT_FALSE(session->AuthoringSuspended());
+    }
+    session->Shutdown();
+}
+
+TEST_F(EditorSceneCandidateTest, PlayPreparationRejectsChangedWorldServiceBinding)
+{
+    AddEntity(7);
+    ActorManager first = {}, replacement = {};
+    first.Initialize(&Memory.MainArena, Source);
+    replacement.Initialize(&Memory.MainArena, Source);
+    Engine->ActorManager = &first;
+    auto session         = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        Engine->ActorManager = &replacement;
+        EXPECT_FALSE(preparation.Cancel());
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::EnterError);
+        EXPECT_TRUE(session->AuthoringSuspended());
+        EXPECT_FALSE(preparation.RetryRecovery());
+        Engine->ActorManager = &first;
+        ASSERT_TRUE(preparation.RetryRecovery());
+        EXPECT_FALSE(session->AuthoringSuspended());
+    }
+    session->Shutdown();
+    first.Shutdown();
+    replacement.Shutdown();
+    Engine->ActorManager = nullptr;
+}
+
+TEST_F(EditorSceneCandidateTest, PlayPreparationRejectsAReactivatedWorldEvenWhenPointerMatches)
+{
+    AddEntity(7);
+    auto session = std::make_unique<EditorSession>();
+    ASSERT_TRUE(session->Initialize(&Memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+    ASSERT_TRUE(session->BeginMutationPhase());
+    ASSERT_TRUE(session->BindScene(&Source));
+    EditorScene owner = {};
+    owner.Session     = session.get();
+    owner.UUID        = Settings.UUID;
+    {
+        EditorPlayPreparation preparation = {};
+        SceneRequestId        request     = {};
+        ASSERT_TRUE(preparation.Begin(*session, owner, *Engine, Schemas, ZMega(4), &request, &Diagnostics));
+        {
+            ScenePublication::Transition transition = {};
+            ASSERT_TRUE(Engine->ScenePublication.TryBegin(Engine->ScenePublication.Generation(), &transition));
+            transition.Publish();
+        }
+        ASSERT_EQ(Engine->Scene, &Source);
+        EXPECT_FALSE(preparation.Cancel());
+        EXPECT_EQ(preparation.Mode(), EditorPlayCoordinator::Mode::EnterError);
+        EXPECT_TRUE(session->AuthoringSuspended());
+        EXPECT_FALSE(preparation.RetryRecovery());
+        EXPECT_FALSE(AnySlotBusy());
+    }
+    session->Shutdown();
 }

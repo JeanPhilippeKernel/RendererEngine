@@ -4,15 +4,75 @@
 #include <ZEngine/Core/VFS/Platform/VFSInotifyWatcher.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <gtest/gtest.h>
+#include <sys/inotify.h>
+#include <unistd.h>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <thread>
 
 using namespace ZEngine::Core::VFS;
 using ZEngine::Core::Containers::Array;
 using ZEngine::Core::Memory::MemoryManager;
 using ZEngine::Helpers::secure_strcmp;
+
+namespace ZEngine::Core::VFS
+{
+    struct VFSInotifyWatcherTestAccess
+    {
+        static bool Deliver(VFSInotifyWatcher& watcher, uint32_t mask, uint32_t cookie, const char* name)
+        {
+            const auto first = watcher.m_wd_to_entry.begin();
+            if (first == watcher.m_wd_to_entry.end())
+            {
+                return false;
+            }
+            alignas(inotify_event) char buffer[sizeof(inotify_event) + 256] = {};
+            const size_t                length                              = Helpers::secure_strlen(name) + 1;
+            if (length > sizeof(buffer) - sizeof(inotify_event))
+            {
+                return false;
+            }
+            auto* raw   = reinterpret_cast<inotify_event*>(buffer);
+            raw->wd     = (*first).first;
+            raw->mask   = mask;
+            raw->cookie = cookie;
+            raw->len    = static_cast<uint32_t>((length + 3) & ~size_t{3});
+            if (Helpers::secure_memcpy(raw->name, sizeof(buffer) - sizeof(inotify_event), name, length) != Helpers::MEMORY_OP_SUCCESS)
+            {
+                return false;
+            }
+            watcher.TranslateBuffer(buffer, sizeof(inotify_event) + raw->len);
+            return true;
+        }
+
+        static void Finish(VFSInotifyWatcher& watcher, bool read_failed = false)
+        {
+            watcher.FinishPendingEvents(read_failed);
+        }
+
+        static bool DeliverCreates(VFSInotifyWatcher& watcher)
+        {
+            const auto first = watcher.m_wd_to_entry.begin();
+            if (first == watcher.m_wd_to_entry.end())
+            {
+                return false;
+            }
+            alignas(inotify_event) char buffer[4 * (sizeof(inotify_event) + 4)] = {};
+            for (uint32_t index = 0; index < 4; ++index)
+            {
+                auto* raw    = reinterpret_cast<inotify_event*>(buffer + index * (sizeof(inotify_event) + 4));
+                raw->wd      = (*first).first;
+                raw->mask    = IN_CREATE;
+                raw->len     = 4;
+                raw->name[0] = static_cast<char>('a' + index);
+            }
+            watcher.TranslateBuffer(buffer, sizeof(buffer));
+            return true;
+        }
+    };
+} // namespace ZEngine::Core::VFS
 
 namespace
 {
@@ -108,6 +168,53 @@ TEST_F(VFSInotifyWatcherTest, ReportsFileCreation)
     EXPECT_TRUE(Contains(file.c_str(), WatchEventKind::Created));
 }
 
+TEST_F(VFSInotifyWatcherTest, OverlongEventReportsLossInsteadOfATruncatedPath)
+{
+    VFSInotifyWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), false), INVALID_WATCH_HANDLE);
+    const std::string name(240, 'x');
+    ASSERT_GE(m_root.string().size() + 1 + name.size(), MAX_FILE_PATH_COUNT);
+    ASSERT_TRUE(VFSInotifyWatcherTestAccess::Deliver(watcher, IN_CREATE, 0, name.c_str()));
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    ASSERT_EQ(EventCount(), 1u);
+    EXPECT_EQ(m_events[0].Kind, WatchEventKind::Overflow);
+    EXPECT_EQ(watcher.AddWatch(std::string(MAX_FILE_PATH_COUNT, 'x').c_str(), false), INVALID_WATCH_HANDLE);
+}
+
+TEST_F(VFSInotifyWatcherTest, InaccessibleRecursiveDirectoryReportsLostCoverage)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "The root user bypasses directory permissions";
+    }
+    const auto      restricted = m_root / "restricted";
+    std::error_code error      = {};
+    ASSERT_TRUE(std::filesystem::create_directory(restricted, error));
+    ASSERT_FALSE(error);
+    struct RestorePermissions
+    {
+        std::filesystem::path Path = {};
+        ~RestorePermissions()
+        {
+            std::error_code ignored = {};
+            std::filesystem::permissions(Path, std::filesystem::perms::owner_all, ignored);
+        }
+    } restore = {restricted};
+    std::filesystem::permissions(restricted, std::filesystem::perms::none, error);
+    ASSERT_FALSE(error);
+    VFSInotifyWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+    Drain(watcher);
+    bool lost = false;
+    for (size_t i = 0; i < m_events.size(); ++i)
+    {
+        lost |= m_events[i].Kind == WatchEventKind::Overflow;
+    }
+    EXPECT_TRUE(lost);
+}
+
 TEST_F(VFSInotifyWatcherTest, ReportsFileModification)
 {
     VFSInotifyWatcher watcher;
@@ -189,6 +296,101 @@ TEST_F(VFSInotifyWatcherTest, MoveOutOfRootBecomesDelete)
     EXPECT_TRUE(Contains(inside.c_str(), WatchEventKind::Deleted));
 
     std::filesystem::remove(outside, ec);
+}
+
+TEST_F(VFSInotifyWatcherTest, RenameNamesInSeparateReadBuffersStayPaired)
+{
+    VFSInotifyWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), false), INVALID_WATCH_HANDLE);
+    ASSERT_TRUE(VFSInotifyWatcherTestAccess::Deliver(watcher, IN_MOVED_FROM, 123, "old.glb"));
+    ASSERT_TRUE(VFSInotifyWatcherTestAccess::Deliver(watcher, IN_MOVED_TO, 123, "new.glb"));
+    VFSInotifyWatcherTestAccess::Finish(watcher);
+    watcher.Poll([](void* ctx, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(ctx)->push(event); }, &m_events);
+
+    ASSERT_EQ(EventCount(), 1u);
+    EXPECT_EQ(m_events[0].Kind, WatchEventKind::Renamed);
+    EXPECT_STREQ(m_events[0].OldPath, (m_root / "old.glb").c_str());
+    EXPECT_STREQ(m_events[0].Path, (m_root / "new.glb").c_str());
+}
+
+TEST_F(VFSInotifyWatcherTest, SaturatedNativeBatchAndQueueReportLossWithoutArenaGrowth)
+{
+    VFSInotifyWatcher watcher = {};
+    watcher.Initialize(&m_manager.MainArena, 64, 2);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), false), INVALID_WATCH_HANDLE);
+    const auto used = m_manager.MainArena.m_current_offset;
+    ASSERT_TRUE(VFSInotifyWatcherTestAccess::DeliverCreates(watcher));
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    ASSERT_EQ(EventCount(), 3u);
+    EXPECT_EQ(m_events[2].Kind, WatchEventKind::Overflow);
+    m_events.clear();
+    for (int index = 0; index < 4; ++index)
+    {
+        const auto name = std::to_string(index);
+        ASSERT_TRUE(VFSInotifyWatcherTestAccess::Deliver(watcher, IN_CREATE, 0, name.c_str()));
+    }
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    ASSERT_EQ(EventCount(), 3u);
+    EXPECT_EQ(m_events[2].Kind, WatchEventKind::Overflow);
+    EXPECT_EQ(m_manager.MainArena.m_current_offset, used);
+}
+
+TEST_F(VFSInotifyWatcherTest, RecursiveDirectoryCapacityReportsLostCoverage)
+{
+    std::error_code error = {};
+    for (int index = 0; index < 5; ++index)
+    {
+        ASSERT_TRUE(std::filesystem::create_directory(m_root / std::to_string(index), error));
+        ASSERT_FALSE(error);
+    }
+    VFSInotifyWatcher watcher = {};
+    watcher.Initialize(&m_manager.MainArena, 64, 2);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+    EXPECT_EQ(watcher.DescriptorCount(), 4u);
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
+}
+
+TEST_F(VFSInotifyWatcherTest, UnmatchedMoveAndReadFailureReportLostContinuity)
+{
+    VFSInotifyWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), false), INVALID_WATCH_HANDLE);
+    ASSERT_TRUE(VFSInotifyWatcherTestAccess::Deliver(watcher, IN_MOVED_FROM, 123, "old.glb"));
+    VFSInotifyWatcherTestAccess::Finish(watcher);
+    VFSInotifyWatcherTestAccess::Finish(watcher, true);
+    watcher.Poll([](void* ctx, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(ctx)->push(event); }, &m_events);
+
+    ASSERT_EQ(EventCount(), 2u);
+    EXPECT_EQ(m_events[0].Kind, WatchEventKind::Deleted);
+    EXPECT_EQ(m_events[1].Kind, WatchEventKind::Overflow);
+}
+
+TEST_F(VFSInotifyWatcherTest, MovingWatchedRootReportsLostCoverage)
+{
+    const auto      watched = m_root / "watched";
+    const auto      moved   = m_root / "moved";
+    std::error_code error   = {};
+    ASSERT_TRUE(std::filesystem::create_directory(watched, error));
+    ASSERT_FALSE(error);
+    VFSInotifyWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(watched.c_str(), true), INVALID_WATCH_HANDLE);
+    std::filesystem::rename(watched, moved, error);
+    ASSERT_FALSE(error);
+    Drain(watcher);
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
+}
+
+TEST_F(VFSInotifyWatcherTest, UnexpectedRootWatchRemovalReportsLostCoverage)
+{
+    VFSInotifyWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), false), INVALID_WATCH_HANDLE);
+    ASSERT_TRUE(VFSInotifyWatcherTestAccess::Deliver(watcher, IN_IGNORED, 0, ""));
+    watcher.Poll([](void* context, const VFSWatchEvent& event) { static_cast<Array<VFSWatchEvent>*>(context)->push(event); }, &m_events);
+    EXPECT_TRUE(Contains("", WatchEventKind::Overflow));
 }
 
 TEST_F(VFSInotifyWatcherTest, RecursiveWatchCoversExistingSubdirectories)

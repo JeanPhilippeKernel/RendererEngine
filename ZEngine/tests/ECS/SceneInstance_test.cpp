@@ -20,6 +20,8 @@
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::ECS;
 using namespace ZEngine::ECS::Components;
+using ZEngine::Managers::AssetCacheLease;
+using ZEngine::Managers::AssetPayloadAllocation;
 
 namespace
 {
@@ -146,6 +148,37 @@ TEST_F(SceneInstanceTest, SourceCpuLeaseRetiresBeforeItsSceneStorageIsReused)
     ASSERT_TRUE(Create());
     Instance.reset();
     slab.Shutdown();
+}
+
+TEST_F(SceneInstanceTest, ExactCpuLeaseMergePreflightsAllSlotsBeforeTakingAnyPins)
+{
+    AssetPayloadAllocation early = {}, old_version = {}, new_version = {};
+    AssetCacheLease        first = {}, second = {}, destination = {}, uninitialized = {};
+    ASSERT_TRUE(first.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(second.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(destination.Initialize(&Memory.MainArena));
+    ASSERT_TRUE(first.Retain(2, &early));
+    ASSERT_TRUE(first.Retain(9000, &old_version));
+    ASSERT_TRUE(second.Retain(9000, &new_version));
+    EXPECT_FALSE(destination.MergeExact(&first, &second));
+    EXPECT_EQ(early.References.load(), 2u);
+    EXPECT_EQ(old_version.References.load(), 2u);
+    EXPECT_EQ(new_version.References.load(), 2u);
+    EXPECT_FALSE(destination.MergeExact(&first, &uninitialized));
+    EXPECT_EQ(early.References.load(), 2u);
+    ASSERT_TRUE(destination.MergeExact(&first));
+    EXPECT_EQ(early.References.load(), 3u);
+    EXPECT_EQ(old_version.References.load(), 3u);
+    EXPECT_FALSE(destination.MergeExact(&second));
+    EXPECT_EQ(early.References.load(), 3u);
+    EXPECT_EQ(old_version.References.load(), 3u);
+    EXPECT_EQ(new_version.References.load(), 2u);
+    destination.Reset();
+    first.Reset();
+    second.Reset();
+    EXPECT_EQ(early.References.load(), 1u);
+    EXPECT_EQ(old_version.References.load(), 1u);
+    EXPECT_EQ(new_version.References.load(), 1u);
 }
 
 TEST_F(SceneInstanceTest, BuiltInCodecsExplicitlyAdmitPureWorkerExecution)

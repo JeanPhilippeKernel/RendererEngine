@@ -1,5 +1,6 @@
 #include <ZEngine/Core/VFS/VFSMountState.h>
 #include <ZEngine/Core/VFS/VFSRootLease.h>
+#include <cstring>
 #include <utility>
 
 namespace ZEngine::Core::VFS
@@ -32,6 +33,22 @@ namespace ZEngine::Core::VFS
     }
 
     VFSRootLease::VFSRootLease() noexcept : m_mounts() {}
+
+    bool VFSProjectInventoryRoot::IsShadowed(const VFSRelativePath& path) const noexcept
+    {
+        if (!IsValid() || !path.IsValid())
+        {
+            return true;
+        }
+        for (const auto& shadow : m_shadowed)
+        {
+            if (shadow.IsValid() && shadow.Length() <= path.Length() && std::memcmp(shadow.CStr(), path.CStr(), shadow.Length()) == 0 && (shadow.Length() == path.Length() || path.CStr()[shadow.Length()] == '/'))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     VFSRootLease::~VFSRootLease()
     {
         Reset();
@@ -91,6 +108,32 @@ namespace ZEngine::Core::VFS
     VFSResult<bool> VFSRootLease::Overlaps(const VFSRootLease& other) const
     {
         return m_operations && other.m_operations ? m_operations->Overlaps(*other.m_operations) : VFSResult<bool>::Fail(VFSError::Unsupported);
+    }
+
+    VFSResult<bool> VFSRootLease::SameRoot(const IVFSRootOperations& other) const
+    {
+        using Result = VFSResult<bool>;
+        if (!m_operations)
+        {
+            return Result::Fail(VFSError::Unsupported);
+        }
+        const auto own    = m_operations->RootIdentity();
+        const auto theirs = other.RootIdentity();
+        if (own.Failed() || theirs.Failed())
+        {
+            return Result::Fail(own.Failed() ? own.Error() : theirs.Error());
+        }
+        if (!own.Value().IsValid() || !theirs.Value().IsValid())
+        {
+            return Result::Fail(VFSError::Corrupted);
+        }
+        if (own.Value() != theirs.Value())
+        {
+            return Result::Ok(false);
+        }
+        // The supplied native backend checks the implementation type; a
+        // fabricated memory-backend identity is not a native directory.
+        return other.Overlaps(*m_operations);
     }
 
     VFSResult<void> VFSRootLease::ReserveWorkingMemory(IVFSWorkingMemoryBudget& budget, VFSWorkingMemoryReservation* output) const

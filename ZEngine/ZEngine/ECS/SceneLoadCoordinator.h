@@ -213,6 +213,13 @@ namespace ZEngine::ECS
             return record && record->State != Phase::Terminal;
         }
 
+        /// Preparation must finish before the publication guard is entered.
+        bool Preparing(SceneRequestId request) const noexcept
+        {
+            const auto* record = Find(request);
+            return record && record->State == Phase::Preparing;
+        }
+
         /// Roll back a start ONLY when submission failed and no worker/upload
         /// ever received the payload. The host must discard that payload first.
         bool DeferUnsubmitted(SceneRequestId request) noexcept

@@ -25,6 +25,7 @@ namespace
         VFSPath                  LastOpen      = {};
         uint32_t                 MutationCalls = 0;
         std::vector<VFSDirEntry> Entries{};
+        VFSError                 ListError = VFSError::OK;
 
         explicit MockBackend(const char* name, VFSBackendCaps caps = VFSBackendCaps::Read) : Name(name), Caps(caps) {}
 
@@ -64,6 +65,10 @@ namespace
         }
         VFSResult<Array<VFSDirEntry>> List(ArenaAllocator* arena, const VFSPath&) const override
         {
+            if (ListError != VFSError::OK)
+            {
+                return VFSResult<Array<VFSDirEntry>>::Fail(ListError);
+            }
             Array<VFSDirEntry> result{};
             result.init(arena, Entries.size() + 1);
             for (const auto& entry : Entries)
@@ -236,12 +241,14 @@ TEST_F(VFSContextTest, EngineOnlyAuditDeniesSourceReadsAndCountsAttempts)
     VFSReadRootLease        read_root   = {};
     VFSPublicationRootLease publication = {};
     VFSScratchRootLease     scratch     = {};
+    VFSProjectInventoryRoot inventory   = {};
     EXPECT_EQ(m_ctx.AcquireReadRoot(P("/project"), &read_root).Error(), VFSError::PermissionDenied);
     EXPECT_EQ(m_ctx.AcquirePublicationRoot(P("/project"), &publication).Error(), VFSError::PermissionDenied);
     EXPECT_EQ(m_ctx.AcquireScratchRoot(P("/project"), &scratch).Error(), VFSError::PermissionDenied);
-    EXPECT_EQ(m_ctx.DeniedSourceAccesses(), 7u);
+    EXPECT_EQ(m_ctx.AcquireProjectInventoryRoot(&project, &inventory, {}).Error(), VFSError::PermissionDenied);
+    EXPECT_EQ(m_ctx.DeniedSourceAccesses(), 8u);
     (void) m_ctx.Open(P("/ZodiacEngine/Settings/test"), VFSOpenFlags::Read);
-    EXPECT_EQ(m_ctx.DeniedSourceAccesses(), 7u);
+    EXPECT_EQ(m_ctx.DeniedSourceAccesses(), 8u);
     EXPECT_EQ(engine.LastOpen, P("/Settings/test"));
 }
 
@@ -366,4 +373,39 @@ TEST(VFSListingTest, LargeDuplicateListingSurvivesHashAndOutputGrowth)
     ASSERT_EQ(result.Value().size(), 4096u);
     for (size_t i = 0; i < result.Value().size(); ++i)
         EXPECT_TRUE(result.Value()[i].Path == backend.Entries[i].Path);
+}
+
+TEST(VFSListingTest, RejectsIncompleteOverlayListingButAllowsAbsentDirectories)
+{
+    MemoryManager memory{};
+    memory.Initialize(ZMega(16), {});
+    VFSContext vfs{};
+    vfs.Initialize(&memory.MainArena, 8);
+    ArenaAllocator output{};
+    output.Initialize(ZMega(8), 0);
+    MockBackend base("base"), overlay("overlay");
+    base.Entries = {
+        {{}, P("/assets/asset.png"), false}
+    };
+    ASSERT_TRUE(vfs.Mount(&base, VFSPath::Root(), 0).Succeeded());
+    ASSERT_TRUE(vfs.Mount(&overlay, P("/assets"), 10).Succeeded());
+
+    overlay.ListError = VFSError::IOError;
+    EXPECT_EQ(vfs.List(P("/assets"), &output).Error(), VFSError::IOError);
+    overlay.ListError = VFSError::OK;
+    overlay.Entries   = {
+        {{}, P("/overlay.png"), false}
+    };
+    base.ListError = VFSError::PermissionDenied;
+    EXPECT_EQ(vfs.List(P("/assets"), &output).Error(), VFSError::PermissionDenied);
+    base.ListError    = VFSError::OK;
+    overlay.ListError = VFSError::NotFound;
+    auto listing      = vfs.List(P("/assets"), &output);
+    ASSERT_TRUE(listing.Succeeded());
+    ASSERT_EQ(listing.Value().size(), 1u);
+    EXPECT_EQ(listing.Value()[0].Path, P("/assets/asset.png"));
+    base.ListError = VFSError::NotFound;
+    EXPECT_EQ(vfs.List(P("/assets"), &output).Error(), VFSError::NotFound);
+    base.ListError = VFSError::NotADirectory;
+    EXPECT_EQ(vfs.List(P("/assets"), &output).Error(), VFSError::NotADirectory);
 }

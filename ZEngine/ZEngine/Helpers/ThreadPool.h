@@ -84,8 +84,11 @@ namespace ZEngine::Helpers
         /// callers must retry, reject, or explicitly handle CPU-only fallback.
         bool Submit(void* ctx, TaskFn fn)
         {
-            if (!fn || m_cancellation.value.load(std::memory_order_relaxed))
+            SubmissionGuard admission = {};
+            if (!fn || !BeginSubmission(admission))
+            {
                 return false;
+            }
 
             Task     task{ctx, fn};
             uint32_t start = m_cursor.value.fetch_add(1, std::memory_order_relaxed) % static_cast<uint32_t>(WorkerCount);
@@ -107,8 +110,11 @@ namespace ZEngine::Helpers
         /// @return False when the worker is invalid, its queue is full, or shutdown began.
         bool SubmitToWorker(uint32_t worker_index, void* ctx, TaskFn fn)
         {
-            if (!fn || worker_index >= WorkerCount || m_cancellation.value.load(std::memory_order_relaxed))
+            SubmissionGuard admission = {};
+            if (!fn || worker_index >= WorkerCount || !BeginSubmission(admission))
+            {
                 return false;
+            }
 
             Worker& worker = m_workers[worker_index];
             if (!worker.queue.push({ctx, fn}))
@@ -128,12 +134,12 @@ namespace ZEngine::Helpers
                 NotifyWorker(m_workers[i]);
         }
 
-        /// @brief Stops workers after their current task and waits for their exit.
+        /// @brief Rejects new work, drains accepted tasks, and waits for workers.
         void Shutdown()
         {
             m_init_fn.value.store(nullptr, std::memory_order_relaxed);
             m_init_generation.value.fetch_add(1, std::memory_order_release);
-            m_cancellation.value.store(true, std::memory_order_release);
+            m_cancellation.value.store(true, std::memory_order_seq_cst);
             for (size_t i = 0; i < WorkerCount; ++i)
                 NotifyWorker(m_workers[i]);
             while (m_active_workers.value.load(std::memory_order_acquire) > 0)
@@ -153,16 +159,50 @@ namespace ZEngine::Helpers
         Worker                     m_workers[MAX_WORKERS];
         PaddedAtomic<uint32_t>     m_cursor{};
         PaddedAtomic<bool>         m_cancellation{};
+        PaddedAtomic<uint32_t>     m_submitters{};
         PaddedAtomic<uint32_t>     m_active_workers{};  // decremented by each worker on exit
         PaddedAtomic<WorkerInitFn> m_init_fn{};         // per-worker init callback; set by RegisterWorkerInit
         PaddedAtomic<void*>        m_init_ctx{};        // context passed to m_init_fn
         PaddedAtomic<uint32_t>     m_init_generation{}; // changes on every registration, including clear
 
+        struct SubmissionGuard
+        {
+            std::atomic<uint32_t>* Count                       = nullptr;
+            SubmissionGuard()                                  = default;
+            SubmissionGuard(const SubmissionGuard&)            = delete;
+            SubmissionGuard& operator=(const SubmissionGuard&) = delete;
+            ~SubmissionGuard()
+            {
+                if (Count)
+                {
+                    Count->fetch_sub(1, std::memory_order_seq_cst);
+                }
+            }
+        };
+
+        bool BeginSubmission(SubmissionGuard& guard)
+        {
+            uint32_t count = m_submitters.value.load(std::memory_order_seq_cst);
+            for (;;)
+            {
+                if (count == UINT32_MAX || m_cancellation.value.load(std::memory_order_seq_cst))
+                {
+                    return false;
+                }
+                if (m_submitters.value.compare_exchange_weak(count, count + 1, std::memory_order_seq_cst))
+                {
+                    break;
+                }
+            }
+            guard.Count = &m_submitters.value;
+            return !m_cancellation.value.load(std::memory_order_seq_cst);
+        }
+
         // Serialize a producer's notification with the worker's transition from
         // checking the queue to waiting. Without this mutex, a task can be
         // published after the wait predicate observes an empty queue but before
         // the worker blocks, losing the notification indefinitely.
-        static void                NotifyWorker(Worker& worker)
+        static void NotifyWorker(Worker& worker)
         {
             std::lock_guard<std::mutex> lock(worker.mutex);
             worker.cv.notify_one();
@@ -189,16 +229,30 @@ namespace ZEngine::Helpers
             };
 
             Worker& w = m_workers[idx];
-            while (!m_cancellation.value.load(std::memory_order_acquire))
+            for (;;)
             {
                 run_init_if_new();
 
-                Task task;
+                Task task = {};
                 while (w.queue.pop(task))
+                {
                     task();
+                }
 
                 std::unique_lock<std::mutex> lock(w.mutex);
-                w.cv.wait(lock, [&] { return !w.queue.empty() || m_cancellation.value.load(std::memory_order_relaxed); });
+                if (m_cancellation.value.load(std::memory_order_seq_cst))
+                {
+                    // An admitted producer may still be publishing a queue
+                    // slot. Do not exit until it either publishes or rejects.
+                    if (!m_submitters.value.load(std::memory_order_seq_cst) && w.queue.empty())
+                    {
+                        break;
+                    }
+                    lock.unlock();
+                    std::this_thread::yield();
+                    continue;
+                }
+                w.cv.wait(lock, [&] { return !w.queue.empty() || m_cancellation.value.load(std::memory_order_seq_cst); });
             }
             m_active_workers.value.fetch_sub(1, std::memory_order_release);
         }

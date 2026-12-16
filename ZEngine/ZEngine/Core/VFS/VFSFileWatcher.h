@@ -59,9 +59,13 @@ namespace ZEngine::Core::VFS
         WatchHandle     Watch(const char* native_path, bool recursive, WatchCallback cb);
         void            Unwatch(WatchHandle handle);
 
-        void            Tick();
+        // During an owner-thread snapshot, deliver already-polled changes
+        // immediately so the snapshot can be invalidated without waiting for
+        // the ordinary debounce window. This is not a native queue fence.
+        void            Tick(bool flush_pending = false);
 
         size_t          PendingCount() const;
+        bool            HasPendingEvents() const;
 
     private:
         struct WatchEntry
@@ -72,7 +76,7 @@ namespace ZEngine::Core::VFS
         };
 
         void                                                         OnRawEvent(const VFSWatchEvent& ev);
-        void                                                         EmitReady(std::chrono::steady_clock::time_point now);
+        void                                                         EmitReady(std::chrono::steady_clock::time_point now, bool flush_pending);
         WatchHandle                                                  ResolveOwner(const char* native_path) const;
 
         IVFSPlatformWatcher*                                         m_platform = nullptr;

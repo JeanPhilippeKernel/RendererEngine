@@ -603,8 +603,17 @@ namespace ZEngine::Core::VFS
             return ResultT::Fail(VFSError::InvalidPath);
         }
 
-        std::error_code ec = {};
-        if (!std::filesystem::is_directory(native, ec) || ec)
+        std::error_code ec     = {};
+        const auto      status = std::filesystem::status(native, ec);
+        if (ec)
+        {
+            return ResultT::Fail(ec == std::errc::no_such_file_or_directory ? VFSError::NotFound : ec == std::errc::not_a_directory ? VFSError::NotADirectory : VFSError::IOError);
+        }
+        if (!std::filesystem::exists(status))
+        {
+            return ResultT::Fail(VFSError::NotFound);
+        }
+        if (!std::filesystem::is_directory(status))
         {
             return ResultT::Fail(VFSError::NotADirectory);
         }
@@ -627,18 +636,22 @@ namespace ZEngine::Core::VFS
             char        filename[MAX_FILE_PATH_COUNT] = {};
             if (!FilenameToUtf8(de.path(), filename))
             {
-                continue;
+                return ResultT::Fail(VFSError::InvalidPath);
             }
 
             VFSResult<VFSPath> child = dir.Append(filename);
             if (child.Failed())
             {
-                continue;
+                return ResultT::Fail(child.Error());
             }
 
-            VFSDirEntry entry      = {};
-            entry.Path             = child.Value();
-            entry.IsDirectory      = de.is_directory(ec);
+            VFSDirEntry entry = {};
+            entry.Path        = child.Value();
+            entry.IsDirectory = de.is_directory(ec);
+            if (ec)
+            {
+                return ResultT::Fail(VFSError::IOError);
+            }
             entry.Stat.IsDirectory = entry.IsDirectory;
             if (!entry.IsDirectory)
             {

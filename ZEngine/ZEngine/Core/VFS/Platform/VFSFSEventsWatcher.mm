@@ -35,12 +35,15 @@ namespace ZEngine::Core::VFS
         TeardownStream();
     }
 
-    void VFSFSEventsWatcher::Initialize(Memory::ArenaAllocator* arena, size_t capacity)
+    void VFSFSEventsWatcher::Initialize(Memory::ArenaAllocator* arena, size_t capacity, size_t event_capacity)
     {
+        if (!m_queue.Initialize(arena, event_capacity))
+        {
+            m_arena = nullptr;
+            return;
+        }
         m_arena = arena;
         m_watches.init(arena, capacity);
-        m_queue.init(arena, capacity);
-        m_drain.init(arena, capacity);
     }
 
     void VFSFSEventsWatcher::PushEvent(const VFSWatchEvent& ev)
@@ -52,8 +55,7 @@ namespace ZEngine::Core::VFS
         if (m_watches.empty() || (ev.Kind != WatchEventKind::Overflow && !IsPathWatchedLocked(ev.Path)))
             return;
 
-        std::lock_guard<std::mutex> queue_lock(m_queue_mutex);
-        m_queue.push(ev);
+        m_queue.Push(ev);
     }
 
     bool VFSFSEventsWatcher::IsPathWatchedLocked(const char* path) const
@@ -74,21 +76,15 @@ namespace ZEngine::Core::VFS
         return false;
     }
 
+    bool VFSFSEventsWatcher::IsOperational() const
+    {
+        std::lock_guard<std::mutex> lock(m_watch_mutex);
+        return m_running.value.load(std::memory_order_acquire) && m_stream && m_stream_started;
+    }
+
     void VFSFSEventsWatcher::DropEventsOutsideActiveWatchesLocked()
     {
-        std::lock_guard<std::mutex> queue_lock(m_queue_mutex);
-        size_t                      kept = 0;
-        for (size_t index = 0; index < m_queue.size(); ++index)
-        {
-            const VFSWatchEvent& event = m_queue[index];
-            if (event.Kind != WatchEventKind::Overflow && !IsPathWatchedLocked(event.Path))
-                continue;
-            if (event.Kind == WatchEventKind::Overflow && m_watches.empty())
-                continue;
-            m_queue[kept++] = event;
-        }
-        while (m_queue.size() > kept)
-            m_queue.erase(m_queue.size() - 1);
+        m_queue.Prune([this](const VFSWatchEvent& event) { return IsPathWatchedLocked(event.Path); }, !m_watches.empty());
     }
 
     void VFSFSEventsWatcher::FSEventsCallback(ConstFSEventStreamRef, void* context, size_t count, void* paths, const FSEventStreamEventFlags* flags, const FSEventStreamEventId*)
@@ -100,7 +96,7 @@ namespace ZEngine::Core::VFS
         {
             const FSEventStreamEventFlags flag = flags[i];
 
-            if (flag & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagMustScanSubDirs))
+            if (flag & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount | kFSEventStreamEventFlagEventIdsWrapped) || !path_array[i] || Helpers::secure_strlen(path_array[i]) >= MAX_FILE_PATH_COUNT)
             {
                 VFSWatchEvent overflow{};
                 overflow.Kind = WatchEventKind::Overflow;
@@ -140,8 +136,12 @@ namespace ZEngine::Core::VFS
         if (m_stream_started)
         {
             FSEventStreamStop(m_stream);
-            FSEventStreamInvalidate(m_stream);
             m_stream_started = false;
+        }
+        if (m_stream_scheduled)
+        {
+            FSEventStreamInvalidate(m_stream);
+            m_stream_scheduled = false;
         }
         FSEventStreamRelease(m_stream);
         m_stream = nullptr;
@@ -166,32 +166,48 @@ namespace ZEngine::Core::VFS
 
         FSEventStreamContext context = {0, this, nullptr, nullptr, nullptr};
         m_stream                     = FSEventStreamCreate(nullptr, &FSEventsCallback, &context, path_list, kFSEventStreamEventIdSinceNow, STREAM_LATENCY_SECONDS,
-                                                           kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer);
+                                                           kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot);
         CFRelease(path_list);
 
         if (m_stream && m_run_loop)
         {
             FSEventStreamScheduleWithRunLoop(m_stream, m_run_loop, kCFRunLoopDefaultMode);
-            FSEventStreamStart(m_stream);
-            m_stream_started = true;
+            m_stream_scheduled = true;
+            m_stream_started = FSEventStreamStart(m_stream);
+        }
+        if (!m_stream_started)
+        {
+            m_stream_failure_pending.store(true, std::memory_order_release);
         }
     }
 
     WatchHandle VFSFSEventsWatcher::AddWatch(const char* native_path, bool recursive)
     {
-        if (!IsValid() || !native_path || native_path[0] == '\0')
+        if (!IsValid() || !native_path || native_path[0] == '\0' || Helpers::secure_strlen(native_path) >= MAX_FILE_PATH_COUNT)
         {
             return INVALID_WATCH_HANDLE;
         }
 
         std::lock_guard<std::mutex> lock(m_watch_mutex);
 
+        if (!m_next_handle || m_next_handle == INVALID_WATCH_HANDLE || (m_watches.size() + 1) * 4 > m_watches.capacity() * 3)
+        {
+            return INVALID_WATCH_HANDLE;
+        }
+
         const WatchHandle handle = m_next_handle++;
         WatchEntry        entry;
         Helpers::secure_strncpy(entry.Path, sizeof(entry.Path), native_path, ClampedLength(native_path));
         entry.Recursive = recursive;
 
+        const bool replaces_live_stream = m_running.value.load(std::memory_order_acquire) && !m_watches.empty();
         m_watches[handle] = entry;
+        if (replaces_live_stream)
+        {
+            // RebuildStream starts at "since now"; it cannot establish that
+            // the old and new streams covered the entire transition.
+            m_stream_failure_pending.store(true, std::memory_order_release);
+        }
         if (m_run_loop)
         {
             CFRunLoopRef run_loop = m_run_loop;
@@ -212,6 +228,10 @@ namespace ZEngine::Core::VFS
             return;
 
         m_watches.remove(handle);
+        if (m_running.value.load(std::memory_order_acquire) && !m_watches.empty())
+        {
+            m_stream_failure_pending.store(true, std::memory_order_release);
+        }
         // Purging alongside PushEvent's watch lock makes removal a completion
         // boundary, even while the old FSEvent stream awaits its rebuild.
         DropEventsOutsideActiveWatchesLocked();
@@ -234,19 +254,13 @@ namespace ZEngine::Core::VFS
             return;
         }
 
-        m_drain.clear();
+        m_queue.Drain(cb, ctx);
+        if (m_stream_failure_pending.exchange(false, std::memory_order_acq_rel))
         {
-            std::lock_guard<std::mutex> lock(m_queue_mutex);
-            for (size_t i = 0; i < m_queue.size(); ++i)
-            {
-                m_drain.push(m_queue[i]);
-            }
-            m_queue.clear();
-        }
-
-        for (size_t i = 0; i < m_drain.size(); ++i)
-        {
-            cb(ctx, m_drain[i]);
+            VFSWatchEvent overflow = {};
+            overflow.Kind = WatchEventKind::Overflow;
+            overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
+            cb(ctx, overflow);
         }
     }
 

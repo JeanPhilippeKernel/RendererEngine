@@ -1,5 +1,6 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 #ifdef _WIN32
@@ -115,7 +116,8 @@ namespace ZEngine::Core::Memory
 
     void MemoryManager::Initialize(uint64_t buffer_size, const MemoryBudgetConfig& config)
     {
-        Budget = config;
+        Budget                = config;
+        m_reservation_ceiling = buffer_size;
         (void) config.Validate(buffer_size);
 
         m_page_size = 0;
@@ -170,6 +172,150 @@ namespace ZEngine::Core::Memory
         MainArena.Shutdown();
         m_uses_independent_owners = false;
         m_page_size               = 0;
+        m_reservation_ceiling     = 0;
+    }
+
+    bool MemoryManager::GetReservationSnapshot(ReservationSnapshot* output) const noexcept
+    {
+        if (!output)
+        {
+            return false;
+        }
+        ReservationSnapshot snapshot = {};
+        const auto          add      = [&](const ArenaAllocator* arena) {
+            if (!arena || !arena->m_memory || arena->m_is_sub_arena || arena->m_is_borrowed)
+            {
+                return false;
+            }
+            const auto usable   = static_cast<uint64_t>(arena->m_total_size);
+            const auto reserved = static_cast<uint64_t>(arena->m_reserved_size);
+            const auto tracking = static_cast<uint64_t>(arena->AllocationTrackingBytes());
+            if (usable > UINT64_MAX - snapshot.UsableBytes || reserved > UINT64_MAX - snapshot.ReservedBytes || tracking > UINT64_MAX - snapshot.TrackingBytes)
+            {
+                return false;
+            }
+            snapshot.UsableBytes   += usable;
+            snapshot.ReservedBytes += reserved;
+            snapshot.TrackingBytes += tracking;
+            ++snapshot.Owners;
+            return true;
+        };
+        if (m_uses_independent_owners)
+        {
+            for (uint32_t i = 0; i < m_owned_arena_count; ++i)
+            {
+                if (!add(m_owned_arenas[i]))
+                {
+                    return false;
+                }
+            }
+        }
+        else if (!add(&MainArena))
+        {
+            return false;
+        }
+        *output = snapshot;
+        return true;
+    }
+
+    bool MemoryManager::GetConfiguredReservationSnapshot(ReservationSnapshot* output) const noexcept
+    {
+        if (!output || !m_uses_independent_owners || !m_page_size)
+        {
+            return false;
+        }
+        BudgetSlot slots[BudgetSlotCount] = {};
+        CollectBudgetSlots(Budget, slots);
+        bool claimed[BudgetSlotCount] = {};
+        // Every materialized root must correspond to one distinct configured
+        // owner. A duplicated or unconfigured root cannot borrow the unused
+        // capacity of another named owner as proof of bounded overlap.
+        for (uint32_t root = 0; root < m_owned_arena_count; ++root)
+        {
+            const auto* arena = m_owned_arenas[root];
+            if (!arena || !arena->m_memory || !arena->m_owner_name || arena->m_is_sub_arena || arena->m_is_borrowed)
+            {
+                return false;
+            }
+            size_t expected_reservation = 0;
+            size_t expected_tracking    = 0;
+            if (arena->m_mem_page_size != m_page_size || !ArenaAllocator::CalculateRootReservation(arena->m_total_size, m_page_size, &expected_reservation, &expected_tracking) || arena->m_reserved_size != expected_reservation || arena->AllocationTrackingBytes() != expected_tracking)
+            {
+                return false;
+            }
+            bool matched = false;
+            for (size_t slot = 0; slot < BudgetSlotCount; ++slot)
+            {
+                if (!claimed[slot] && slots[slot].SizeBytes == arena->m_total_size && slots[slot].OwnerName && std::strcmp(slots[slot].OwnerName, arena->m_owner_name) == 0)
+                {
+                    claimed[slot] = true;
+                    matched       = true;
+                    break;
+                }
+            }
+            if (!matched)
+            {
+                return false;
+            }
+        }
+        ReservationSnapshot snapshot = {};
+        for (const auto& slot : slots)
+        {
+            if (!slot.SizeBytes)
+            {
+                continue;
+            }
+            if (slot.SizeBytes > SIZE_MAX)
+            {
+                return false;
+            }
+            size_t reserved = 0;
+            size_t tracking = 0;
+            if (!ArenaAllocator::CalculateRootReservation(static_cast<size_t>(slot.SizeBytes), m_page_size, &reserved, &tracking) || slot.SizeBytes > UINT64_MAX - snapshot.UsableBytes || reserved > UINT64_MAX - snapshot.ReservedBytes || tracking > UINT64_MAX - snapshot.TrackingBytes)
+            {
+                return false;
+            }
+            snapshot.UsableBytes   += slot.SizeBytes;
+            snapshot.ReservedBytes += reserved;
+            snapshot.TrackingBytes += tracking;
+            ++snapshot.Owners;
+        }
+        *output = snapshot;
+        return true;
+    }
+
+    bool MemoryManager::OwnsArena(const ArenaAllocator* arena) const noexcept
+    {
+        if (!arena || !arena->m_memory || arena->m_is_borrowed || !arena->m_total_size)
+        {
+            return false;
+        }
+        const auto begin = reinterpret_cast<uintptr_t>(arena->m_memory);
+        if (arena->m_total_size > UINTPTR_MAX - begin)
+        {
+            return false;
+        }
+        const auto end      = begin + arena->m_total_size;
+        const auto contains = [&](const ArenaAllocator* root) {
+            if (!root || !root->m_memory || root->m_is_sub_arena || root->m_is_borrowed)
+            {
+                return false;
+            }
+            const auto root_begin = reinterpret_cast<uintptr_t>(root->m_memory);
+            return root->m_total_size <= UINTPTR_MAX - root_begin && begin >= root_begin && end <= root_begin + root->m_total_size;
+        };
+        if (!m_uses_independent_owners)
+        {
+            return contains(&MainArena);
+        }
+        for (uint32_t i = 0; i < m_owned_arena_count; ++i)
+        {
+            if (contains(m_owned_arenas[i]))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void MemoryManager::RegisterOwnedArena(ArenaAllocator* arena)

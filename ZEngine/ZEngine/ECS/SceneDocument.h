@@ -74,7 +74,10 @@ namespace ZEngine::ECS
         SceneDocument(const SceneDocument&)                                            = delete;
         SceneDocument&                                 operator=(const SceneDocument&) = delete;
 
-        [[nodiscard]] static bool                      Capture(const Scene& scene, const SceneDocumentSettingsView& settings, const SceneComponentSchemaRegistry& schemas, SceneDocument* out, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits = {});
+        /// @brief Capture immutable authored data; failure preserves the output document.
+        /// @details When supplied, the bounded allocation route must outlive the
+        /// returned document and all of its views. No fallback allocation is used.
+        [[nodiscard]] static bool                      Capture(const Scene& scene, const SceneDocumentSettingsView& settings, const SceneComponentSchemaRegistry& schemas, SceneDocument* out, SceneDiagnostics* diagnostics, const SceneDocumentLimits& limits = {}, Core::Memory::IAllocationRoute* allocation_route = nullptr);
         /// Pure registered source upgrades precede current codec/graph validation.
         /// Unknown/newer component schemas remain inspect-only; old known schemas
         /// need a complete migration route. Failure preserves out.

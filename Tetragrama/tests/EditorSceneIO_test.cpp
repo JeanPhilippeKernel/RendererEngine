@@ -1,5 +1,6 @@
 #include <Tetragrama/Components/ZUI/ZUIRecentScenes.h>
 #include <Tetragrama/Editor.h>
+#include <Tetragrama/EditorPlayPreparation.h>
 #include <Tetragrama/EditorSceneIO.h>
 #include <ZEngine/Applications/AppRenderPipeline.h>
 #include <ZEngine/Controllers/FlyCameraController.h>
@@ -14,6 +15,7 @@
 #include <ZEngine/ECS/SceneCompatibility.h>
 #include <ZEngine/ECS/SceneYAMLReader.h>
 #include <ZEngine/Engine.h>
+#include <ZEngine/Engine/FixedTimestepAccumulator.h>
 #include <ZEngine/Helpers/ThreadPool.h>
 #include <ZEngine/Importers/IAssetImporter.h>
 #include <ZEngine/Rendering/Renderers/GraphicRenderer.h>
@@ -25,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <thread>
@@ -35,6 +38,30 @@ using namespace Tetragrama;
 using namespace ZEngine::Core::VFS;
 using namespace ZEngine::ECS;
 using namespace ZEngine::ECS::Components;
+using ZEngine::UI::ZUI_Clickable;
+using ZEngine::UI::ZUI_NoKeyboardFocus;
+using ZEngine::UI::ZUI_None;
+using ZEngine::UI::ZUIBeginFrame;
+using ZEngine::UI::ZUIFeedMouseButton;
+using ZEngine::UI::ZUIFeedMousePos;
+using ZEngine::UI::ZUIPushBox;
+
+namespace ZEngine::Core::VFS
+{
+    struct VFSContextTestAccess
+    {
+        static void Configure(VFSContext& context, const char* root, int* count)
+        {
+            ZEngine::Helpers::secure_strcpy(context.m_project_root_native, sizeof(context.m_project_root_native), root);
+            context.m_file_change_context  = count;
+            context.m_file_change_listener = [](void* opaque, const VFSPath&, WatchEventKind) { ++*static_cast<int*>(opaque); };
+        }
+        static void Deliver(VFSContext& context, const VFSWatchEvent& event)
+        {
+            context.HandleWatchEvent(event);
+        }
+    };
+} // namespace ZEngine::Core::VFS
 
 struct RRMTestHelper
 {
@@ -60,8 +87,8 @@ struct RRMTestHelper
     }
     static void ReleaseSky(ZEngine::Rendering::Renderers::GraphicRenderer& renderer)
     {
+        renderer.ReleaseSceneResourceBindingsAfterReadersJoined();
         renderer.m_sky_environment.Shutdown();
-        renderer.ReleaseSceneEnvironmentPreparation();
         renderer.Device = nullptr;
     }
     static void Tick(ZEngine::Rendering::RenderResourceManager& resources, bool failed = false)
@@ -74,11 +101,140 @@ struct RRMTestHelper
         resources.ReleaseFrameResourcesAfterIdle();
         resources.m_device = nullptr;
     }
-    static uint32_t TextureReferences(const ZEngine::Rendering::RenderResourceManager& resources)
+    static uint64_t TextureReferences(const ZEngine::Rendering::RenderResourceManager& resources)
     {
         return resources.m_texture_version_pin_count;
     }
+    static ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationId SharedChild(const ZEngine::Rendering::RenderResourceManager& resources)
+    {
+        for (const auto& record : resources.m_scene_resources)
+        {
+            ZEngine::Rendering::RenderResourceManager::SceneEnvironmentPreparation environment = {};
+            if (resources.GetSceneEnvironmentPreparation(record.Id, &environment) && environment.Input.SharedSource)
+            {
+                return environment.Id;
+            }
+        }
+        return {};
+    }
+    static ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationId SharedSource(const ZEngine::Rendering::RenderResourceManager& resources)
+    {
+        ZEngine::Rendering::RenderResourceManager::SceneEnvironmentPreparation environment = {};
+        const auto                                                             child       = SharedChild(resources);
+        return resources.GetSceneEnvironmentPreparation(child, &environment) ? environment.Input.SharedSource : ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationId{};
+    }
+    static void FinishSkyFrame(ZEngine::Rendering::Renderers::GraphicRenderer& renderer)
+    {
+        renderer.FinishSkyFrameRecording(true);
+    }
+    static void RecordSceneSubmission(ZEngine::Applications::AppRenderPipeline& pipeline, uint64_t generation)
+    {
+        pipeline.m_scene_submissions.Record(generation, 1);
+    }
+    static void PumpReturnViewRefresh(ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        pipeline.PumpReturnViewRefresh();
+    }
+    static bool AcceptEmptyAuthoringFrame(ZEngine::Applications::AppRenderPipeline& pipeline, uint64_t ticket, uint64_t generation)
+    {
+        auto* capture = pipeline.m_authoring_capture.load(std::memory_order_acquire);
+        if (!capture || !capture->Start(ticket, generation) || !capture->EndRecording(true))
+        {
+            return false;
+        }
+        capture->SubmissionAccepted();
+        return true;
+    }
+    static bool RecordEmptyAuthoringFrame(ZEngine::Applications::AppRenderPipeline& pipeline, uint64_t ticket, uint64_t generation)
+    {
+        auto* capture = pipeline.m_authoring_capture.load(std::memory_order_acquire);
+        return capture && capture->Start(ticket, generation) && capture->EndRecording(true);
+    }
+    static void AcceptRecordedAuthoringFrame(ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        pipeline.m_authoring_capture.load(std::memory_order_acquire)->SubmissionAccepted();
+    }
+    static bool RejectUnexpectedAuthoringMaterial(ZEngine::Applications::AppRenderPipeline& pipeline, uint64_t ticket, uint64_t generation, const uuids::uuid& material)
+    {
+        auto* capture = pipeline.m_authoring_capture.load(std::memory_order_acquire);
+        if (!capture || !capture->Start(ticket, generation))
+        {
+            return false;
+        }
+        capture->Observe(material, 0);
+        return !capture->EndRecording(true);
+    }
 };
+
+namespace Tetragrama
+{
+    struct EditorPlayTransitionTestAccess
+    {
+        static bool CommitRuntime(Editor& editor, const ZEngine::Applications::RenderFrameState& view)
+        {
+            return editor.m_play_capture.PublishPreparedRuntime(view);
+        }
+        static bool CommitReturn(Editor& editor, const ZEngine::Applications::RenderFrameState& view)
+        {
+            return editor.m_play_capture.PublishPreparedReturn(view);
+        }
+        static bool Retire(Editor& editor)
+        {
+            auto& host = editor.m_play_capture;
+            host.PumpRetirement();
+            return host.Status() == EditorPlayCaptureHost::State::Idle;
+        }
+        static bool Pause(Editor& editor)
+        {
+            return editor.m_play_capture.PauseRuntime();
+        }
+        static bool Resume(Editor& editor)
+        {
+            return editor.m_play_capture.ResumeRuntime();
+        }
+        static bool Step(Editor& editor)
+        {
+            return editor.m_play_capture.StepRuntime();
+        }
+        static void Shutdown(Editor& editor)
+        {
+            editor.m_play_capture.ShutdownAfterReadersJoined();
+        }
+        static void CancelOpen(Editor& editor)
+        {
+            if (editor.m_scene_load_engine && editor.m_scene_open_request)
+            {
+                (void) editor.m_scene_load_engine->SceneLoads.Cancel(editor.m_scene_open_request);
+                editor.ReleaseSceneOpenWaiting();
+            }
+        }
+        static bool HasSceneFileInput(const Editor& editor)
+        {
+            return editor.m_scene_file_input.Command != Editor::SceneFileCommand::None;
+        }
+        static bool SubmitBackgroundPick(Editor& editor)
+        {
+            auto& pick                = editor.m_object_pick;
+            pick.SceneEpoch           = editor.Session.SceneEpoch();
+            pick.ViewportRevision     = editor.GizmoViewport.BindingRevision();
+            pick.CameraRevision       = editor.m_camera_revision;
+            pick.RenderTargetRevision = editor.m_render_target_revision;
+            pick.Cancelled.value.store(0, std::memory_order_relaxed);
+            pick.Phase.value.store(static_cast<uint32_t>(Editor::ObjectPickPhase::Queued), std::memory_order_release);
+            if (!Editor::BeginObjectPick(&pick))
+            {
+                return false;
+            }
+            Editor::SubmitObjectPick(&pick);
+            return true;
+        }
+        static void CompleteBackgroundPick(Editor& editor)
+        {
+            const uint32_t background = 0;
+            Editor::CompleteObjectPick(&background, sizeof(background), &editor.m_object_pick);
+        }
+    };
+} // namespace Tetragrama
 
 namespace
 {
@@ -278,8 +434,14 @@ protected:
 
     void                                    SetUp() override
     {
-        PreviousRecent = std::exchange(Tetragrama::Components::Recent(), {});
-        Memory.Initialize(ZMega(128), {});
+        PreviousRecent                                   = std::exchange(Tetragrama::Components::Recent(), {});
+        ZEngine::Core::Memory::MemoryBudgetConfig budget = {};
+        budget.EditorContext                             = {"SceneIO/Editor", ZMega(128)};
+        budget.AssetManager                              = {"SceneIO/Assets", ZMega(512)};
+        budget.ImportPipeline                            = {"SceneIO/Import", ZMega(1)};
+        budget.VulkanDevice                              = {"SceneIO/Device", ZMega(1)};
+        Memory.Initialize(ZGiga(2), budget);
+        Memory.CreateBudgetedArena(budget.EditorContext, &Memory.MainArena);
         ECS.Initialize(&Memory.MainArena);
         Schemas.Initialize(&Memory.MainArena);
         ASSERT_TRUE(RegisterBuiltInSceneComponentSchemas(Schemas, &Diagnostics));
@@ -439,6 +601,11 @@ protected:
         Memory.MainArena.CreateSubArena(ZMega(32), &Engine->EditorSceneLoadArenaB, "SceneIO/B");
     }
 
+    void InitializeAssetOwner()
+    {
+        Memory.CreateBudgetedArena(Memory.Budget.AssetManager, &AssetMemory.MainArena);
+    }
+
     bool Prepare(std::unique_ptr<EditorSceneCandidate>* candidate)
     {
         const auto*           owner    = static_cast<const EditorScene*>(App->CurrentScene);
@@ -478,7 +645,7 @@ protected:
     {
         using namespace ZEngine::Importers;
         ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
-        AssetMemory.Initialize(ZMega(512), {});
+        InitializeAssetOwner();
         ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
         OwnAssets       = true;
         const auto uuid = *uuids::uuid::from_string("33333333-3333-4333-8333-333333333333");
@@ -859,6 +1026,7 @@ protected:
     std::unique_ptr<ZEngine::Rendering::Renderers::GraphicRenderer> Renderer       = {};
     ZEngine::Tests::ScenePipelinePreparationTestHost                PipelineHost   = {};
     ZEngine::Applications::ApplicationState                         ViewState      = {};
+    ZEngine::Importers::ImportCoordinator                           Imports        = {};
 
     void                                                            SetUp() override
     {
@@ -872,7 +1040,12 @@ protected:
         Pipeline->Device              = ResourceDevice.get();
         Pipeline->SceneRenderer       = Renderer.get();
         Engine->RenderResourceManager = Resources.get();
-        App->State                    = &ViewState;
+        Memory.CreateBudgetedArena(Memory.Budget.ImportPipeline, &Engine->ImportPipelineArena);
+        Memory.CreateBudgetedArena(Memory.Budget.VulkanDevice, &Engine->VulkanDeviceArena);
+        App->Memory      = &Memory;
+        Owner.LocalArena = &Memory.MainArena;
+        Imports.Initialize(&Memory.MainArena, &VFS, nullptr);
+        App->State = &ViewState;
         SetViewport(640, 480);
         // This fixture has no selected sun or HDRI asset. Use the schema-defined
         // presentation-only sky, not an invalid atmosphere hidden by a fallback.
@@ -891,6 +1064,67 @@ protected:
     {
         RRMTestHelper::Tick(*Resources, failed);
         Renderer->PollSceneEnvironmentPreparations();
+    }
+
+    bool WaitForPlayCapture(const ZEngine::Rendering::Scenes::SceneInitialView& view)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (App->PlayCaptureState() == EditorPlayCaptureHost::State::PreparingResources && std::chrono::steady_clock::now() < deadline)
+        {
+            App->PumpPlayCapture(view, &Diagnostics);
+            std::this_thread::yield();
+        }
+        return App->PlayCaptureState() == EditorPlayCaptureHost::State::Capturing;
+    }
+
+    void PrepareGuardedPlay(uint64_t generation, ZEngine::Applications::RenderFrameState& frame, ZEngine::Rendering::Scenes::SceneInitialView& view, std::span<const SystemFn> systems = {})
+    {
+        ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+        frame = {};
+        ASSERT_TRUE(App->CaptureRenderView(frame));
+        view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+        ASSERT_TRUE(WaitForPlayCapture(view));
+        frame.SceneGeneration = generation;
+        App->PrepareScenePublication(frame);
+        ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, generation));
+        for (uint32_t attempt = 0; attempt < 12 && App->PlayCaptureState() != EditorPlayCaptureHost::State::Ready; ++attempt)
+        {
+            TickResources();
+            App->PumpPlayCapture(view, &Diagnostics);
+        }
+        ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Ready);
+        ASSERT_TRUE(App->ReservePlayReturnResourceSlot());
+        ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+        ASSERT_TRUE(App->BeginPlayReturnResources(view));
+        App->PumpPlayCapture(view, &Diagnostics);
+        frame.AuthoringMaterialCapture = 0;
+        App->PrepareScenePublication(frame);
+        ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, generation));
+        EditorPlayAdmissionReport report = {};
+        for (uint32_t attempt = 0; attempt < 64; ++attempt)
+        {
+            TickResources();
+            App->PumpPlayCapture(view, &Diagnostics);
+            ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+            if (!(report.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources)))
+            {
+                break;
+            }
+        }
+        ASSERT_EQ(report.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources), 0u);
+        ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+        if (Engine->RuntimeSystems.Sealed())
+        {
+            ASSERT_TRUE(App->PrepareRegisteredPlayRuntimeServices());
+        }
+        else
+        {
+            ASSERT_TRUE(App->PreparePlayRuntimeServices(systems, 1));
+        }
+        ASSERT_TRUE(App->ReservePlayRuntimeFrameSlot());
+        ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+        EXPECT_EQ(report.MissingReservations & PlayBit(PlayReservation::RuntimeRetirement), 0u);
+        EXPECT_FALSE(report.CanActivate());
     }
 
     void TearDown() override
@@ -913,6 +1147,1246 @@ protected:
         EditorSceneFileInputTest::TearDown();
     }
 };
+
+class EditorPlayInputTest : public EditorSceneResourceOpenTest
+{
+protected:
+    void SetUp() override
+    {
+        EditorSceneResourceOpenTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+        InitializeAssetOwner();
+        ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+        OwnAssets   = true;
+        Engine->App = App.get();
+        ZEngine::UI::ZUIContextInit(&Context, &Memory.MainArena, ZKilo(128), ZKilo(64), 64, 32);
+        ViewCamera.Camera.SetPosition({0.f, 0.f, 10.f});
+        ViewCamera.Camera.SetOrientation(0.f, 0.f);
+    }
+
+    void TearDown() override
+    {
+        App->GizmoViewport.Unbind();
+        Pipeline->ZUICtx = nullptr;
+        ZEngine::UI::ZUIContextDestroy(&Context);
+        EditorSceneResourceOpenTest::TearDown();
+    }
+
+    void BeginInspectorDrag()
+    {
+        ZEngine::UI::ZUIFeedMousePos(&Context, 100.f, 100.f);
+        ZEngine::UI::ZUIFeedMouseButton(&Context, 0, true);
+        Context.ActiveKey = 42;
+        ASSERT_TRUE(App->Session.RequestControlDrag(Entity, {.Key = 42, .PointerSerial = Context.MousePressSerial[0], .StartX = 100.f, .UnitsPerPixel = 1.f}));
+        Update();
+        ASSERT_TRUE(App->Session.Active());
+        ZEngine::UI::ZUIFeedMousePos(&Context, 109.f, 100.f);
+        Update();
+        ASSERT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 9.f);
+    }
+
+    void BeginViewportDrag()
+    {
+        ASSERT_TRUE(App->Session.BeginMutationPhase());
+        ASSERT_TRUE(App->Session.Select(Entity));
+        ASSERT_TRUE(App->Session.RequestGizmoChange({.Kind = Gizmo::ChangeKind::Operation, .Mode = Gizmo::Operation::Translate}));
+        ASSERT_TRUE(App->Session.ProcessRequests());
+        App->Session.EndMutationPhase();
+        ZUIBeginFrame(&Context, 1.f / 60.f);
+        auto* root         = ZUIPushBox(&Context, "", 0, ZUI_None);
+        root->Key          = 1;
+        root->ScreenMax[0] = 1024.f;
+        root->ScreenMax[1] = 768.f;
+        const float rect[] = {37.f, 61.f, 837.f, 661.f};
+        for (uint64_t key : {42u, 99u})
+        {
+            Context.Current   = root;
+            auto* box         = ZUIPushBox(&Context, "", 0, ZUI_Clickable | ZUI_NoKeyboardFocus);
+            box->Key          = key;
+            box->ScreenMin[0] = rect[0];
+            box->ScreenMin[1] = rect[1];
+            box->ScreenMax[0] = rect[2];
+            box->ScreenMax[1] = rect[3];
+            if (key == 99)
+            {
+                box->CustomHitTest     = Gizmo::Viewport::Filter;
+                box->CustomHitTestData = &App->GizmoViewport;
+            }
+        }
+        Context.ViewportInputKey = Context.HotKey = 42;
+        ZUIFeedMousePos(&Context, 437.f, 361.f);
+        App->GizmoViewport.Bind(&Context, rect, 42, 99);
+        App->RefreshGizmoHitFrame(&Context);
+        ZUIFeedMouseButton(&Context, 0, true);
+        Update();
+        ASSERT_TRUE(App->GizmoViewport.OwnsPointerCapture(App->Session, &Context));
+        ZUIFeedMousePos(&Context, 467.f, 361.f);
+        Update();
+        ASSERT_NE(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 0.f);
+    }
+};
+
+TEST_F(EditorPlayInputTest, EnterCancelsInspectorDragAndRetiresItsPhysicalCapture)
+{
+    BeginInspectorDrag();
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    EXPECT_FALSE(App->Session.Active());
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 0.f);
+    EXPECT_EQ(Context.ActiveKey, 0u);
+    EXPECT_FALSE(Context.MousePressed[0]);
+    EXPECT_FALSE(Context.InteractionCapture.Pointer);
+    EXPECT_FALSE(Context.InteractionCapture.Keyboard);
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->Session.History().UndoCount(), 0u);
+}
+
+TEST_F(EditorPlayInputTest, EnterCancelsViewportDragAndRetiresItsPhysicalCapture)
+{
+    BeginViewportDrag();
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 0.f);
+    EXPECT_EQ(Context.ActiveKey, 0u);
+    EXPECT_FALSE(Context.MousePressed[0]);
+    EXPECT_FALSE(Context.InteractionCapture.Pointer);
+    EXPECT_FALSE(App->GizmoViewport.OwnsPointerCapture(App->Session, &Context));
+    ASSERT_TRUE(App->CancelPlayCapture());
+}
+
+TEST_F(EditorPlayInputTest, EnterDropsAQueuedInspectorDragAndItsPress)
+{
+    ZEngine::UI::ZUIFeedMouseButton(&Context, 0, true);
+    Context.ActiveKey = 42;
+    ASSERT_TRUE(App->Session.RequestControlDrag(Entity, {.Key = 42, .PointerSerial = Context.MousePressSerial[0], .StartX = 100.f, .UnitsPerPixel = 1.f}));
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_EQ(Context.ActiveKey, 0u);
+    EXPECT_FALSE(Context.MousePressed[0]);
+    EXPECT_EQ(App->Session.PendingRequestCount(), 0u);
+    ASSERT_TRUE(App->CancelPlayCapture());
+}
+
+TEST_F(EditorPlayInputTest, FailedPreflightLeavesTheExistingDragAlone)
+{
+    BeginInspectorDrag();
+    ASSERT_FALSE(HasFatalFailure());
+    Engine->ImportCoordinator                                     = &Imports;
+    ZEngine::Importers::ImportCoordinator::DispatchPause occupied = {};
+    ASSERT_TRUE(Imports.TryPauseDispatch(&occupied));
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_TRUE(App->Session.Active());
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 9.f);
+    EXPECT_EQ(Context.ActiveKey, 42u);
+    occupied.Reset();
+    Engine->ImportCoordinator = nullptr;
+}
+
+TEST_F(EditorPlayInputTest, FailedSnapshotAdmissionStillRetiresTheCancelledDrag)
+{
+    BeginInspectorDrag();
+    ASSERT_FALSE(HasFatalFailure());
+    ZEngine::ECS::SceneStorageLease first  = {};
+    ZEngine::ECS::SceneStorageLease second = {};
+    ASSERT_EQ(Engine->AdmitSceneStorage(&first), ZEngine::ECS::SceneStorageAdmission::Acquired);
+    ASSERT_EQ(Engine->AdmitSceneStorage(&second), ZEngine::ECS::SceneStorageAdmission::Acquired);
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    EXPECT_FALSE(App->Session.Active());
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 0.f);
+    EXPECT_EQ(Context.ActiveKey, 0u);
+    EXPECT_FALSE(Context.MousePressed[0]);
+}
+
+TEST_F(EditorPlayInputTest, EnterDoesNotEraseANewerPressOnTheSameViewportWidget)
+{
+    BeginViewportDrag();
+    ASSERT_FALSE(HasFatalFailure());
+    const auto old_serial = Context.MousePressSerial[0];
+    ZEngine::UI::ZUIFeedMouseButton(&Context, 0, false);
+    ZEngine::UI::ZUIFeedMouseButton(&Context, 0, true);
+    ASSERT_NE(Context.MousePressSerial[0], old_serial);
+    Context.ActiveKey = 99;
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_EQ(Context.ActiveKey, 99u);
+    EXPECT_TRUE(Context.MousePressed[0]);
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 0.f);
+    ASSERT_TRUE(App->CancelPlayCapture());
+}
+
+TEST_F(EditorPlayInputTest, DelayedAuthoringPickCannotChangeSelectionAfterEnterAndCancel)
+{
+    ASSERT_TRUE(App->Session.BeginMutationPhase());
+    ASSERT_TRUE(App->Session.Select(Entity));
+    App->Session.EndMutationPhase();
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::SubmitBackgroundPick(*App));
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EditorPlayTransitionTestAccess::CompleteBackgroundPick(*App);
+    ASSERT_TRUE(App->CancelPlayCapture());
+    Update();
+    ASSERT_EQ(App->Session.Selection().Entities().size(), 1u);
+    EXPECT_EQ(App->Session.Resolve(App->Session.Selection().Entities().front()), Entity);
+}
+
+TEST_F(EditorSceneResourceOpenTest, PlayCaptureReservesImportDispatchUntilAuthoringResumes)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets                                                     = true;
+    Engine->App                                                   = App.get();
+    Engine->ImportCoordinator                                     = &Imports;
+    ZEngine::Importers::ImportCoordinator::DispatchPause occupied = {};
+    ASSERT_TRUE(Imports.TryPauseDispatch(&occupied));
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    occupied.Reset();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    EXPECT_FALSE(Imports.TryPauseDispatch(&occupied));
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    ASSERT_TRUE(Imports.TryPauseDispatch(&occupied));
+    occupied.Reset();
+    Engine->ImportCoordinator = nullptr;
+    Engine->App               = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, ChangedImportOwnerKeepsDispatchPausedUntilRecovery)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets                 = true;
+    Engine->App               = App.get();
+    Engine->ImportCoordinator = &Imports;
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    Engine->ImportCoordinator                         = nullptr;
+    ZEngine::Rendering::Scenes::SceneInitialView view = {};
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Recovery);
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    ZEngine::Importers::ImportCoordinator::DispatchPause occupied = {};
+    EXPECT_FALSE(Imports.TryPauseDispatch(&occupied));
+    EXPECT_FALSE(App->CancelPlayCapture());
+    Engine->ImportCoordinator = &Imports;
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    ASSERT_TRUE(Imports.TryPauseDispatch(&occupied));
+    occupied.Reset();
+    Engine->ImportCoordinator = nullptr;
+    Engine->App               = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, ExternalWatchChangeWaitsForRecordedCaptureBeforeReplay)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets                 = true;
+    Engine->App               = App.get();
+    Engine->ImportCoordinator = &Imports;
+    int delivered             = 0;
+    VFSContextTestAccess::Configure(VFS, Workspace.c_str(), &delivered);
+    VFSWatchDeferral occupied = {};
+    ASSERT_TRUE(occupied.TryAcquire(&VFS));
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    ZEngine::Importers::ImportCoordinator::DispatchPause free_imports = {};
+    ASSERT_TRUE(Imports.TryPauseDispatch(&free_imports));
+    free_imports.Reset();
+    occupied.Reset();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_TRUE(RRMTestHelper::RecordEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    VFSWatchEvent event = {};
+    VFSPath::Parse("/Assets/changed.zemesh").Value().ResolveNative(Workspace.c_str(), event.Path, sizeof(event.Path));
+    event.Kind = WatchEventKind::Modified;
+    VFSContextTestAccess::Deliver(VFS, event);
+    VFS.Tick();
+    EXPECT_EQ(delivered, 0);
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Cancelling);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    VFS.Tick();
+    EXPECT_EQ(delivered, 0);
+    EXPECT_FALSE(occupied.TryAcquire(&VFS));
+    RRMTestHelper::AcceptRecordedAuthoringFrame(*Pipeline);
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Failed);
+    ASSERT_TRUE(App->RequestSceneOpen(Path, App->Session.SceneEpoch()));
+    EditorPlayTransitionTestAccess::CancelOpen(*App);
+    VFS.Tick();
+    EXPECT_EQ(delivered, 1);
+    ASSERT_TRUE(App->CancelPlayCapture());
+    ASSERT_TRUE(occupied.TryAcquire(&VFS));
+    occupied.Reset();
+    Engine->ImportCoordinator = nullptr;
+    Engine->App               = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, ReadyPlayCandidateRejectsAnExternalChangeBeforeTheNextPump)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets              = true;
+    Engine->App            = App.get();
+    ActorManager  actors   = {};
+    WorldTick     tick     = {};
+    WorldCommands commands = {};
+    actors.Initialize(&Memory.MainArena, ECS);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    Engine->ActorManager  = &actors;
+    Engine->WorldTick     = &tick;
+    Engine->WorldCommands = &commands;
+    struct ResetWorldBindings
+    {
+        ZEngine::EngineContext& Engine;
+        ~ResetWorldBindings()
+        {
+            Engine.ActorManager  = nullptr;
+            Engine.WorldTick     = nullptr;
+            Engine.WorldCommands = nullptr;
+        }
+    } reset_bindings{*Engine};
+    int delivered = 0;
+    VFSContextTestAccess::Configure(VFS, Workspace.c_str(), &delivered);
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    for (uint32_t attempt = 0; attempt < 12 && App->PlayCaptureState() != EditorPlayCaptureHost::State::Ready; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Ready);
+    VFSWatchEvent event = {};
+    VFSPath::Parse("/Assets/changed.zemesh").Value().ResolveNative(Workspace.c_str(), event.Path, sizeof(event.Path));
+    event.Kind = WatchEventKind::Modified;
+    VFSContextTestAccess::Deliver(VFS, event);
+    EditorPlayAdmissionReport report = {};
+    ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+    EXPECT_EQ(report.Result, EditorPlayAdmissionReport::Outcome::Invalidated);
+    EXPECT_FALSE(App->ReservePlayReturnFrameSlot());
+    EXPECT_FALSE(App->ReservePlayReturnResourceSlot());
+    EXPECT_EQ(delivered, 0);
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Failed);
+    VFS.Tick();
+    EXPECT_EQ(delivered, 1);
+    EXPECT_TRUE(App->CancelPlayCapture());
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, WatchOverflowBlocksPlayAfterCancellationAndRescanRequest)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets                 = true;
+    Engine->App               = App.get();
+    Engine->ImportCoordinator = &Imports;
+    int delivered             = 0;
+    VFSContextTestAccess::Configure(VFS, Workspace.c_str(), &delivered);
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    VFSWatchEvent event = {};
+    event.Kind          = WatchEventKind::Overflow;
+    VFSContextTestAccess::Deliver(VFS, event);
+    EXPECT_TRUE(VFS.WatchRecoveryRequired());
+    ZEngine::Rendering::Scenes::SceneInitialView view = {};
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Failed);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    VFS.Tick();
+    ASSERT_TRUE(App->CancelPlayCapture());
+    SceneDiagnostics retry_diagnostics = {};
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &retry_diagnostics));
+    ASSERT_GT(retry_diagnostics.Count, 0u);
+    EXPECT_NE(std::strstr(retry_diagnostics.Entries[0].Message, "save your work"), nullptr);
+    EXPECT_NE(std::strstr(retry_diagnostics.Entries[0].Message, "restart"), nullptr);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    ZEngine::Importers::ImportCoordinator::DispatchPause free_imports = {};
+    ASSERT_TRUE(Imports.TryPauseDispatch(&free_imports));
+    free_imports.Reset();
+    Engine->ImportCoordinator = nullptr;
+    Engine->App               = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, EditorOwnsPlayCaptureUntilQueuedFrameIsCancelled)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::PreparingResources);
+    EXPECT_FALSE(App->RequestNewScene());
+    EXPECT_FALSE(App->RequestSceneOpen(Path, App->Session.SceneEpoch()));
+    EXPECT_FALSE(App->RequestSceneSave(Path, App->Session.SceneEpoch()));
+    ZEngine::Applications::RenderFrameState captured = {};
+    ASSERT_TRUE(App->CaptureRenderView(captured));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {captured.Camera, captured.RenderTargetW, captured.RenderTargetH, captured.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    captured.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(captured);
+    ASSERT_NE(captured.AuthoringMaterialCapture, 0u);
+    ASSERT_TRUE(Pipeline->PublishFrameState(captured));
+    ZEngine::Applications::RenderFrameState read = {};
+    ASSERT_TRUE(Pipeline->TryReadFrameState(read));
+    EXPECT_EQ(read.AuthoringMaterialCapture, captured.AuthoringMaterialCapture);
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    App->PrepareScenePublication(captured);
+    EXPECT_EQ(captured.AuthoringMaterialCapture, 0u);
+    Pipeline->ReleaseFrameState();
+    TickResources();
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, EditorPlayCaptureRetainsSubmittedResourcesUntilCancelled)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets              = true;
+    Engine->App            = App.get();
+    ActorManager  actors   = {};
+    WorldTick     tick     = {};
+    WorldCommands commands = {};
+    actors.Initialize(&Memory.MainArena, ECS);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    Engine->ActorManager  = &actors;
+    Engine->WorldTick     = &tick;
+    Engine->WorldCommands = &commands;
+    ECS.AddComponent<MaterialComponent>(Entity, {*uuids::uuid::from_string("44444444-4444-4444-8444-444444444444")});
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_NE(frame.AuthoringMaterialCapture, 0u);
+    // CPU fixture models a complete empty authoring frame and accepted submission.
+    ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    for (uint32_t attempt = 0; attempt < 12; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+        if (App->PlayCaptureState() == EditorPlayCaptureHost::State::Ready)
+        {
+            break;
+        }
+    }
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Ready);
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    EXPECT_EQ(Engine->Scene, &ECS);
+    EditorPlayAdmissionReport admission = {};
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    EXPECT_EQ(admission.Result, EditorPlayAdmissionReport::Outcome::UnsupportedServices);
+    EXPECT_FALSE(admission.CanActivate());
+    EXPECT_EQ(admission.MaterialOverrideCount, 1u);
+    EXPECT_NE(admission.UnsupportedServices & PlayBit(PlayService::MaterialOverrides), 0u);
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::ReturnResourceSlot), 0u);
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::RuntimeServices), 0u);
+    const std::array<ZEngine::ECS::SystemFn, 1> systems = {+[](Scene&, float, WorldCommands&) {}};
+    ASSERT_TRUE(App->PreparePlayRuntimeServices(systems, 4));
+    EXPECT_FALSE(App->PreparePlayRuntimeServices(systems, 4));
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    EXPECT_EQ(admission.MissingReservations & PlayBit(PlayReservation::RuntimeServices), 0u);
+    EXPECT_NE(admission.UnsupportedServices & PlayBit(PlayService::Gameplay), 0u);
+    EXPECT_EQ(Engine->RuntimeServices, nullptr);
+    ZEngine::Applications::AppRenderPipeline::PreparedFrameState occupied[ZEngine::Applications::AppRenderPipeline::MaxFrameStateBufferCount] = {};
+    for (auto& slot : occupied)
+    {
+        ASSERT_TRUE(Pipeline->PrepareFrameState(frame, nullptr, &slot));
+    }
+    EXPECT_FALSE(App->ReservePlayReturnFrameSlot());
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    occupied[0].Reset();
+    ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+    EXPECT_FALSE(App->ReservePlayReturnFrameSlot());
+    ASSERT_TRUE(App->ReservePlayReturnResourceSlot());
+    EXPECT_FALSE(App->ReservePlayReturnResourceSlot());
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    EXPECT_EQ(admission.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    EXPECT_EQ(admission.MissingReservations & PlayBit(PlayReservation::ReturnResourceSlot), 0u);
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources), 0u);
+    auto invalid_view  = view;
+    invalid_view.Width = 0;
+    EXPECT_FALSE(App->BeginPlayReturnResources(invalid_view));
+    ASSERT_TRUE(App->BeginPlayReturnResources(view));
+    EXPECT_FALSE(App->BeginPlayReturnResources(view));
+    App->PumpPlayCapture(view, &Diagnostics);
+    frame.AuthoringMaterialCapture = 0;
+    App->PrepareScenePublication(frame);
+    ASSERT_NE(frame.AuthoringMaterialCapture, 0u);
+    ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    for (uint32_t attempt = 0; attempt < 12; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    // The renderer currently owns one unpublished sky/descriptor preparation.
+    // The return cannot be advertised ready while Play's preparation owns it.
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources), 0u);
+    EXPECT_FALSE(admission.CanActivate());
+    const auto       generation_before     = Engine->ScenePublication.Generation();
+    SceneDiagnostics admission_diagnostics = {};
+    EXPECT_FALSE(App->TryEnterPlay(&admission, &admission_diagnostics));
+    EXPECT_TRUE(admission_diagnostics.HasError(SceneDiagnosticCode::UnsupportedCapability));
+    ASSERT_GT(admission_diagnostics.Count, 0u);
+    EXPECT_NE(std::strstr(admission_diagnostics.Entries[0].Message, "material overrides"), nullptr);
+    EXPECT_EQ(Engine->ScenePublication.Generation(), generation_before);
+    EXPECT_EQ(Engine->Scene, &ECS);
+    EXPECT_EQ(Engine->ActorManager, &actors);
+    EXPECT_EQ(Engine->WorldCommands, &commands);
+    EXPECT_EQ(Engine->WorldTick, &tick);
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    commands.SpawnEntity();
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    EXPECT_EQ(admission.Result, EditorPlayAdmissionReport::Outcome::PendingCommands);
+    commands.Clear();
+    ASSERT_TRUE(App->CancelPlayCapture());
+    for (uint32_t attempt = 0; attempt < 24 && App->PlayCaptureState() == EditorPlayCaptureHost::State::Cancelling; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    for (auto& slot : occupied)
+    {
+        slot.Reset();
+    }
+    ZEngine::Applications::AppRenderPipeline::PreparedFrameState slots[ZEngine::Applications::AppRenderPipeline::MaxFrameStateBufferCount] = {};
+    for (auto& slot : slots)
+    {
+        ASSERT_TRUE(Pipeline->PrepareFrameState(frame, nullptr, &slot));
+    }
+    for (auto& slot : slots)
+    {
+        slot.Reset();
+    }
+    for (uint32_t attempt = 0; attempt < 12; ++attempt)
+    {
+        TickResources();
+    }
+    RRM::ScenePreparationSlotReservation first = {}, second = {}, third = {};
+    ASSERT_TRUE(Resources->TryReserveScenePreparationSlot(&first));
+    ASSERT_TRUE(Resources->TryReserveScenePreparationSlot(&second));
+    EXPECT_FALSE(Resources->TryReserveScenePreparationSlot(&third));
+    first.Reset();
+    second.Reset();
+    actors.Shutdown();
+    Engine->ActorManager  = nullptr;
+    Engine->WorldTick     = nullptr;
+    Engine->WorldCommands = nullptr;
+    Engine->App           = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, ReturnFrameAndGpuResourcesBecomeReadyWithIndependentBanks)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets                  = true;
+    Engine->App                = App.get();
+    PipelineHost.MultipleBanks = true;
+    ActorManager  actors       = {};
+    WorldTick     tick         = {};
+    WorldCommands commands     = {};
+    actors.Initialize(&Memory.MainArena, ECS);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    Engine->ActorManager  = &actors;
+    Engine->WorldTick     = &tick;
+    Engine->WorldCommands = &commands;
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_NE(frame.AuthoringMaterialCapture, 0u);
+    ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    for (uint32_t attempt = 0; attempt < 12 && App->PlayCaptureState() != EditorPlayCaptureHost::State::Ready; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Ready);
+    ASSERT_TRUE(App->ReservePlayReturnResourceSlot());
+    ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+    ASSERT_TRUE(App->BeginPlayReturnResources(view));
+    App->PumpPlayCapture(view, &Diagnostics);
+    frame.AuthoringMaterialCapture = 0;
+    App->PrepareScenePublication(frame);
+    ASSERT_NE(frame.AuthoringMaterialCapture, 0u);
+    ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    EditorPlayAdmissionReport report = {};
+    for (uint32_t attempt = 0; attempt < 64; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+        ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+        if (!(report.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources)))
+        {
+            break;
+        }
+    }
+    ASSERT_EQ(report.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources), 0u);
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::ReturnFrameBinding), 0u);
+    ZEngine::Applications::AppRenderPipeline::PreparedFrameState occupied[2] = {};
+    for (auto& slot : occupied)
+    {
+        ASSERT_TRUE(Pipeline->PrepareFrameState(frame, nullptr, &slot));
+    }
+    ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+    // A bound return frame remains refreshable even when no other mailbox
+    // slot is available; reserving it must not freeze the captured view.
+    ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+    for (auto& slot : occupied)
+    {
+        slot.Reset();
+    }
+    ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+    EXPECT_EQ(report.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    EXPECT_EQ(report.MissingReservations & PlayBit(PlayReservation::ReturnFrameBinding), 0u);
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::RuntimeFrame), 0u);
+    ViewCamera.Camera.SetPosition(frame.Camera.Position + ZEngine::Core::Maths::Vec3f{1.f, 0.f, 0.f});
+    EXPECT_FALSE(App->ReservePlayRuntimeFrameSlot());
+    EXPECT_FALSE(App->ReservePlayReturnFrameSlot());
+    ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    ViewCamera.Camera.SetPosition(frame.Camera.Position);
+    ASSERT_TRUE(App->ReservePlayReturnFrameSlot());
+    ASSERT_TRUE(App->ReservePlayRuntimeFrameSlot());
+    EXPECT_FALSE(App->ReservePlayRuntimeFrameSlot());
+    ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+    EXPECT_EQ(report.MissingReservations & PlayBit(PlayReservation::RuntimeFrame), 0u);
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::RuntimeRetirement), 0u);
+    EXPECT_FALSE(report.CanActivate());
+    SetViewport(800, 600);
+    ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::ReturnFrame), 0u);
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::ReturnFrameBinding), 0u);
+    EXPECT_NE(report.MissingReservations & PlayBit(PlayReservation::RuntimeFrame), 0u);
+    EXPECT_FALSE(App->ReservePlayReturnFrameSlot());
+    const auto source_id = RRMTestHelper::SharedSource(*Resources);
+    ASSERT_TRUE(source_id);
+    auto source_reader = Resources->AcquireSceneResourceLease(source_id, Engine->ScenePublication.Generation() + 1);
+    ASSERT_TRUE(source_reader);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(Owner.Sky, Owner.CelestialLight, Owner.SkyRevision.value.load(), Engine->ScenePublication.Generation() + 1, source_id));
+    Resources->NotifyPreparedSceneFrameRecorded(source_id);
+    RRMTestHelper::FinishSkyFrame(*Renderer);
+    ASSERT_TRUE(App->InspectPlayAdmission(&report, &Diagnostics));
+    EXPECT_EQ(report.MissingReservations & PlayBit(PlayReservation::ReturnRenderResources), 0u);
+    source_reader.Reset();
+    const auto return_id = RRMTestHelper::SharedChild(*Resources);
+    ASSERT_TRUE(return_id);
+    auto extra_reader = Resources->AcquireSceneResourceLease(return_id, Engine->ScenePublication.Generation() + 2);
+    ASSERT_TRUE(extra_reader);
+    auto refreshed   = view;
+    refreshed.Width  = 800;
+    refreshed.Height = 600;
+    ++refreshed.ResizeSequence;
+    EXPECT_EQ(Resources->BeginSharedSceneViewRefresh(return_id, refreshed), RRM::SceneViewRefreshAdmission::Busy);
+    extra_reader.Reset();
+    auto invalid  = refreshed;
+    invalid.Width = 0;
+    EXPECT_EQ(Resources->BeginSharedSceneViewRefresh(return_id, invalid), RRM::SceneViewRefreshAdmission::Rejected);
+    ASSERT_EQ(Resources->BeginSharedSceneViewRefresh(return_id, refreshed), RRM::SceneViewRefreshAdmission::Accepted);
+    ZEngine::Rendering::Scenes::PreparedSceneFrame refreshed_frame = {};
+    EXPECT_FALSE(Resources->GetPreparedSceneFrame(return_id, &refreshed_frame));
+    RRMTestHelper::Tick(*Resources);
+    ASSERT_TRUE(Resources->GetPreparedSceneFrame(return_id, &refreshed_frame));
+    EXPECT_EQ(refreshed_frame.View.Width, 800u);
+    EXPECT_EQ(refreshed_frame.View.Height, 600u);
+    EXPECT_EQ(refreshed_frame.View.ResizeSequence, refreshed.ResizeSequence);
+    ASSERT_TRUE(App->CancelPlayCapture());
+    for (uint32_t attempt = 0; attempt < 64 && App->PlayCaptureState() == EditorPlayCaptureHost::State::Cancelling; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    actors.Shutdown();
+    Engine->ActorManager  = nullptr;
+    Engine->WorldTick     = nullptr;
+    Engine->WorldCommands = nullptr;
+    Engine->App           = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, GuardedPlayReturnRetainsRuntimeUntilDelayedReaderDrains)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets                  = true;
+    Engine->App                = App.get();
+    PipelineHost.MultipleBanks = true;
+    ActorManager  actors       = {};
+    WorldTick     tick         = {};
+    WorldCommands commands     = {};
+    actors.Initialize(&Memory.MainArena, ECS);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    Engine->ActorManager  = &actors;
+    Engine->WorldTick     = &tick;
+    Engine->WorldCommands = &commands;
+    Edit(3.f);
+    const auto                                   undo_count = App->Session.History().UndoCount();
+    const auto                                   generation = Engine->ScenePublication.Generation();
+    ZEngine::Applications::RenderFrameState      frame      = {};
+    ZEngine::Rendering::Scenes::SceneInitialView view       = {};
+    const std::array<SystemFn, 1>                systems    = {+[](Scene& world, float, WorldCommands&) { world.ForEach<TransformComponent>([](EntityID, TransformComponent& transform) { transform.Position.x += 1.f; }); }};
+    ASSERT_TRUE(Engine->RuntimeSystems.Register(systems[0]));
+    ASSERT_TRUE(Engine->RuntimeSystems.Seal(1));
+    PrepareGuardedPlay(generation, frame, view, systems);
+    ASSERT_FALSE(HasFatalFailure());
+    EditorPlayAdmissionReport admission = {};
+    ASSERT_TRUE(App->InspectPlayAdmission(&admission, &Diagnostics));
+    EXPECT_EQ(admission.UnsupportedServices & PlayBit(PlayService::Gameplay), 0u);
+    EXPECT_NE(admission.MissingReservations & PlayBit(PlayReservation::InputRouting), 0u);
+    EXPECT_EQ(admission.MissingReservations & PlayBit(PlayReservation::PublicControls), 0u);
+    EXPECT_EQ(admission.Result, EditorPlayAdmissionReport::Outcome::MissingCapacity);
+    auto stale_view               = frame;
+    stale_view.Camera.Position.x += 1.f;
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::CommitRuntime(*App, stale_view));
+    EXPECT_EQ(Engine->Scene, &ECS);
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::CommitRuntime(*App, frame));
+    ASSERT_NE(Engine->Scene, &ECS);
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    EXPECT_FALSE(App->CancelPlayCapture());
+    ZEngine::Applications::RenderFrameState active_view = {};
+    App->PrepareScene(active_view);
+    EXPECT_EQ(active_view.SceneResources, RRMTestHelper::SharedSource(*Resources));
+    EXPECT_FALSE(active_view.ShowGrid);
+    ZEngine::Timing::FixedTimestepAccumulator accumulator{};
+    const float                               dt = accumulator.FixedDt();
+    EXPECT_TRUE(App->ShouldSimulate());
+    (void) ZEngine::Engine::AdvanceSimulation(*Engine, accumulator, dt);
+    float runtime_position = 0.f;
+    Engine->Scene->ForEach<TransformComponent>([&](EntityID, TransformComponent& transform) { runtime_position = transform.Position.x; });
+    EXPECT_FLOAT_EQ(runtime_position, 4.f);
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::Pause(*App));
+    EXPECT_FALSE(App->ShouldSimulate());
+    (void) ZEngine::Engine::AdvanceSimulation(*Engine, accumulator, 1.f);
+    Engine->Scene->ForEach<TransformComponent>([&](EntityID, TransformComponent& transform) { runtime_position = transform.Position.x; });
+    EXPECT_FLOAT_EQ(runtime_position, 4.f);
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::Step(*App));
+    EXPECT_TRUE(App->ShouldStepSimulation());
+    (void) ZEngine::Engine::AdvanceSimulation(*Engine, accumulator, 0.f);
+    Engine->Scene->ForEach<TransformComponent>([&](EntityID, TransformComponent& transform) { runtime_position = transform.Position.x; });
+    EXPECT_FLOAT_EQ(runtime_position, 5.f);
+    EXPECT_FALSE(App->ShouldStepSimulation());
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::Resume(*App));
+    EXPECT_TRUE(App->ShouldSimulate());
+    auto* services          = Engine->RuntimeServices;
+    Engine->RuntimeServices = nullptr;
+    EXPECT_FALSE(App->ShouldSimulate());
+    (void) ZEngine::Engine::AdvanceSimulation(*Engine, accumulator, dt);
+    Engine->RuntimeServices = services;
+    Engine->Scene->ForEach<TransformComponent>([&](EntityID, TransformComponent& transform) { runtime_position = transform.Position.x; });
+    EXPECT_FLOAT_EQ(runtime_position, 5.f);
+    Engine->Scene->ForEach<TransformComponent>([](EntityID, TransformComponent& transform) { transform.Position.x = 99.f; });
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 3.f);
+
+    ZEngine::Applications::RenderFrameState runtime_frame = {};
+    ASSERT_TRUE(Pipeline->TryReadFrameState(runtime_frame));
+    ASSERT_EQ(runtime_frame.SceneGeneration, generation + 1);
+    const auto runtime_id = runtime_frame.SceneResources;
+    auto       delayed    = Resources->AcquireSceneResourceLease(runtime_id, generation + 1);
+    ASSERT_TRUE(delayed);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(runtime_frame.Sky, runtime_frame.CelestialLight, runtime_frame.SkyRevision, runtime_frame.SceneGeneration, runtime_id));
+    Resources->NotifyPreparedSceneFrameRecorded(runtime_id);
+    RRMTestHelper::FinishSkyFrame(*Renderer);
+    RRMTestHelper::RecordSceneSubmission(*Pipeline, generation + 1);
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::Pause(*App));
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::Step(*App));
+    ViewCamera.Camera.SetPosition(frame.Camera.Position + ZEngine::Core::Maths::Vec3f{1.f, 0.f, 0.f});
+    SetViewport(800, 600);
+    ZEngine::Applications::RenderFrameState changed_view = {};
+    ASSERT_TRUE(App->CaptureRenderView(changed_view));
+    PipelineHost.DescriptorState = ZEngine::Rendering::Renderers::RGScenePipelinePreparationState::Failed;
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::CommitReturn(*App, changed_view));
+    EXPECT_FALSE(App->ShouldStepSimulation());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Returning);
+    EXPECT_NE(Engine->Scene, &ECS);
+    ZEngine::Rendering::Scenes::SceneInitialView changed_initial = {changed_view.Camera, changed_view.RenderTargetW, changed_view.RenderTargetH, changed_view.ResizeSequence, true, true};
+    for (uint32_t attempt = 0; attempt < 64 && App->PlayCaptureState() == EditorPlayCaptureHost::State::Returning; ++attempt)
+    {
+        RRMTestHelper::PumpReturnViewRefresh(*Pipeline);
+        TickResources();
+        RRMTestHelper::PumpReturnViewRefresh(*Pipeline);
+        App->PumpPlayCapture(changed_initial, &Diagnostics);
+    }
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::ReturnError);
+    EXPECT_NE(Engine->Scene, &ECS);
+    EXPECT_FALSE(App->ShouldSimulate());
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    PipelineHost.DescriptorState = ZEngine::Rendering::Renderers::RGScenePipelinePreparationState::Ready;
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::CommitReturn(*App, changed_view));
+    ViewCamera.Camera.SetPosition(frame.Camera.Position + ZEngine::Core::Maths::Vec3f{2.f, 0.f, 0.f});
+    SetViewport(1024, 720);
+    ASSERT_TRUE(App->CaptureRenderView(changed_view));
+    changed_initial = {changed_view.Camera, changed_view.RenderTargetW, changed_view.RenderTargetH, changed_view.ResizeSequence, true, true};
+    for (uint32_t attempt = 0; attempt < 64 && App->PlayCaptureState() == EditorPlayCaptureHost::State::Returning; ++attempt)
+    {
+        RRMTestHelper::PumpReturnViewRefresh(*Pipeline);
+        TickResources();
+        RRMTestHelper::PumpReturnViewRefresh(*Pipeline);
+        App->PumpPlayCapture(changed_initial, &Diagnostics);
+    }
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Retiring);
+    EXPECT_EQ(Engine->Scene, &ECS);
+    EXPECT_EQ(App->CurrentScene, &Owner);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    EXPECT_EQ(App->Session.History().UndoCount(), undo_count);
+    EXPECT_FLOAT_EQ(ECS.GetComponent<TransformComponent>(Entity)->Position.x, 3.f);
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::Retire(*App));
+    EXPECT_FALSE(App->CancelPlayCapture());
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    EXPECT_FALSE(App->RequestNewScene());
+    EXPECT_FALSE(App->RequestSceneOpen(Path, App->Session.SceneEpoch()));
+    const auto picker_requests = Picker.OpenRequests;
+    App->OpenSceneDialog();
+    EXPECT_EQ(Picker.OpenRequests, picker_requests);
+    ShortcutModifier();
+    Key(ZENGINE_KEY_N);
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::HasSceneFileInput(*App));
+    Release(ZENGINE_KEY_N);
+#if defined(__APPLE__)
+    Release(ZENGINE_KEY_LEFT_SUPER);
+#else
+    Release(ZENGINE_KEY_LEFT_CONTROL);
+#endif
+    EXPECT_EQ(Engine->ScenePublication.Generation(), generation + 2);
+    ZEngine::Applications::RenderFrameState return_frame = {};
+    ASSERT_TRUE(Pipeline->TryReadFrameState(return_frame));
+    ASSERT_EQ(return_frame.SceneGeneration, generation + 2);
+    EXPECT_EQ(return_frame.RenderTargetW, 1024u);
+    EXPECT_EQ(return_frame.RenderTargetH, 720u);
+    EXPECT_FLOAT_EQ(return_frame.Camera.Position.x, changed_view.Camera.Position.x);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(return_frame.Sky, return_frame.CelestialLight, return_frame.SkyRevision, return_frame.SceneGeneration, return_frame.SceneResources));
+    Resources->NotifyPreparedSceneFrameRecorded(return_frame.SceneResources);
+    RRMTestHelper::FinishSkyFrame(*Renderer);
+    RRMTestHelper::RecordSceneSubmission(*Pipeline, generation + 2);
+    Pipeline->ReleaseFrameState();
+    TickResources();
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::Retire(*App));
+    delayed.Reset();
+    RRM::SceneResourcePreparationResult runtime_result = {};
+    for (uint32_t attempt = 0; attempt < 64 && App->PlayCaptureState() != EditorPlayCaptureHost::State::Idle; ++attempt)
+    {
+        TickResources();
+        (void) EditorPlayTransitionTestAccess::Retire(*App);
+    }
+    EXPECT_FALSE(Resources->PollSceneResourcePreparation(runtime_id, &runtime_result));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    ASSERT_TRUE(App->RequestSceneOpen(Path, App->Session.SceneEpoch()));
+    EditorPlayTransitionTestAccess::CancelOpen(*App);
+    PrepareGuardedPlay(Engine->ScenePublication.Generation(), frame, view);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::CommitRuntime(*App, frame));
+    ASSERT_NE(Engine->Scene, &ECS);
+    ZEngine::Applications::RenderFrameState shutdown_runtime = {};
+    ASSERT_TRUE(Pipeline->TryReadFrameState(shutdown_runtime));
+    ASSERT_TRUE(Renderer->ApplySkyConfig(shutdown_runtime.Sky, shutdown_runtime.CelestialLight, shutdown_runtime.SkyRevision, shutdown_runtime.SceneGeneration, shutdown_runtime.SceneResources));
+    Resources->NotifyPreparedSceneFrameRecorded(shutdown_runtime.SceneResources);
+    RRMTestHelper::FinishSkyFrame(*Renderer);
+    RRMTestHelper::RecordSceneSubmission(*Pipeline, shutdown_runtime.SceneGeneration);
+    SetViewport(1280, 720);
+    ZEngine::Applications::RenderFrameState shutdown_view = {};
+    ASSERT_TRUE(App->CaptureRenderView(shutdown_view));
+    EXPECT_FALSE(EditorPlayTransitionTestAccess::CommitReturn(*App, shutdown_view));
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Returning);
+    EXPECT_EQ(Pipeline->PollReturnViewRefresh(), ZEngine::Applications::AppRenderPipeline::ReturnViewRefreshState::Queued);
+    App->OnClosing();
+    EditorPlayTransitionTestAccess::Shutdown(*App);
+    Pipeline->ReleaseSceneResourceFramesAfterReadersJoined();
+    EXPECT_EQ(Pipeline->PollReturnViewRefresh(), ZEngine::Applications::AppRenderPipeline::ReturnViewRefreshState::Idle);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_EQ(Engine->Scene, &ECS);
+    EXPECT_EQ(Engine->ActorManager, &actors);
+    EXPECT_EQ(Engine->WorldCommands, &commands);
+    EXPECT_EQ(Engine->WorldTick, &tick);
+    EXPECT_EQ(Engine->RuntimeServices, nullptr);
+    EXPECT_EQ(App->CurrentScene, &Owner);
+    actors.Shutdown();
+    Engine->ActorManager  = nullptr;
+    Engine->WorldTick     = nullptr;
+    Engine->WorldCommands = nullptr;
+    Engine->App           = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, ReturnCaptureCancellationWaitsForSubmissionAndResourceRetirement)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets              = true;
+    Engine->App            = App.get();
+    ActorManager  actors   = {};
+    WorldTick     tick     = {};
+    WorldCommands commands = {};
+    actors.Initialize(&Memory.MainArena, ECS);
+    tick.Initialize(&Memory.MainArena);
+    commands.Initialize(&Memory.MainArena);
+    Engine->ActorManager  = &actors;
+    Engine->WorldTick     = &tick;
+    Engine->WorldCommands = &commands;
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_NE(frame.AuthoringMaterialCapture, 0u);
+    ASSERT_TRUE(RRMTestHelper::AcceptEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    for (uint32_t attempt = 0; attempt < 12 && App->PlayCaptureState() != EditorPlayCaptureHost::State::Ready; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Ready);
+    ASSERT_TRUE(App->ReservePlayReturnResourceSlot());
+    ASSERT_TRUE(App->BeginPlayReturnResources(view));
+    App->PumpPlayCapture(view, &Diagnostics);
+    frame.AuthoringMaterialCapture = 0;
+    App->PrepareScenePublication(frame);
+    ASSERT_NE(frame.AuthoringMaterialCapture, 0u);
+    ASSERT_TRUE(RRMTestHelper::RecordEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Cancelling);
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Cancelling);
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    RRMTestHelper::AcceptRecordedAuthoringFrame(*Pipeline);
+    for (uint32_t attempt = 0; attempt < 24 && App->PlayCaptureState() == EditorPlayCaptureHost::State::Cancelling; ++attempt)
+    {
+        TickResources();
+        App->PumpPlayCapture(view, &Diagnostics);
+    }
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    actors.Shutdown();
+    Engine->ActorManager  = nullptr;
+    Engine->WorldTick     = nullptr;
+    Engine->WorldCommands = nullptr;
+    Engine->App           = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, EditorDefersCaptureCleanupUntilRecordedFrameFinishes)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_TRUE(RRMTestHelper::RecordEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Cancelling);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    EXPECT_FALSE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    RRMTestHelper::AcceptRecordedAuthoringFrame(*Pipeline);
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    TickResources();
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, PlayPreparationRejectsChangedResourceBindingBeforeUsingIt)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view     = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    auto*                                              original = Engine->RenderResourceManager;
+    Engine->RenderResourceManager                               = nullptr;
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Recovery);
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    EXPECT_TRUE(Diagnostics.HasError(SceneDiagnosticCode::InvalidData));
+    Engine->RenderResourceManager = original;
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, ChangedBindingWaitsForRecordedCaptureBeforeRecovery)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    ASSERT_TRUE(RRMTestHelper::RecordEmptyAuthoringFrame(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration));
+    auto* original                = Engine->RenderResourceManager;
+    Engine->RenderResourceManager = nullptr;
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Recovery);
+    Engine->RenderResourceManager = original;
+    EXPECT_FALSE(App->CancelPlayCapture());
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    RRMTestHelper::AcceptRecordedAuthoringFrame(*Pipeline);
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    TickResources();
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, FailedAuthoringFrameCaptureRestoresEditorAndReportsFailure)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    frame.SceneGeneration = Engine->ScenePublication.Generation();
+    App->PrepareScenePublication(frame);
+    const auto unexpected = *uuids::uuid::from_string("33333333-3333-4333-8333-333333333333");
+    ASSERT_TRUE(RRMTestHelper::RejectUnexpectedAuthoringMaterial(*Pipeline, frame.AuthoringMaterialCapture, frame.SceneGeneration, unexpected));
+    App->PumpPlayCapture(view, &Diagnostics);
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Failed);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    EXPECT_TRUE(ECS.IsAlive(Entity));
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    TickResources();
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, CaptureRecoveryKeepsAuthoringSuspendedUntilOwnerIsRestored)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->BeginPlayCapture(*Engine, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(App->CaptureRenderView(frame));
+    const ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, true, true};
+    ASSERT_TRUE(WaitForPlayCapture(view));
+    ASSERT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Capturing);
+    const auto original_name = Owner.Name;
+    Owner.Name               = "Changed externally";
+    EXPECT_FALSE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Recovery);
+    EXPECT_TRUE(App->Session.AuthoringSuspended());
+    Owner.Name = original_name;
+    ASSERT_TRUE(App->CancelPlayCapture());
+    EXPECT_EQ(App->PlayCaptureState(), EditorPlayCaptureHost::State::Idle);
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    TickResources();
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, PlayFrameCaptureTagsSuspendedAuthoringAndDrainsBeforeCleanup)
+{
+    ASSERT_EQ(ZEngine::Managers::AssetManager::Instance(), nullptr);
+    InitializeAssetOwner();
+    ZEngine::Managers::AssetManager::Initialize(&AssetMemory.MainArena, nullptr, Workspace.c_str());
+    OwnAssets   = true;
+    Engine->App = App.get();
+    ASSERT_TRUE(App->Session.BeginMutationPhase());
+    EditorPlayPreparation preparation = {};
+    SceneRequestId        request     = {};
+    ASSERT_TRUE(preparation.Begin(App->Session, Owner, *Engine, Schemas, ZMega(8), &request, &Diagnostics));
+    ASSERT_TRUE(preparation.RetainCpuVersions(nullptr, nullptr, &Diagnostics));
+    ASSERT_TRUE(preparation.PrepareRetainedCandidate(*ZEngine::Managers::AssetManager::Instance(), &Diagnostics));
+    ZEngine::Helpers::Scope<EditorSceneCandidate> candidate = {};
+    ASSERT_TRUE(preparation.TakeCandidate(request, &candidate));
+    const auto generation = Engine->ScenePublication.Generation();
+    ASSERT_TRUE(candidate->PrepareRenderResources(*Resources, request, generation));
+    ASSERT_TRUE(candidate->ResourceInstancesCollected());
+    uint64_t ticket = 0;
+    ASSERT_TRUE(preparation.BeginExternalFrameCapture(request, *candidate, *Pipeline, *ZEngine::Managers::AssetManager::Instance(), &ticket, &Diagnostics));
+    ZEngine::Applications::RenderFrameState frame = {};
+    frame.SceneGeneration                         = generation + 1;
+    EXPECT_FALSE(preparation.TagAuthoringFrame(frame));
+    frame.SceneGeneration = generation;
+    ASSERT_TRUE(preparation.TagAuthoringFrame(frame));
+    ASSERT_EQ(frame.AuthoringMaterialCapture, ticket);
+    ASSERT_TRUE(Pipeline->PublishFrameState(frame));
+    ZEngine::Applications::RenderFrameState read = {};
+    ASSERT_TRUE(Pipeline->TryReadFrameState(read));
+    EXPECT_EQ(read.AuthoringMaterialCapture, ticket);
+    ASSERT_TRUE(preparation.Cancel());
+    ZEngine::Rendering::Scenes::AuthoringFrameMaterialCapture::Outcome outcome = {};
+    ASSERT_TRUE(preparation.PollExternalFrameCapture(&outcome));
+    EXPECT_EQ(outcome, ZEngine::Rendering::Scenes::AuthoringFrameMaterialCapture::Outcome::Cancelled);
+    EXPECT_FALSE(preparation.TagAuthoringFrame(frame));
+    EXPECT_EQ(frame.AuthoringMaterialCapture, 0u);
+    candidate.reset();
+    ASSERT_TRUE(preparation.FinishExternalCleanup(request));
+    Pipeline->ReleaseFrameState();
+    TickResources();
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+    Engine->App = nullptr;
+}
+
+TEST_F(EditorSceneResourceOpenTest, PlayCandidateRetainsPreparedResourcesUntilRetirementAndReadersDrain)
+{
+    ASSERT_TRUE(App->Session.BeginMutationPhase());
+    EditorPlayPreparation preparation = {};
+    SceneRequestId        request     = {};
+    ASSERT_TRUE(preparation.Begin(App->Session, Owner, *Engine, Schemas, ZMega(8), &request, &Diagnostics));
+    ASSERT_TRUE(preparation.RetainCpuVersions(nullptr, nullptr, &Diagnostics));
+    ASSERT_TRUE(preparation.PrepareCandidate({}, &Diagnostics));
+    ZEngine::Helpers::Scope<EditorSceneCandidate> candidate = {};
+    ASSERT_TRUE(preparation.TakeCandidate(request, &candidate));
+    ZEngine::Applications::RenderFrameState captured = {};
+    ASSERT_TRUE(App->CaptureRenderView(captured));
+    const auto                                         generation = Engine->ScenePublication.Generation();
+    const ZEngine::Rendering::Scenes::SceneInitialView view       = {captured.Camera, captured.RenderTargetW, captured.RenderTargetH, captured.ResizeSequence, true, true};
+    ASSERT_TRUE(candidate->PrepareRenderResources(*Resources, request, generation, view));
+    RRM::SceneResourcePreparationResult result = {};
+    for (uint32_t attempt = 0; attempt < 10; ++attempt)
+    {
+        TickResources();
+        ASSERT_TRUE(candidate->PrepareRenderResources(*Resources, request, generation, view));
+        ASSERT_TRUE(candidate->PollRenderResources(&result));
+        if (result.State == RRM::SceneResourcePreparationState::ResourcesRetained && result.Environment == RRM::SceneEnvironmentPreparationState::Ready)
+        {
+            break;
+        }
+    }
+    ASSERT_EQ(result.State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_EQ(result.Environment, RRM::SceneEnvironmentPreparationState::Ready);
+    const auto id = candidate->InitialRenderResources();
+    ASSERT_TRUE(id);
+    auto reader = Resources->AcquireSceneResourceLease(id, generation + 1);
+    ASSERT_TRUE(reader);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(candidate->Render().Sky, candidate->Render().CelestialLight, candidate->Render().SkyRevision.value.load(), generation + 1, id));
+    Resources->NotifyPreparedSceneFrameRecorded(id);
+    ASSERT_TRUE(candidate->PollRenderResources(&result));
+    ASSERT_TRUE(result.FrameRecorded);
+    EXPECT_EQ(candidate->InitialRenderResources(), id);
+    const auto runtime_entities = candidate->World().AliveCount();
+    ASSERT_TRUE(preparation.Cancel());
+    ASSERT_TRUE(candidate->BeginRenderRetirement());
+    EXPECT_TRUE(candidate->BeginRenderRetirement());
+    EXPECT_FALSE(candidate->InitialRenderResources());
+    EXPECT_FALSE(candidate->FinishRenderRetirement());
+    bool terminal = false;
+    EXPECT_FALSE(candidate->PrepareRenderResources(*Resources, request, generation, view, nullptr, &terminal));
+    EXPECT_TRUE(terminal);
+    ASSERT_TRUE(Resources->PollSceneResourcePreparation(id, &result));
+    EXPECT_EQ(result.State, RRM::SceneResourcePreparationState::Releasing);
+    TickResources();
+    EXPECT_FALSE(candidate->FinishRenderRetirement());
+    EXPECT_EQ(candidate->World().AliveCount(), runtime_entities);
+    reader.Reset();
+    Pipeline->ReleaseSceneResourceFramesAfterReadersJoined();
+    TickResources();
+    EXPECT_FALSE(Resources->PollSceneResourcePreparation(id, &result));
+    ASSERT_TRUE(candidate->FinishRenderRetirement());
+    EXPECT_FALSE(candidate->BeginRenderRetirement());
+    EXPECT_FALSE(candidate->PrepareRenderResources(*Resources, request, generation, view, nullptr, &terminal));
+    candidate.reset();
+    ASSERT_TRUE(preparation.FinishExternalCleanup(request));
+    EXPECT_FALSE(App->Session.AuthoringSuspended());
+}
+
+TEST_F(EditorSceneResourceOpenTest, OrdinarySceneCandidateStillReleasesItsInitialBundleAfterRecording)
+{
+    SceneDocument                   document = {};
+    const SceneDocumentSettingsView settings = {.UUID = Owner.UUID, .Name = Owner.Name, .Grid = Owner.AuthoredGrid, .Sky = Owner.Sky};
+    ASSERT_TRUE(SceneDocument::Capture(ECS, settings, Schemas, &document, &Diagnostics));
+    ZEngine::Helpers::Scope<EditorSceneCandidate> candidate = {};
+    ASSERT_TRUE(EditorSceneCandidate::Prepare(*Engine, std::move(document), Schemas, Path, {}, &candidate, &Diagnostics));
+    ZEngine::Applications::RenderFrameState captured = {};
+    ASSERT_TRUE(App->CaptureRenderView(captured));
+    const auto                                         generation = Engine->ScenePublication.Generation();
+    const SceneRequestId                               request    = {111, 1};
+    const ZEngine::Rendering::Scenes::SceneInitialView view       = {captured.Camera, captured.RenderTargetW, captured.RenderTargetH, captured.ResizeSequence, true, true};
+    ASSERT_TRUE(candidate->PrepareRenderResources(*Resources, request, generation, view));
+    RRM::SceneResourcePreparationResult result = {};
+    for (uint32_t attempt = 0; attempt < 10; ++attempt)
+    {
+        TickResources();
+        ASSERT_TRUE(candidate->PrepareRenderResources(*Resources, request, generation, view));
+        ASSERT_TRUE(candidate->PollRenderResources(&result));
+        if (result.State == RRM::SceneResourcePreparationState::ResourcesRetained && result.Environment == RRM::SceneEnvironmentPreparationState::Ready)
+        {
+            break;
+        }
+    }
+    ASSERT_EQ(result.State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_EQ(result.Environment, RRM::SceneEnvironmentPreparationState::Ready);
+    const auto id = candidate->InitialRenderResources();
+    ASSERT_TRUE(id);
+    auto reader = Resources->AcquireSceneResourceLease(id, generation + 1);
+    ASSERT_TRUE(reader);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(candidate->Render().Sky, candidate->Render().CelestialLight, candidate->Render().SkyRevision.value.load(), generation + 1, id));
+    Resources->NotifyPreparedSceneFrameRecorded(id);
+    EXPECT_FALSE(candidate->InitialRenderResources());
+    ASSERT_TRUE(Resources->PollSceneResourcePreparation(id, &result));
+    EXPECT_EQ(result.State, RRM::SceneResourcePreparationState::Releasing);
+    reader.Reset();
+    Pipeline->ReleaseSceneResourceFramesAfterReadersJoined();
+    TickResources();
+    EXPECT_FALSE(Resources->PollSceneResourcePreparation(id, &result));
+}
 
 TEST_F(EditorSceneResourceOpenTest, MissingDrawableViewportDefersAdmissionAndCanResume)
 {
@@ -1196,7 +2670,6 @@ protected:
 
     void BeginViewport()
     {
-        using namespace ZEngine::UI;
         ASSERT_TRUE(App->Session.BeginMutationPhase());
         ASSERT_TRUE(App->Session.Select(Entity));
         ASSERT_TRUE(App->Session.RequestGizmoChange({.Kind = Gizmo::ChangeKind::Operation, .Mode = Gizmo::Operation::Translate}));

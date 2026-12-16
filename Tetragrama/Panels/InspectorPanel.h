@@ -38,6 +38,7 @@ namespace Tetragrama::Panels
         bool                          m_sec_open[64] = {};    // per TypeID, initialized to true
         bool                          m_sec_init     = false;
         bool                          m_renaming     = false; // actor name is being edited in place
+        void                          CancelEditing(ZEngine::UI::ZUIContext*, EditorSession&);
 
         /// @brief Builds the inspector UI for the currently selected actor.
         /// @param ctx ZUI context for the current frame.

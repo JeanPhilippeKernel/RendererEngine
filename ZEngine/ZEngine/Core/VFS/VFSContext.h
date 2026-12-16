@@ -29,6 +29,28 @@ namespace ZEngine::Core::VFS
 {
     struct VFSScanner;
     struct VFSContextTestAccess;
+    struct VFSContext;
+
+    // Captured on the context owner thread. The caller retains the inventory
+    // unchanged while a worker compares it with this immutable path. A result
+    // must be revalidated on the owner thread before it is used.
+    class VFSRecoveryWatchPath final
+    {
+    public:
+        [[nodiscard]] VFSResult<bool> MatchesInventory(const VFSProjectInventoryRoot&) const;
+        void                          Reset() noexcept
+        {
+            m_context        = nullptr;
+            m_observation    = 0;
+            m_native_path[0] = '\0';
+        }
+
+    private:
+        friend struct VFSContext;
+        const VFSContext* m_context                          = nullptr;
+        uint64_t          m_observation                      = 0;
+        char              m_native_path[MAX_FILE_PATH_COUNT] = {};
+    };
 
     using FileChangeListener = void (*)(void* context, const VFSPath& path, WatchEventKind kind);
 
@@ -52,6 +74,12 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] VFSResult<void>                           AcquirePublicationRoot(const VFSPath&, VFSPublicationRootLease*, IVFSWorkingMemoryBudget* = nullptr) override;
         [[nodiscard]] VFSResult<void>                           AcquireScratchRoot(const VFSPath&, VFSScratchRootLease*, IVFSWorkingMemoryBudget* = nullptr) override;
         [[nodiscard]] VFSResult<void>                           AcquireReadRoot(const VFSPath&, VFSReadRootLease*, IVFSWorkingMemoryBudget* = nullptr) override;
+        [[nodiscard]] VFSResult<void>                           AcquireProjectInventoryRoot(IVFSBackend*, VFSProjectInventoryRoot*, std::span<VFSRelativePath>, IVFSWorkingMemoryBudget* = nullptr);
+        // Owner-thread capture and revalidation around a worker-side disk
+        // check. A matching path does not establish native watcher identity or
+        // event continuity and cannot authorize clearing recovery by itself.
+        [[nodiscard]] bool                                      CaptureRecoveryWatchPath(uint64_t observation, VFSRecoveryWatchPath*) const noexcept;
+        [[nodiscard]] bool                                      IsRecoveryWatchPathCurrent(const VFSRecoveryWatchPath&) const noexcept;
 
         // Start the platform file watcher for the project root.
         // registry and coordinator are optional — pass nullptr if not yet available.
@@ -69,6 +97,17 @@ namespace ZEngine::Core::VFS
         void                                                    Tick();
 
         void                                                    ShutdownWatcher();
+
+        /// Main-thread deferral of watcher delivery and context-owned scans.
+        /// Direct registry mutations and direct scanner calls are not covered.
+        [[nodiscard]] bool                                      TryBeginWatchDeferral(uint64_t*) noexcept override;
+        [[nodiscard]] bool                                      WatchDeferralChanged(uint64_t) const noexcept override;
+        [[nodiscard]] bool                                      WatchDeferralOverflowed(uint64_t) const noexcept override;
+        [[nodiscard]] bool                                      TryBeginWatchRecoveryObservation(uint64_t*) noexcept override;
+        [[nodiscard]] bool                                      WatchRecoveryObservationChanged(uint64_t) const noexcept override;
+        [[nodiscard]] bool                                      WatchRecoveryObservationOverflowed(uint64_t) const noexcept override;
+        [[nodiscard]] bool                                      WatchRecoveryRequired() const noexcept override;
+        void                                                    EndWatchDeferral(uint64_t) noexcept override;
 
         [[nodiscard]] VFSImportPublication                      BeginImportPublication() override;
         void                                                    RecordImportPublicationArtifact(VFSImportPublication publication, const VFSPath& path) override;
@@ -125,6 +164,10 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] bool                     IsPublicationEvent(uint64_t started_at_ns, const Containers::Array<VFSPath>& artifacts, const VFSWatchEvent& event) const;
         [[nodiscard]] bool                     IsPublicationArtifact(const Containers::Array<VFSPath>& artifacts, const VFSPath& path) const;
         void                                   HandleWatchEvent(const VFSWatchEvent& event);
+        void                                   RequireWatchRecovery() noexcept;
+        [[nodiscard]] bool                     BeginWatchDeferral(uint64_t*, bool recovery) noexcept;
+        void                                   DeliverWatchEvent(const VFSWatchEvent& event);
+        void                                   ReplayDeferredWatchEvents();
         void                                   ProcessWatchEvent(const VFSWatchEvent& event);
         void                                   FlushDeferredImportScan();
 
@@ -153,6 +196,23 @@ namespace ZEngine::Core::VFS
         CompletedImportPublication             m_completed_import_publications[COMPLETED_IMPORT_PUBLICATION_COUNT] = {};
         uint32_t                               m_next_completed_import_publication                                 = 0;
         uint64_t                               m_next_import_publication_id                                        = 1;
+        static constexpr uint32_t              MAX_DEFERRED_WATCH_EVENTS                                           = 64;
+        static constexpr uint32_t              WATCH_REPLAY_PER_TICK                                               = 16;
+        VFSWatchEvent*                         m_deferred_watch_events                                             = nullptr;
+        uint32_t                               m_deferred_watch_head                                               = 0;
+        uint32_t                               m_deferred_watch_count                                              = 0;
+        uint64_t                               m_watch_deferral_id                                                 = 0;
+        uint64_t                               m_next_watch_deferral_id                                            = 1;
+        bool                                   m_watch_deferral_changed                                            = false;
+        bool                                   m_deferred_watch_overflow                                           = false;
+        bool                                   m_watch_recovery_required                                           = false;
+        uint64_t                               m_watch_recovery_generation                                         = 0;
+        uint64_t                               m_observed_recovery_generation                                      = 0;
+        uint64_t                               m_observed_registry_generation                                      = 0;
+        AssetRegistry*                         m_observed_recovery_registry                                        = nullptr;
+        bool                                   m_observing_recovery                                                = false;
+        bool                                   m_recovery_observation_lost                                         = false;
+        bool                                   m_replaying_watch_events                                            = false;
     };
 
 } // namespace ZEngine::Core::VFS

@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <sys/inotify.h>
 #include <unistd.h>
+#include <cerrno>
 #include <filesystem>
 
 namespace ZEngine::Core::VFS
@@ -17,40 +18,35 @@ namespace ZEngine::Core::VFS
         return length < MAX_FILE_PATH_COUNT ? length : MAX_FILE_PATH_COUNT - 1;
     }
 
-    void VFSInotifyWatcher::JoinPath(char* out, size_t out_size, const char* directory, const char* name)
+    bool VFSInotifyWatcher::JoinPath(char* out, size_t out_size, const char* directory, const char* name)
     {
-        if (!out || out_size == 0)
+        if (!out || !out_size || !directory)
         {
-            return;
+            return false;
         }
-        Helpers::secure_memset(out, 0, out_size, out_size);
-
         const size_t directory_length = Helpers::secure_strlen(directory);
-        size_t       length           = directory_length < out_size - 1 ? directory_length : out_size - 1;
-        if (length > 0)
+        const size_t name_length      = name ? Helpers::secure_strlen(name) : 0;
+        const size_t separator        = name_length && directory_length && directory[directory_length - 1] != '/' ? 1 : 0;
+        if (directory_length >= out_size || separator > out_size - directory_length - 1 || name_length > out_size - directory_length - separator - 1)
         {
-            Helpers::secure_strncpy(out, out_size, directory, length);
+            return false;
         }
-
-        if (!name || name[0] == '\0')
+        out[0] = '\0';
+        if (directory_length)
         {
-            return;
+            Helpers::secure_strncpy(out, out_size, directory, directory_length);
         }
-
-        const bool has_separator = (length > 0 && out[length - 1] == '/');
-        if (!has_separator && length + 1 < out_size)
+        size_t length = directory_length;
+        if (separator)
         {
             out[length++] = '/';
             out[length]   = '\0';
         }
-
-        const size_t name_length = Helpers::secure_strlen(name);
-        const size_t room        = (out_size - 1) - length;
-        const size_t copied      = name_length < room ? name_length : room;
-        if (copied > 0)
+        if (name_length)
         {
-            Helpers::secure_strncpy(out + length, out_size - length, name, copied);
+            Helpers::secure_strncpy(out + length, out_size - length, name, name_length);
         }
+        return true;
     }
 
     VFSWatchEvent VFSInotifyWatcher::MakeEvent(const char* path, WatchEventKind kind, bool is_directory)
@@ -93,22 +89,41 @@ namespace ZEngine::Core::VFS
         }
     }
 
-    void VFSInotifyWatcher::Initialize(Memory::ArenaAllocator* arena, size_t capacity)
+    void VFSInotifyWatcher::Initialize(Memory::ArenaAllocator* arena, size_t capacity, size_t event_capacity)
     {
         std::lock_guard<std::mutex> lock(m_watch_mutex);
 
-        m_arena = arena;
-        m_wd_to_entry.init(arena, capacity);
+        if (!arena)
+        {
+            m_arena = nullptr;
+            return;
+        }
+        event_capacity       = event_capacity ? event_capacity : 1;
+        event_capacity       = event_capacity > VFSWatchEventQueue::MaxEvents ? VFSWatchEventQueue::MaxEvents : event_capacity;
+        m_directory_capacity = event_capacity * 2;
+        m_wd_to_entry.init(arena, m_directory_capacity);
         m_roots.init(arena, capacity);
-
-        m_queue.init(arena, capacity);
-        m_batch.init(arena, capacity);
-        m_drain.init(arena, capacity);
-        m_pending_moves.init(arena, 8);
+        m_batch.init(arena, 0);
+        m_pending_moves.init(arena, 0);
+        if (!m_queue.Initialize(arena, event_capacity) || !m_batch.try_reserve(event_capacity) || !m_pending_moves.try_reserve(event_capacity))
+        {
+            m_arena = nullptr;
+            return;
+        }
+        m_arena = arena;
     }
 
     int VFSInotifyWatcher::AddDirectory(WatchHandle handle, const char* directory)
     {
+        auto* root = m_roots.find(handle);
+        if (!root || !directory || Helpers::secure_strlen(directory) >= MAX_FILE_PATH_COUNT || (m_wd_to_entry.size() + 1) * 4 > m_wd_to_entry.capacity() * 3 || root->Descriptors.size() == root->Descriptors.capacity())
+        {
+            VFSWatchEvent overflow         = {};
+            overflow.Kind                  = WatchEventKind::Overflow;
+            overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
+            PushEvent(overflow);
+            return -1;
+        }
         const int wd = inotify_add_watch(m_inotify_fd, directory, WATCH_MASK);
         if (wd < 0)
         {
@@ -119,49 +134,90 @@ namespace ZEngine::Core::VFS
             return -1;
         }
 
+        if (const auto* existing = m_wd_to_entry.find(wd))
+        {
+            if (existing->Owner == handle && Helpers::secure_strcmp(existing->Path, directory) == 0)
+            {
+                return wd;
+            }
+            VFSWatchEvent overflow = {};
+            overflow.Kind          = WatchEventKind::Overflow;
+            PushEvent(overflow);
+            return -1;
+        }
+
         WatchDescriptor descriptor;
         Helpers::secure_strncpy(descriptor.Path, sizeof(descriptor.Path), directory, ClampedLength(directory));
         descriptor.Owner  = handle;
         m_wd_to_entry[wd] = descriptor;
 
-        if (WatchRoot* root = m_roots.find(handle))
-        {
-            root->Descriptors.push(wd);
-        }
+        root->Descriptors.push(wd);
         return wd;
     }
 
     void VFSInotifyWatcher::AddSubtree(WatchHandle handle, const char* directory)
     {
-        std::error_code ec;
-        auto            options = std::filesystem::directory_options::skip_permission_denied;
-        for (auto it = std::filesystem::recursive_directory_iterator(directory, options, ec); it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+        const auto report_loss = [this]() {
+            VFSWatchEvent overflow         = {};
+            overflow.Kind                  = WatchEventKind::Overflow;
+            overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
+            PushEvent(overflow);
+        };
+        std::error_code ec  = {};
+        auto            it  = std::filesystem::recursive_directory_iterator(directory, std::filesystem::directory_options::none, ec);
+        const auto      end = std::filesystem::recursive_directory_iterator();
+        if (ec)
+        {
+            report_loss();
+            return;
+        }
+        for (; it != end; it.increment(ec))
         {
             if (ec)
             {
-                break;
+                report_loss();
+                return;
             }
-            if (it->is_directory(ec) && !ec)
+            const bool is_directory = it->is_directory(ec);
+            if (ec)
+            {
+                report_loss();
+                return;
+            }
+            if (is_directory)
             {
                 AddDirectory(handle, it->path().c_str());
             }
+        }
+        if (ec)
+        {
+            report_loss();
         }
     }
 
     WatchHandle VFSInotifyWatcher::AddWatch(const char* native_path, bool recursive)
     {
-        if (!IsValid() || !native_path || native_path[0] == '\0')
+        if (!IsValid() || !native_path || native_path[0] == '\0' || Helpers::secure_strlen(native_path) >= MAX_FILE_PATH_COUNT)
         {
             return INVALID_WATCH_HANDLE;
         }
 
         std::lock_guard<std::mutex> lock(m_watch_mutex);
 
-        const WatchHandle           handle = m_next_handle++;
-        WatchRoot                   root;
+        if (!m_next_handle || m_next_handle == INVALID_WATCH_HANDLE || (m_roots.size() + 1) * 4 > m_roots.capacity() * 3)
+        {
+            return INVALID_WATCH_HANDLE;
+        }
+
+        const WatchHandle handle = m_next_handle++;
+        WatchRoot         root;
         Helpers::secure_strncpy(root.Root, sizeof(root.Root), native_path, ClampedLength(native_path));
         root.Recursive = recursive;
-        root.Descriptors.init(m_arena, 8);
+        root.Descriptors.init(m_arena, 0);
+        if (!root.Descriptors.try_reserve(m_directory_capacity))
+        {
+            return INVALID_WATCH_HANDLE;
+        }
         m_roots[handle] = std::move(root);
 
         if (AddDirectory(handle, native_path) < 0)
@@ -220,14 +276,27 @@ namespace ZEngine::Core::VFS
 
     void VFSInotifyWatcher::PushEvent(const VFSWatchEvent& ev)
     {
-        std::lock_guard<std::mutex> lock(m_queue_mutex);
-        m_queue.push(ev);
+        m_queue.Push(ev);
+    }
+
+    void VFSInotifyWatcher::AppendBatchEvent(const VFSWatchEvent& ev)
+    {
+        if (m_batch_lost)
+        {
+            return;
+        }
+        if (ev.Kind == WatchEventKind::Overflow || m_batch.size() == m_batch.capacity())
+        {
+            m_batch_lost = true;
+            return;
+        }
+        m_batch.push(ev);
     }
 
     void VFSInotifyWatcher::TranslateBuffer(const char* buffer, size_t length)
     {
         m_batch.clear();
-        m_pending_moves.clear();
+        m_batch_lost  = false;
 
         size_t offset = 0;
         while (offset + sizeof(inotify_event) <= length)
@@ -240,20 +309,35 @@ namespace ZEngine::Core::VFS
                 VFSWatchEvent overflow{};
                 overflow.Kind                  = WatchEventKind::Overflow;
                 overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
-                m_batch.push(overflow);
+                AppendBatchEvent(overflow);
                 continue;
             }
 
             if (raw->mask & IN_IGNORED)
             {
-                std::lock_guard<std::mutex> lock(m_watch_mutex);
-                DropDescriptor(raw->wd);
+                bool lost_root = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_watch_mutex);
+                    const WatchDescriptor*      descriptor = m_wd_to_entry.find(raw->wd);
+                    const WatchRoot*            root       = descriptor ? m_roots.find(descriptor->Owner) : nullptr;
+                    lost_root                              = root && Helpers::secure_strcmp(descriptor->Path, root->Root) == 0;
+                    DropDescriptor(raw->wd);
+                }
+                if (lost_root)
+                {
+                    VFSWatchEvent overflow         = {};
+                    overflow.Kind                  = WatchEventKind::Overflow;
+                    overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
+                    AppendBatchEvent(overflow);
+                }
                 continue;
             }
 
-            char        path[MAX_FILE_PATH_COUNT];
-            WatchHandle owner     = INVALID_WATCH_HANDLE;
-            bool        recursive = false;
+            char        path[MAX_FILE_PATH_COUNT] = {};
+            WatchHandle owner                     = INVALID_WATCH_HANDLE;
+            bool        recursive                 = false;
+            bool        is_root                   = false;
+            bool        path_valid                = false;
             {
                 std::lock_guard<std::mutex> lock(m_watch_mutex);
 
@@ -266,15 +350,31 @@ namespace ZEngine::Core::VFS
                 owner                 = descriptor->Owner;
                 const WatchRoot* root = m_roots.find(owner);
                 recursive             = root && root->Recursive;
+                is_root               = root && Helpers::secure_strcmp(descriptor->Path, root->Root) == 0;
 
-                JoinPath(path, sizeof(path), descriptor->Path, raw->len ? raw->name : "");
+                path_valid            = JoinPath(path, sizeof(path), descriptor->Path, raw->len ? raw->name : "");
+            }
+            if (!path_valid)
+            {
+                VFSWatchEvent overflow         = {};
+                overflow.Kind                  = WatchEventKind::Overflow;
+                overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
+                AppendBatchEvent(overflow);
+                continue;
             }
 
             const bool is_directory = (raw->mask & IN_ISDIR) != 0;
 
+            if ((raw->mask & IN_UNMOUNT) || (is_root && (raw->mask & (IN_DELETE_SELF | IN_MOVE_SELF))))
+            {
+                VFSWatchEvent overflow         = {};
+                overflow.Kind                  = WatchEventKind::Overflow;
+                overflow.ObservedAtNanoseconds = VFSWatchTimestampNowNanoseconds();
+                AppendBatchEvent(overflow);
+            }
             if (raw->mask & (IN_DELETE_SELF | IN_MOVE_SELF))
             {
-                m_batch.push(MakeEvent(path, WatchEventKind::Deleted, true));
+                AppendBatchEvent(MakeEvent(path, WatchEventKind::Deleted, true));
                 continue;
             }
 
@@ -286,22 +386,32 @@ namespace ZEngine::Core::VFS
                     AddDirectory(owner, path);
                     AddSubtree(owner, path);
                 }
-                m_batch.push(MakeEvent(path, WatchEventKind::Created, is_directory));
+                AppendBatchEvent(MakeEvent(path, WatchEventKind::Created, is_directory));
             }
             else if (raw->mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB))
             {
-                m_batch.push(MakeEvent(path, WatchEventKind::Modified, is_directory));
+                AppendBatchEvent(MakeEvent(path, WatchEventKind::Modified, is_directory));
             }
             else if (raw->mask & IN_DELETE)
             {
-                m_batch.push(MakeEvent(path, WatchEventKind::Deleted, is_directory));
+                AppendBatchEvent(MakeEvent(path, WatchEventKind::Deleted, is_directory));
             }
             else if (raw->mask & IN_MOVED_FROM)
             {
                 PendingMove move;
                 move.Cookie = raw->cookie;
                 move.Event  = MakeEvent(path, WatchEventKind::Deleted, is_directory);
-                m_pending_moves.push(move);
+                if (m_pending_moves.size() == m_pending_moves.capacity())
+                {
+                    m_pending_moves.clear();
+                    VFSWatchEvent overflow = {};
+                    overflow.Kind          = WatchEventKind::Overflow;
+                    AppendBatchEvent(overflow);
+                }
+                else
+                {
+                    m_pending_moves.push(move);
+                }
             }
             else if (raw->mask & IN_MOVED_TO)
             {
@@ -315,7 +425,7 @@ namespace ZEngine::Core::VFS
 
                     VFSWatchEvent renamed = MakeEvent(path, WatchEventKind::Renamed, is_directory);
                     Helpers::secure_strcpy(renamed.OldPath, sizeof(renamed.OldPath), m_pending_moves[i].Event.Path);
-                    m_batch.push(renamed);
+                    AppendBatchEvent(renamed);
                     m_pending_moves.erase(i);
                     paired = true;
                     break;
@@ -323,7 +433,7 @@ namespace ZEngine::Core::VFS
 
                 if (!paired)
                 {
-                    m_batch.push(MakeEvent(path, WatchEventKind::Created, is_directory));
+                    AppendBatchEvent(MakeEvent(path, WatchEventKind::Created, is_directory));
                 }
 
                 if (is_directory && recursive)
@@ -335,21 +445,21 @@ namespace ZEngine::Core::VFS
             }
         }
 
-        for (size_t i = 0; i < m_pending_moves.size(); ++i)
-        {
-            m_batch.push(m_pending_moves[i].Event);
-        }
-        m_pending_moves.clear();
-
-        if (m_batch.size() > 0)
-        {
-            std::lock_guard<std::mutex> lock(m_queue_mutex);
-            for (size_t i = 0; i < m_batch.size(); ++i)
-            {
-                m_queue.push(m_batch[i]);
-            }
-        }
+        m_queue.PushBatch(m_batch, [](const VFSWatchEvent& event) -> const VFSWatchEvent& { return event; }, m_batch_lost);
         m_batch.clear();
+    }
+
+    void VFSInotifyWatcher::FinishPendingEvents(bool read_failed)
+    {
+        if (m_pending_moves.empty() && !read_failed)
+        {
+            return;
+        }
+        // A move can be split even across nonblocking reads. Once a drain
+        // reaches an empty queue, an unmatched old name could be a move out
+        // or the first half of an in-root rename. Neither is proof of identity.
+        m_queue.PushBatch(m_pending_moves, [](const PendingMove& move) -> const VFSWatchEvent& { return move.Event; }, true);
+        m_pending_moves.clear();
     }
 
     void VFSInotifyWatcher::ReadPendingEvents()
@@ -359,16 +469,23 @@ namespace ZEngine::Core::VFS
             return;
         }
 
-        alignas(inotify_event) char buffer[ZKilo(64)];
+        alignas(inotify_event) char buffer[ZKilo(64)] = {};
+        bool                        read_failed       = false;
         for (;;)
         {
             const ssize_t bytes = read(m_inotify_fd, buffer, sizeof(buffer));
+            if (bytes < 0 && errno == EINTR)
+            {
+                continue;
+            }
             if (bytes <= 0)
             {
+                read_failed = bytes == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
                 break;
             }
             TranslateBuffer(buffer, static_cast<size_t>(bytes));
         }
+        FinishPendingEvents(read_failed);
     }
 
     void VFSInotifyWatcher::Poll(RawEventCallback cb, void* ctx)
@@ -383,20 +500,7 @@ namespace ZEngine::Core::VFS
             ReadPendingEvents();
         }
 
-        m_drain.clear();
-        {
-            std::lock_guard<std::mutex> lock(m_queue_mutex);
-            for (size_t i = 0; i < m_queue.size(); ++i)
-            {
-                m_drain.push(m_queue[i]);
-            }
-            m_queue.clear();
-        }
-
-        for (size_t i = 0; i < m_drain.size(); ++i)
-        {
-            cb(ctx, m_drain[i]);
-        }
+        m_queue.Drain(cb, ctx);
     }
 
     void VFSInotifyWatcher::ThreadMain()

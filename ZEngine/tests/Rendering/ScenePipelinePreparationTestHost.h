@@ -18,16 +18,33 @@ namespace ZEngine::Tests
         uint32_t                                              DescriptorPollCalls     = 0;
         bool                                                  ActivateDescriptors     = true;
         bool                                                  EnvironmentSourcesValid = false;
+        bool                                                  MultipleBanks           = false;
+        bool                                                  BankActive[2]           = {};
+        bool                                                  BankActivated[2]        = {};
+        uint32_t                                              SelectedBank            = 0;
 
-        bool                                                  BeginScenePipelinePreparation(Rendering::Renderers::RGScenePipelineUsage usage) override
+        bool                                                  SelectScenePipelinePreparationBank(uint32_t bank) override
+        {
+            if (bank >= 2 || (bank == 1 && !MultipleBanks) || (bank != SelectedBank && BankActivated[SelectedBank]))
+            {
+                return false;
+            }
+            BankActive[SelectedBank] = Active;
+            SelectedBank             = bank;
+            Active                   = BankActive[bank];
+            return true;
+        }
+
+        bool BeginScenePipelinePreparation(Rendering::Renderers::RGScenePipelineUsage usage) override
         {
             ++BeginCalls;
             if (!Accept || Active)
             {
                 return false;
             }
-            Usage  = usage;
-            Active = true;
+            Usage                    = usage;
+            Active                   = true;
+            BankActive[SelectedBank] = true;
             return true;
         }
         Rendering::Renderers::RGScenePipelinePreparationState PollScenePipelinePreparation(uint32_t = 1) override
@@ -38,7 +55,9 @@ namespace ZEngine::Tests
         void EndScenePipelinePreparation() override
         {
             ++EndCalls;
-            Active = false;
+            Active                      = false;
+            BankActive[SelectedBank]    = false;
+            BankActivated[SelectedBank] = false;
         }
         Rendering::Renderers::RGScenePipelinePreparationState PollSceneDescriptorPreparation(const Rendering::Scenes::PreparedSceneFrame&, uint32_t = 1, const Rendering::Renderers::SceneDescriptorEnvironment& environment = {}) override
         {
@@ -48,7 +67,12 @@ namespace ZEngine::Tests
         }
         bool ActivateSceneDescriptors() override
         {
-            return Active && ActivateDescriptors;
+            if (!Active || !ActivateDescriptors)
+            {
+                return false;
+            }
+            BankActivated[SelectedBank] = true;
+            return true;
         }
     };
 } // namespace ZEngine::Tests

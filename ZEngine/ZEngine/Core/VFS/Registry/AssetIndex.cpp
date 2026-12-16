@@ -1,3 +1,4 @@
+#include <ZEngine/Core/VFS/Meta/AssetMetaFingerprint.h>
 #include <ZEngine/Core/VFS/Registry/AssetIndex.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <cstring>
@@ -6,14 +7,26 @@ namespace ZEngine::Core::VFS
 {
     namespace
     {
-        bool MatchesSnapshot(const Helpers::Handle<AssetRecord>* handle, const AssetRecord* record, const AssetRecordSnapshot& expected)
+        void ApplyMetadata(AssetRecord& record, const Core::VFS::MetaFileData& meta, const std::array<uint8_t, 32>& settings_hash, bool settings_known, AssetState state)
         {
-            if (!handle || !record || handle->Index != expected.Handle.Index || handle->Generation != expected.Handle.Generation)
-                return false;
-            const auto& previous = expected.Record;
-            return record->UUID == previous.UUID && record->Type == previous.Type && record->Path == previous.Path && record->State == previous.State && record->HasLoadedSlot == previous.HasLoadedSlot && record->SlotHandle == previous.SlotHandle && record->Meta.SourceHash == previous.Meta.SourceHash;
+            record.Meta.SourceHash            = meta.SourceHash;
+            record.Meta.ImportSettingsHash    = settings_hash;
+            record.Meta.HasImportSettingsHash = settings_known;
+            Helpers::secure_strcpy(record.Meta.ImporterName, sizeof(record.Meta.ImporterName), meta.ImporterName);
+            Helpers::secure_strcpy(record.Meta.ArtifactPath, sizeof(record.Meta.ArtifactPath), meta.ArtifactPath);
+            record.State = state;
         }
     } // namespace
+    bool MatchesAssetRecordSnapshot(const Helpers::Handle<AssetRecord>* handle, const AssetRecord* record, const AssetRecordSnapshot& expected) noexcept
+    {
+        if (!handle || !record || handle->Index != expected.Handle.Index || handle->Generation != expected.Handle.Generation)
+        {
+            return false;
+        }
+        const auto& previous = expected.Record;
+        return record->UUID == previous.UUID && record->Type == previous.Type && record->Path == previous.Path && record->State == previous.State && record->HasLoadedSlot == previous.HasLoadedSlot && record->SlotHandle == previous.SlotHandle && record->Meta.SourceHash == previous.Meta.SourceHash && record->Meta.HasImportSettingsHash == previous.Meta.HasImportSettingsHash && record->Meta.ImportSettingsHash == previous.Meta.ImportSettingsHash &&
+               Helpers::secure_memcmp(record->Name, sizeof(record->Name), previous.Name, sizeof(previous.Name), sizeof(record->Name)) == 0 && Helpers::secure_memcmp(record->Meta.ImporterName, sizeof(record->Meta.ImporterName), previous.Meta.ImporterName, sizeof(previous.Meta.ImporterName), sizeof(record->Meta.ImporterName)) == 0 && Helpers::secure_memcmp(record->Meta.ArtifactPath, sizeof(record->Meta.ArtifactPath), previous.Meta.ArtifactPath, sizeof(previous.Meta.ArtifactPath), sizeof(record->Meta.ArtifactPath)) == 0;
+    }
 
     void AssetIndex::Initialize(Core::Memory::ArenaAllocator* arena)
     {
@@ -31,7 +44,9 @@ namespace ZEngine::Core::VFS
 
     RegisterResult AssetIndex::Register(const uuids::uuid& uuid, Managers::AssetType type, const Core::VFS::VFSPath& path, const Core::VFS::MetaFileData& meta)
     {
-        std::unique_lock lock(m_mutex);
+        std::array<uint8_t, 32> settings_hash  = {};
+        const bool              settings_known = FingerprintAssetImportSettings(meta, &settings_hash);
+        std::unique_lock        lock(m_mutex);
 
         if (m_by_uuid.contains(uuid))
         {
@@ -55,11 +70,13 @@ namespace ZEngine::Core::VFS
             return {.Error = RegisterError::SlotExhausted};
         }
 
-        AssetRecord& rec    = m_handles[handle];
-        rec.UUID            = uuid;
-        rec.Type            = type;
-        rec.Path            = path;
-        rec.Meta.SourceHash = meta.SourceHash;
+        AssetRecord& rec               = m_handles[handle];
+        rec.UUID                       = uuid;
+        rec.Type                       = type;
+        rec.Path                       = path;
+        rec.Meta.SourceHash            = meta.SourceHash;
+        rec.Meta.ImportSettingsHash    = settings_hash;
+        rec.Meta.HasImportSettingsHash = settings_known;
         Helpers::secure_strcpy(rec.Meta.ImporterName, sizeof(rec.Meta.ImporterName), meta.ImporterName);
         Helpers::secure_strcpy(rec.Meta.ArtifactPath, sizeof(rec.Meta.ArtifactPath), meta.ArtifactPath);
         rec.SlotHandle                 = 0;
@@ -92,16 +109,34 @@ namespace ZEngine::Core::VFS
 
     bool AssetIndex::Update(Helpers::Handle<AssetRecord> handle, const Core::VFS::MetaFileData& new_meta, AssetState new_state)
     {
-        std::unique_lock lock(m_mutex);
-        AssetRecord*     rec = m_handles.Access(handle);
+        std::array<uint8_t, 32> settings_hash  = {};
+        const bool              settings_known = FingerprintAssetImportSettings(new_meta, &settings_hash);
+        std::unique_lock        lock(m_mutex);
+        AssetRecord*            rec = m_handles.Access(handle);
         if (!rec)
         {
             return false;
         }
-        rec->Meta.SourceHash = new_meta.SourceHash;
-        Helpers::secure_strcpy(rec->Meta.ImporterName, sizeof(rec->Meta.ImporterName), new_meta.ImporterName);
-        Helpers::secure_strcpy(rec->Meta.ArtifactPath, sizeof(rec->Meta.ArtifactPath), new_meta.ArtifactPath);
-        rec->State = new_state;
+        ApplyMetadata(*rec, new_meta, settings_hash, settings_known, new_state);
+        return true;
+    }
+
+    bool AssetIndex::TryFinishImport(const AssetRecordSnapshot& expected, const Core::VFS::MetaFileData& meta, Managers::AssetHandle* slot)
+    {
+        std::array<uint8_t, 32> settings_hash = {};
+        if (!slot || meta.AssetUUID != expected.Record.UUID || !FingerprintAssetImportSettings(meta, &settings_hash))
+        {
+            return false;
+        }
+        std::unique_lock lock(m_mutex);
+        const auto*      handle = m_by_uuid.find(expected.Record.UUID);
+        auto*            record = handle ? m_handles.Access(*handle) : nullptr;
+        if (!MatchesAssetRecordSnapshot(handle, record, expected))
+        {
+            return false;
+        }
+        ApplyMetadata(*record, meta, settings_hash, true, AssetState::Loaded);
+        *slot = record->SlotHandle;
         return true;
     }
 
@@ -119,6 +154,32 @@ namespace ZEngine::Core::VFS
             return false;
         }
         *out = {.Handle = *handle, .Record = *record};
+        return true;
+    }
+
+    bool AssetIndex::TryCopySnapshots(std::span<AssetRecordSnapshot> destination, uint32_t* count) const
+    {
+        if (!count || !m_arena)
+        {
+            return false;
+        }
+        std::shared_lock lock(m_mutex);
+        auto&            handles = const_cast<Helpers::HandleManager<AssetRecord>&>(m_handles);
+        if (handles.Size() > destination.size())
+        {
+            return false;
+        }
+        uint32_t copied = 0;
+        for (uint32_t index = 0; index < handles.Head(); ++index)
+        {
+            const auto  handle = handles.ToHandle(index);
+            const auto* record = handle.Valid() ? handles.Access(handle) : nullptr;
+            if (record)
+            {
+                destination[copied++] = {handle, *record};
+            }
+        }
+        *count = copied;
         return true;
     }
 
@@ -172,25 +233,45 @@ namespace ZEngine::Core::VFS
 
     bool AssetIndex::TryBindLoadedAsset(const AssetRecordSnapshot& expected, Managers::AssetHandle slot)
     {
+        return TryBindAsset(expected, slot, AssetState::Loaded);
+    }
+
+    bool AssetIndex::TryBindStaleAsset(const AssetRecordSnapshot& expected, Managers::AssetHandle slot)
+    {
+        return expected.Record.State == AssetState::Stale && TryBindAsset(expected, slot, AssetState::Stale);
+    }
+
+    bool AssetIndex::TryBindAsset(const AssetRecordSnapshot& expected, Managers::AssetHandle slot, AssetState state)
+    {
         std::unique_lock lock(m_mutex);
         const auto*      handle = m_by_uuid.find(expected.Record.UUID);
         auto*            record = handle ? m_handles.Access(*handle) : nullptr;
-        if (!MatchesSnapshot(handle, record, expected) || (slot >> 28) != uint32_t(record->Type) || (record->HasLoadedSlot && record->SlotHandle != slot))
+        if (!MatchesAssetRecordSnapshot(handle, record, expected) || (slot >> 28) != uint32_t(record->Type) || (record->HasLoadedSlot && record->SlotHandle != slot))
         {
             return false;
         }
         record->SlotHandle    = slot;
         record->HasLoadedSlot = true;
-        record->State         = AssetState::Loaded;
+        record->State         = state;
         return true;
     }
 
     bool AssetIndex::TryBindLoadedMesh(const AssetRecordSnapshot& expected, const uuids::uuid& hierarchy, Managers::AssetHandle mesh_slot, Managers::AssetHandle hierarchy_slot, const AssetRecordSnapshot* retained_hierarchy)
     {
+        return TryBindMesh(expected, hierarchy, mesh_slot, hierarchy_slot, retained_hierarchy, AssetState::Loaded);
+    }
+
+    bool AssetIndex::TryBindStaleMesh(const AssetRecordSnapshot& expected, const uuids::uuid& hierarchy, Managers::AssetHandle mesh_slot, Managers::AssetHandle hierarchy_slot, const AssetRecordSnapshot* retained_hierarchy)
+    {
+        return expected.Record.State == AssetState::Stale && TryBindMesh(expected, hierarchy, mesh_slot, hierarchy_slot, retained_hierarchy, AssetState::Stale);
+    }
+
+    bool AssetIndex::TryBindMesh(const AssetRecordSnapshot& expected, const uuids::uuid& hierarchy, Managers::AssetHandle mesh_slot, Managers::AssetHandle hierarchy_slot, const AssetRecordSnapshot* retained_hierarchy, AssetState state)
+    {
         std::unique_lock lock(m_mutex);
         const auto*      handle = m_by_uuid.find(expected.Record.UUID);
         auto*            mesh   = handle ? m_handles.Access(*handle) : nullptr;
-        if (!MatchesSnapshot(handle, mesh, expected) || mesh->Type != Managers::AssetType::MESH)
+        if (!MatchesAssetRecordSnapshot(handle, mesh, expected) || mesh->Type != Managers::AssetType::MESH)
             return false;
         const bool valid_slot_types = (mesh_slot >> 28) == uint32_t(Managers::AssetType::MESH) && (hierarchy_slot >> 28) == uint32_t(Managers::AssetType::MESH_HIERARCHY);
         if (!valid_slot_types || (mesh->HasLoadedSlot && mesh->SlotHandle != mesh_slot) || hierarchy.is_nil() || hierarchy == mesh->UUID)
@@ -201,16 +282,16 @@ namespace ZEngine::Core::VFS
         auto*       existing        = existing_handle ? m_handles.Access(*existing_handle) : nullptr;
         if (existing || retained_hierarchy)
         {
-            if (!retained_hierarchy || !MatchesSnapshot(existing_handle, existing, *retained_hierarchy))
+            if (!retained_hierarchy || !MatchesAssetRecordSnapshot(existing_handle, existing, *retained_hierarchy))
                 return false;
             if (existing->UUID != hierarchy || existing->Type != Managers::AssetType::MESH_HIERARCHY || !existing->HasLoadedSlot || existing->SlotHandle != hierarchy_slot)
                 return false;
             // Both snapshots have been checked under the same lock. No partial
             // publication if deletion/re-registration raced the decode.
-            existing->State     = AssetState::Loaded;
+            existing->State     = state;
             mesh->SlotHandle    = mesh_slot;
             mesh->HasLoadedSlot = true;
-            mesh->State         = AssetState::Loaded;
+            mesh->State         = state;
             return true;
         }
         auto& by_type = m_by_type[uint8_t(Managers::AssetType::MESH_HIERARCHY)];
@@ -231,12 +312,12 @@ namespace ZEngine::Core::VFS
         record.Type          = Managers::AssetType::MESH_HIERARCHY;
         record.SlotHandle    = hierarchy_slot;
         record.HasLoadedSlot = true;
-        record.State         = AssetState::Loaded;
+        record.State         = state;
         m_by_uuid.insert(hierarchy, hierarchy_handle);
         by_type.push(hierarchy_handle);
         mesh->SlotHandle    = mesh_slot;
         mesh->HasLoadedSlot = true;
-        mesh->State         = AssetState::Loaded;
+        mesh->State         = state;
         return true;
     }
 
@@ -262,7 +343,10 @@ namespace ZEngine::Core::VFS
         }
 
         m_by_uuid.remove(rec->UUID);
-        m_by_path.remove(rec->Path.Hash());
+        if (rec->Path.IsValid())
+        {
+            m_by_path.remove(rec->Path.Hash());
+        }
 
         uint8_t type_idx = static_cast<uint8_t>(rec->Type);
         if (type_idx < ASSET_TYPE_COUNT)
@@ -286,8 +370,50 @@ namespace ZEngine::Core::VFS
     bool AssetIndex::Rename(Helpers::Handle<AssetRecord> handle, const Core::VFS::VFSPath& new_path)
     {
         std::unique_lock lock(m_mutex);
-        AssetRecord*     rec = m_handles.Access(handle);
-        if (!rec)
+        return RenameLocked(handle, new_path);
+    }
+
+    bool AssetIndex::TryRenameStaleIfUnchanged(const AssetRecordSnapshot& expected, const Core::VFS::VFSPath& new_path)
+    {
+        std::unique_lock lock(m_mutex);
+        const auto*      handle = m_by_uuid.find(expected.Record.UUID);
+        auto*            record = handle ? m_handles.Access(*handle) : nullptr;
+        if (!MatchesAssetRecordSnapshot(handle, record, expected) || !RenameLocked(*handle, new_path))
+        {
+            return false;
+        }
+        record->State = AssetState::Stale;
+        return true;
+    }
+
+    bool AssetIndex::TryMarkStaleIfUnchanged(const AssetRecordSnapshot& expected)
+    {
+        std::unique_lock lock(m_mutex);
+        const auto*      handle = m_by_uuid.find(expected.Record.UUID);
+        auto*            record = handle ? m_handles.Access(*handle) : nullptr;
+        if (!MatchesAssetRecordSnapshot(handle, record, expected))
+        {
+            return false;
+        }
+        record->State = AssetState::Stale;
+        return true;
+    }
+
+    bool AssetIndex::RenameLocked(Helpers::Handle<AssetRecord> handle, const Core::VFS::VFSPath& new_path)
+    {
+        AssetRecord* rec = m_handles.Access(handle);
+        if (!rec || !new_path.IsValid() || new_path.IsRoot() || !rec->Path.IsValid())
+        {
+            return false;
+        }
+
+        if (rec->Path == new_path)
+        {
+            return true;
+        }
+        // The path index is keyed by hash. A collision must fail closed as
+        // well as an occupied destination; overwriting it would orphan an asset.
+        if (m_by_path.contains(new_path.Hash()))
         {
             return false;
         }

@@ -7,6 +7,7 @@
 #include <ZEngine/Core/VFS/VFSScanner.h>
 #include <ZEngine/Core/VFS/VFSWatchEvent.h>
 #include <ZEngine/ECS/ActorManager.h>
+#include <ZEngine/ECS/RuntimeSystemCatalog.h>
 #include <ZEngine/ECS/Scene.h>
 #include <ZEngine/ECS/SceneCompatibility.h>
 #include <ZEngine/ECS/SceneComponentSchemaRegistry.h>
@@ -34,6 +35,11 @@
 namespace ZEngine::Timing
 {
     struct FixedTimestepAccumulator;
+}
+
+namespace ZEngine::ECS
+{
+    class RuntimeWorldServices;
 }
 
 namespace ZEngine
@@ -81,6 +87,7 @@ namespace ZEngine
         PaddedAtomic<bool>                EditorSceneLoadArenaBInUse = {};
         ECS::ScenePublication             ScenePublication           = {};
         ECS::SceneLoadCoordinator         SceneLoads                 = {};
+        ECS::RuntimeSystemCatalog         RuntimeSystems             = {};
         // Aggregate input/parser/document working cap, carved inside the scene
         // slot rather than added to its reservation. Profile calibration pending.
         size_t                            SceneDocumentWorkingBytes  = ECS::SceneDocumentLimits{}.MaxDecodedBytes;
@@ -110,6 +117,8 @@ namespace ZEngine
         ECS::ActorManager*                 ActorManager                    = nullptr;
         ECS::WorldCommands*                WorldCommands                   = nullptr;
         ECS::WorldTick*                    WorldTick                       = nullptr;
+        ECS::RuntimeWorldServices*         RuntimeServices                 = nullptr;
+        bool                               SimulationInProgress            = false;
 
         ECS::SceneComponentSchemaRegistry* SceneSchemas                    = nullptr;
         ECS::SceneMigrationRegistry*       SceneMigrations                 = nullptr;

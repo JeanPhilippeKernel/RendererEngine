@@ -13,6 +13,34 @@ namespace Tetragrama
         {
             return true;
         }
+        if (m_play_capture.RuntimeActive())
+        {
+            if (CurrentWindow && CurrentWindow->IsMinimized() && !m_editor_close_pending && !m_new_scene_pending && !SceneOpenPending() && !SceneChangePromptState().Visible() && m_play_capture.CanCloseCleanAuthoring())
+            {
+                return true;
+            }
+            m_close_after_play = true;
+            if (CurrentWindow && CurrentWindow->IsMinimized())
+            {
+                // A dirty document needs a visible save/discard choice. Bringing
+                // the window back also lets the prepared return frame progress.
+                CurrentWindow->RequestRestore();
+            }
+            if (m_play_capture.Status() == EditorPlayCaptureHost::State::Playing || m_play_capture.Status() == EditorPlayCaptureHost::State::ReturnError)
+            {
+                (void) RequestStop();
+            }
+            return false;
+        }
+        if (Session.AuthoringSuspended())
+        {
+            m_play_requested = false;
+            if (!CancelPlayCapture())
+            {
+                m_close_after_play = true;
+                return false;
+            }
+        }
         // One destructive user intent at a time. Native repeated close requests
         // must not replace an existing decision or steal another lifecycle prompt.
         if (m_editor_close_pending || m_new_scene_pending || SceneOpenPending() || SceneChangePromptState().Visible())
@@ -23,6 +51,10 @@ namespace Tetragrama
         if (!Session.Ready() || owner->Session != &Session)
         {
             return !owner->IsDirty();
+        }
+        if (CurrentWindow && CurrentWindow->IsMinimized() && owner->IsDirty())
+        {
+            CurrentWindow->RequestRestore();
         }
         if (!m_editor_close_owner.Capture(*this))
         {

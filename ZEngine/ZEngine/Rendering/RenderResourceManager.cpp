@@ -378,36 +378,77 @@ namespace ZEngine::Rendering
 
     void RenderResourceManager::OnAssetReady(void* context, const uuids::uuid& uuid, AssetHandle handle)
     {
-        auto*              manager = static_cast<RenderResourceManager*>(context);
-        const AssetRecord* record  = manager->m_registry->FindByUUID(uuid);
-        if (!record || record->Type != AssetType::MESH)
+        auto*               manager = static_cast<RenderResourceManager*>(context);
+        AssetRecordSnapshot record  = {};
+        if (!manager->m_registry->TryReadRecord(uuid, &record))
+        {
+            manager->m_registry->MarkWatchRecoveryRequired();
+            return;
+        }
+        if (record.Record.Type != AssetType::MESH || !record.Record.HasLoadedSlot)
         {
             return;
         }
-
-        std::lock_guard map_lock(manager->m_uuid_map_mutex);
-        std::lock_guard pending_lock(manager->m_pending_mutex);
-        for (uint32_t i = 0; i < manager->m_uuid_to_buffer_count; ++i)
+        if (record.Record.SlotHandle != handle)
         {
-            if (manager->m_uuid_to_buffer[i].UUID == uuid)
-            {
-                return;
-            }
-        }
-        for (uint32_t i = 0; i < manager->m_pending_count; ++i)
-        {
-            if (manager->m_pending[i].UUID == uuid)
-            {
-                return;
-            }
-        }
-
-        if (manager->m_pending_count >= MAX_PENDING)
-        {
-            ZENGINE_CORE_WARN("[RRM] Pending upload queue full — dropping asset")
+            manager->m_registry->MarkWatchRecoveryRequired();
             return;
         }
-        manager->m_pending[manager->m_pending_count++] = {handle, uuid};
+
+        if (!manager->QueueMeshUpload(uuid, handle))
+        {
+            manager->m_registry->MarkWatchRecoveryRequired();
+        }
+    }
+
+    bool RenderResourceManager::QueueMeshUpload(const uuids::uuid& uuid, AssetHandle handle)
+    {
+        std::lock_guard map_lock(m_uuid_map_mutex);
+        for (uint32_t i = 0; i < m_uuid_to_buffer_count; ++i)
+        {
+            if (m_uuid_to_buffer[i].UUID == uuid)
+            {
+                return ScheduleSwap(m_uuid_to_buffer[i].Handle, handle);
+            }
+        }
+        std::lock_guard pending_lock(m_pending_mutex);
+        for (uint32_t i = 0; i < m_pending_count; ++i)
+        {
+            if (m_pending[i].UUID == uuid)
+            {
+                m_pending[i].Asset = handle;
+                return true;
+            }
+        }
+        if (m_pending_count >= MAX_PENDING)
+        {
+            ZENGINE_CORE_WARN("[RRM] Pending upload queue full — asset upload rejected")
+            return false;
+        }
+        m_pending[m_pending_count++] = {handle, uuid};
+        return true;
+    }
+
+    bool RenderResourceManager::ScheduleRecoveryMeshUpload(const AssetRecordSnapshot& expected, uint64_t cpu_version)
+    {
+        auto* assets = AssetManager::Instance();
+        if (!assets || !m_registry || assets->Registry != m_registry || !cpu_version || expected.Record.UUID.is_nil() || expected.Record.Type != AssetType::MESH || expected.Record.State != AssetState::Stale || !expected.Record.HasLoadedSlot || AssetManager::ReadAssetHandleType(expected.Record.SlotHandle) != AssetType::MESH)
+        {
+            return false;
+        }
+        std::lock_guard     asset_lock(assets->IngestMutex);
+        AssetRecordSnapshot current = {};
+        const auto          slot    = AssetManager::ReadAssetHandleIndex(expected.Record.SlotHandle);
+        if (!m_registry->TryReadRecord(expected.Record.UUID, &current) || !MatchesAssetRecordSnapshot(&current.Handle, &current.Record, expected) || slot >= assets->Meshes.size() || slot >= assets->MeshCacheAllocations.size() || assets->Meshes[slot].MeshUUID != expected.Record.UUID || !assets->MeshCacheAllocations[slot] || assets->MeshCacheAllocations[slot]->Version != cpu_version)
+        {
+            return false;
+        }
+        if (!QueueMeshUpload(expected.Record.UUID, expected.Record.SlotHandle))
+        {
+            m_registry->MarkWatchRecoveryRequired();
+            return false;
+        }
+        return true;
     }
 
     void RenderResourceManager::OnAssetStale(void* context, const uuids::uuid& uuid)
@@ -421,12 +462,14 @@ namespace ZEngine::Rendering
                 continue;
             }
 
-            AssetHandle new_asset = 0;
-            if (const AssetRecord* record = manager->m_registry->FindByUUID(uuid))
+            AssetRecordSnapshot record = {};
+            if (!manager->m_registry->TryReadRecord(uuid, &record) || record.Record.Type != AssetType::MESH || !record.Record.HasLoadedSlot)
             {
-                new_asset = record->SlotHandle;
+                manager->m_registry->MarkWatchRecoveryRequired();
+                return;
             }
-            manager->ScheduleSwap(manager->m_uuid_to_buffer[i].Handle, new_asset);
+            // Stale reports invalidation, not a completed replacement. Keep
+            // the existing GPU version until a new CPU payload is published.
             return;
         }
     }
@@ -494,6 +537,7 @@ namespace ZEngine::Rendering
         ReleaseCookedMeshUploadsAfterIdle();
         ZENGINE_VALIDATE_ASSERT(m_pinned_mesh_geometry_count == 0, "RenderResourceManager::Shutdown: explicit geometry pins must retire before their resource owner")
         ZENGINE_VALIDATE_ASSERT(m_texture_version_pin_count == 0, "RenderResourceManager::Shutdown: material/texture pins must retire before their resource owner")
+        ZENGINE_VALIDATE_ASSERT(!m_texture_writers_active && !m_texture_writers_paused, "RenderResourceManager::Shutdown: texture write scopes must be drained")
         for (uint32_t i = 0; i < m_mesh_slot_count; ++i)
         {
             RetireMeshGeometry(m_mesh_slots[i].Data);
@@ -658,17 +702,29 @@ namespace ZEngine::Rendering
                 // No AssetHandle-driven re-upload path exists for generic buffers today —
                 // every live ScheduleSwap(BufferHandle,...) call carries a mesh handle.
                 ZENGINE_LOG_RENDER_WARN("[RRM] Hot-reload swap for generic buffers is not supported — skipping")
+                if (m_registry)
+                {
+                    m_registry->MarkWatchRecoveryRequired();
+                }
             }
             else
             {
                 if (s.OldBuffer.Index >= m_mesh_slot_count || m_mesh_slots[s.OldBuffer.Index].Generation != s.OldBuffer.Generation)
                 {
+                    if (m_registry)
+                    {
+                        m_registry->MarkWatchRecoveryRequired();
+                    }
                     continue; // stale handle — asset was released before the swap could apply
                 }
                 MeshSlot new_data = AppendMeshData(s.NewAsset, frame_index);
                 if (new_data.VtxCount == 0)
                 {
                     ZENGINE_LOG_RENDER_ERR("[RRM] Hot-reload swap failed to re-upload mesh data — old data left in place")
+                    if (m_registry)
+                    {
+                        m_registry->MarkWatchRecoveryRequired();
+                    }
                     continue;
                 }
                 // A public handle may now address new content while an older immutable
@@ -1179,8 +1235,12 @@ namespace ZEngine::Rendering
         {
             m_device->CheckDeviceLost(end_result, "Geometry batch recording end");
             m_batch_submission_failed = true;
-            m_batch_mode              = false;
-            m_batch_cmd               = nullptr;
+            if (m_registry)
+            {
+                m_registry->MarkWatchRecoveryRequired();
+            }
+            m_batch_mode = false;
+            m_batch_cmd  = nullptr;
             if (!m_device->IsDeviceLost.load(std::memory_order_acquire))
                 DiscardUnsubmittedBatchStaging();
             // Fail unaccepted records before any unrelated later batch can
@@ -1261,7 +1321,11 @@ namespace ZEngine::Rendering
         {
             // A rejected submit cannot supply a completion gate. Device loss is
             // terminal; never let a later counter value turn it into readiness.
-            m_batch_submission_failed                      = true;
+            m_batch_submission_failed = true;
+            if (m_registry)
+            {
+                m_registry->MarkWatchRecoveryRequired();
+            }
             m_batch_frames[m_batch_frame_index].LastSignal = previous_signal;
         }
 
@@ -1677,7 +1741,7 @@ namespace ZEngine::Rendering
     RenderResourceManager::MeshSlot RenderResourceManager::AppendMeshData(AssetHandle asset, uint32_t frame_index)
     {
         auto* assets = AssetManager::Instance();
-        if (!assets)
+        if (!assets || m_batch_submission_failed || m_batch_next_value == UINT64_MAX)
         {
             return {};
         }
@@ -1719,6 +1783,12 @@ namespace ZEngine::Rendering
         // Residency reloads can be the first upload work in this frame. Establish
         // their batch here rather than relying on unrelated pending imports.
         EnsureBatchOpen(static_cast<uint8_t>(frame_index));
+        if (m_batch_submission_failed || m_batch_next_value == UINT64_MAX)
+        {
+            m_pool.Free(region);
+            ReleaseMeshDrawMetadata(metadata);
+            return {};
+        }
         AppendToGlobalBuffer(m_pool.VertexBuffer, mesh->Vertices.data(), vert_bytes, region.VtxByteOffset, frame_index);
         AppendToGlobalBuffer(m_pool.IndexBuffer, mesh->Indices.data(), idx_bytes, region.IdxByteOffset, frame_index);
 
@@ -1729,9 +1799,15 @@ namespace ZEngine::Rendering
 
         ZENGINE_LOG_RENDER_INFO("[RRM] Uploaded mesh: {} verts ({} bytes), {} indices ({} bytes) — vtx@{} idx@{}", vtx_elem_count, vert_bytes, idx_elem_count, idx_bytes, vtx_elem_offset, idx_elem_offset)
 
-        MeshSlot result     = {region, vtx_elem_count, idx_elem_count};
-        result.Version      = version;
-        result.DrawMetadata = metadata;
+        MeshSlot result          = {region, vtx_elem_count, idx_elem_count};
+        result.Version           = version;
+        result.DrawMetadata      = metadata;
+        result.UploadSignalValue = m_batch_next_value + 1;
+        const auto source_slot   = AssetManager::ReadAssetHandleIndex(asset);
+        if (AssetManager::ReadAssetHandleType(asset) == AssetType::MESH && source_slot < assets->MeshCacheAllocations.size() && assets->MeshCacheAllocations[source_slot])
+        {
+            result.SourceCpuVersion = assets->MeshCacheAllocations[source_slot]->Version;
+        }
         return result;
     }
 
@@ -1786,16 +1862,29 @@ namespace ZEngine::Rendering
             if (existing.IsValid())
             {
                 // Scene preparation may have restored an unloaded registration
-                // after reset while this ready notification was still queued.
+                // after reset while this ready notification was still queued. A
+                // new publication can also arrive while the first upload is in
+                // flight, before its UUID mapping is installed.
                 if (!IsMeshResident(existing))
                 {
-                    RequestMeshLoad(existing, local[i].UUID);
+                    if (!RequestMeshLoad(existing, local[i].UUID) && m_registry)
+                    {
+                        m_registry->MarkWatchRecoveryRequired();
+                    }
+                }
+                else if (!ScheduleSwap(existing, local[i].Asset) && m_registry)
+                {
+                    m_registry->MarkWatchRecoveryRequired();
                 }
                 continue;
             }
             if (m_uuid_to_buffer_count == MAX_UUID_MAP)
             {
                 ZENGINE_CORE_ERROR("[RRM] Mesh registration capacity exhausted")
+                if (m_registry)
+                {
+                    m_registry->MarkWatchRecoveryRequired();
+                }
                 continue;
             }
             BufferHandle h = DoUploadMesh(local[i].Asset, frame_index);
@@ -1810,6 +1899,10 @@ namespace ZEngine::Rendering
             else
             {
                 ZENGINE_CORE_ERROR("[RRM] Mesh upload failed for asset handle {}", local[i].Asset)
+                if (m_registry)
+                {
+                    m_registry->MarkWatchRecoveryRequired();
+                }
             }
         }
     }
@@ -1877,21 +1970,69 @@ namespace ZEngine::Rendering
         }
     }
 
-    void RenderResourceManager::ScheduleSwap(BufferHandle old_handle, AssetHandle new_asset)
+    bool RenderResourceManager::ScheduleSwap(BufferHandle old_handle, AssetHandle new_asset)
     {
         if (!old_handle.IsValid())
         {
-            return;
+            return false;
         }
         std::lock_guard lock(m_pending_swap_mutex);
+        for (uint32_t i = 0; i < m_pending_swap_count; ++i)
+        {
+            if (m_pending_swaps[i].OldBuffer.Index == old_handle.Index && m_pending_swaps[i].OldBuffer.Generation == old_handle.Generation)
+            {
+                m_pending_swaps[i].NewAsset = new_asset;
+                return true;
+            }
+        }
         if (m_pending_swap_count >= MAX_PENDING)
         {
-            ZENGINE_LOG_RENDER_WARN("[RRM] Pending swap queue full — dropping hot-reload swap")
-            return;
+            ZENGINE_LOG_RENDER_WARN("[RRM] Pending swap queue full — hot-reload swap rejected")
+            return false;
         }
         PendingSwap& s = m_pending_swaps[m_pending_swap_count++];
         s.OldBuffer    = old_handle;
         s.NewAsset     = new_asset;
+        return true;
+    }
+
+    RenderResourceManager::RecoveryMeshUploadState RenderResourceManager::GetRecoveryMeshUploadState(const uuids::uuid& uuid, uint64_t cpu_version)
+    {
+        if (uuid.is_nil() || !cpu_version)
+        {
+            return RecoveryMeshUploadState::Invalid;
+        }
+        if (!m_device || !m_device->LogicalDevice || !m_batch_timeline || m_batch_submission_failed || m_device->IsDeviceLost.load(std::memory_order_acquire))
+        {
+            return RecoveryMeshUploadState::Failed;
+        }
+        const auto handle = FindMeshBuffer(uuid);
+        if (!handle.IsValid() || handle.Index >= m_mesh_slot_count)
+        {
+            return RecoveryMeshUploadState::Pending;
+        }
+        const auto& slot = m_mesh_slots[handle.Index];
+        if (slot.Generation != handle.Generation || slot.Data.State != StreamingState::Resident || slot.Data.SourceCpuVersion != cpu_version)
+        {
+            return RecoveryMeshUploadState::Pending;
+        }
+        const auto signal = slot.Data.UploadSignalValue;
+        if (!signal)
+        {
+            return RecoveryMeshUploadState::Failed;
+        }
+        if (signal > m_batch_accepted_value)
+        {
+            return RecoveryMeshUploadState::Pending;
+        }
+        uint64_t   completed = 0;
+        const auto result    = vkGetSemaphoreCounterValue(m_device->LogicalDevice, m_batch_timeline->GetHandle(), &completed);
+        if (result != VK_SUCCESS)
+        {
+            m_device->CheckDeviceLost(result, "Recovery mesh upload completion query");
+            return RecoveryMeshUploadState::Failed;
+        }
+        return completed >= signal ? RecoveryMeshUploadState::Ready : RecoveryMeshUploadState::Pending;
     }
 
     bool RenderResourceManager::GetMeshOffsets(BufferHandle handle, uint32_t& vtx_offset, uint32_t& idx_offset) const
@@ -1958,6 +2099,92 @@ namespace ZEngine::Rendering
         m_owner   = nullptr;
         m_record  = UINT32_MAX;
         m_version = 0;
+    }
+
+    RenderResourceManager::TextureWriteScope::~TextureWriteScope()
+    {
+        Reset();
+    }
+    RenderResourceManager::TextureWriteScope::TextureWriteScope(TextureWriteScope&& other) noexcept : m_owner(std::exchange(other.m_owner, nullptr)) {}
+    RenderResourceManager::TextureWriteScope& RenderResourceManager::TextureWriteScope::operator=(TextureWriteScope&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            m_owner = std::exchange(other.m_owner, nullptr);
+        }
+        return *this;
+    }
+    void RenderResourceManager::TextureWriteScope::Reset() noexcept
+    {
+        if (auto* owner = std::exchange(m_owner, nullptr))
+        {
+            std::lock_guard lock(owner->m_texture_version_mutex);
+            ZENGINE_VALIDATE_ASSERT(owner->m_texture_writers_active, "Texture writer scope underflow")
+            --owner->m_texture_writers_active;
+        }
+    }
+    RenderResourceManager::TextureWriterPause::~TextureWriterPause()
+    {
+        Reset();
+    }
+    RenderResourceManager::TextureWriterPause::TextureWriterPause(TextureWriterPause&& other) noexcept : m_owner(std::exchange(other.m_owner, nullptr)) {}
+    RenderResourceManager::TextureWriterPause& RenderResourceManager::TextureWriterPause::operator=(TextureWriterPause&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            m_owner = std::exchange(other.m_owner, nullptr);
+        }
+        return *this;
+    }
+    void RenderResourceManager::TextureWriterPause::Reset() noexcept
+    {
+        if (auto* owner = std::exchange(m_owner, nullptr))
+        {
+            std::lock_guard lock(owner->m_texture_version_mutex);
+            ZENGINE_VALIDATE_ASSERT(owner->m_texture_writers_paused, "Texture writer pause underflow")
+            owner->m_texture_writers_paused = false;
+        }
+    }
+    bool RenderResourceManager::TryBeginTextureWrite(TextureWriteScope* output) noexcept
+    {
+        if (!output || *output)
+        {
+            return false;
+        }
+        std::lock_guard lock(m_texture_version_mutex);
+        if (m_texture_writers_paused || m_texture_writers_active == UINT32_MAX || m_scene_resources_sealed.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        ++m_texture_writers_active;
+        output->m_owner = this;
+        return true;
+    }
+    bool RenderResourceManager::TryPauseTextureWriters(TextureWriterPause* output) noexcept
+    {
+        if (!output || *output)
+        {
+            return false;
+        }
+        std::lock_guard lock(m_texture_version_mutex);
+        if (m_texture_writers_paused || m_texture_writers_active || m_scene_resources_sealed.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        m_texture_writers_paused = true;
+        output->m_owner          = this;
+        return true;
+    }
+    void RenderResourceManager::MarkUntrackedTextureWrite(Textures::TextureHandle handle) noexcept
+    {
+        if (!handle.Valid() || handle.Index >= TextureVersionCapacity)
+        {
+            return;
+        }
+        std::lock_guard lock(m_texture_version_mutex);
+        m_untracked_texture_writes[handle.Index] = handle;
     }
 
     RenderResourceManager::TextureVersionPin::~TextureVersionPin()
@@ -2113,10 +2340,14 @@ namespace ZEngine::Rendering
             return true; // These slots cannot acquire a version pin.
         }
         std::lock_guard lock(m_texture_version_mutex);
-        const auto&     record   = m_texture_versions[handle.Index];
-        const bool      same     = record.Snapshot.Handle.Index == handle.Index && record.Snapshot.Handle.Generation == handle.Generation;
-        const auto&     producer = m_texture_producer_completions[handle.Index];
-        const bool      pending  = producer.Texture.Index == handle.Index && producer.Texture.Generation == handle.Generation && (producer.PendingSubmission || producer.Timeline || producer.AcquirePending || producer.ConsumerTimeline || (producer.ConsumerAcquired && producer.ConsumerFamily != m_device->GraphicFamilyIndex));
+        if (m_texture_writers_paused)
+        {
+            return false;
+        }
+        const auto& record   = m_texture_versions[handle.Index];
+        const bool  same     = record.Snapshot.Handle.Index == handle.Index && record.Snapshot.Handle.Generation == handle.Generation;
+        const auto& producer = m_texture_producer_completions[handle.Index];
+        const bool  pending  = producer.Texture.Index == handle.Index && producer.Texture.Generation == handle.Generation && (producer.PendingSubmission || producer.Timeline || producer.AcquirePending || producer.ConsumerTimeline || (producer.ConsumerAcquired && producer.ConsumerFamily != m_device->GraphicFamilyIndex));
         return !pending && (!same || (!record.References && !record.DestroyRequested));
     }
 
@@ -2138,10 +2369,14 @@ namespace ZEngine::Rendering
             return false;
         }
         std::lock_guard lock(m_texture_version_mutex);
-        auto&           record   = m_texture_versions[handle.Index];
-        const bool      same     = record.Snapshot.Handle.Index == handle.Index && record.Snapshot.Handle.Generation == handle.Generation;
-        const auto&     producer = m_texture_producer_completions[handle.Index];
-        const bool      pending  = producer.Texture.Index == handle.Index && producer.Texture.Generation == handle.Generation && (producer.PendingSubmission || producer.Timeline || producer.AcquirePending || producer.ConsumerTimeline || (producer.ConsumerAcquired && producer.ConsumerFamily != m_device->GraphicFamilyIndex));
+        if (m_texture_writers_paused)
+        {
+            return false;
+        }
+        auto&       record   = m_texture_versions[handle.Index];
+        const bool  same     = record.Snapshot.Handle.Index == handle.Index && record.Snapshot.Handle.Generation == handle.Generation;
+        const auto& producer = m_texture_producer_completions[handle.Index];
+        const bool  pending  = producer.Texture.Index == handle.Index && producer.Texture.Generation == handle.Generation && (producer.PendingSubmission || producer.Timeline || producer.AcquirePending || producer.ConsumerTimeline || (producer.ConsumerAcquired && producer.ConsumerFamily != m_device->GraphicFamilyIndex));
         if (pending || (same && (record.References || record.DestroyRequested)))
         {
             return false;
@@ -2301,6 +2536,8 @@ namespace ZEngine::Rendering
         if (this != &other)
         {
             Reset();
+            m_owner          = std::exchange(other.m_owner, nullptr);
+            m_source_uuid    = std::exchange(other.m_source_uuid, {});
             m_snapshot       = other.m_snapshot;
             other.m_snapshot = {};
             for (uint32_t map = 0; map < 5; ++map)
@@ -2308,15 +2545,21 @@ namespace ZEngine::Rendering
                 m_textures[map]            = std::move(other.m_textures[map]);
                 m_descriptor_versions[map] = std::exchange(other.m_descriptor_versions[map], 0);
             }
-            m_descriptors_required = std::exchange(other.m_descriptors_required, false);
+            m_descriptors_required    = std::exchange(other.m_descriptors_required, false);
+            m_authoring_frame_capture = std::exchange(other.m_authoring_frame_capture, false);
+            m_quiesced_capture        = std::exchange(other.m_quiesced_capture, false);
         }
         return *this;
     }
 
     void RenderResourceManager::MaterialVersionPin::Reset()
     {
-        m_snapshot             = {};
-        m_descriptors_required = false;
+        m_owner                   = nullptr;
+        m_source_uuid             = {};
+        m_snapshot                = {};
+        m_descriptors_required    = false;
+        m_authoring_frame_capture = false;
+        m_quiesced_capture        = false;
         for (auto& version : m_descriptor_versions)
         {
             version = 0;
@@ -2352,8 +2595,117 @@ namespace ZEngine::Rendering
                 return {};
             }
         }
+        pin.m_owner    = this;
         pin.m_snapshot = {material, ++m_material_version_sequence};
         return pin;
+    }
+
+    bool RenderResourceManager::MatchesRetainedMaterialBinding(const Meshes::RetainedMaterialBinding& expected, const MaterialVersionPin& pin) const
+    {
+        if (expected.UUID.is_nil() || !expected.CpuVersion || pin.m_owner != this || pin.m_source_uuid != expected.UUID || !pin || pin.Get()->SourceCpuVersion != expected.CpuVersion)
+        {
+            return false;
+        }
+        std::array<Textures::TextureHandle, 5> textures = {};
+        for (uint32_t map = 0; map < textures.size(); ++map)
+        {
+            if (const auto* texture = pin.GetTexture(map))
+            {
+                textures[map] = texture->Handle;
+            }
+        }
+        Core::Hash::Digest256 fingerprint = {};
+        return Meshes::FingerprintMaterialBinding(pin.Get()->Material, textures, &fingerprint) && fingerprint == expected.Fingerprint;
+    }
+
+    bool RenderResourceManager::CaptureRetainedMaterialVersion(const Meshes::RetainedMaterialBinding& expected, MaterialVersionPin* output)
+    {
+        if (!output || *output)
+        {
+            return false;
+        }
+        auto pin = PinMaterialVersion(expected.UUID, MaterialVersionPolicy::RequiredSceneBindings);
+        if (!MatchesRetainedMaterialBinding(expected, pin))
+        {
+            return false;
+        }
+        *output = std::move(pin);
+        return true;
+    }
+
+    bool RenderResourceManager::CaptureQuiescedMaterialVersion(const Meshes::RetainedMaterialBinding& expected, MaterialVersionPin* output)
+    {
+        if (!output || *output)
+        {
+            return false;
+        }
+        MaterialVersionPin current = {};
+        if (!CaptureRetainedMaterialVersion(expected, &current))
+        {
+            return false;
+        }
+        {
+            std::lock_guard lock(m_texture_version_mutex);
+            if (!m_texture_writers_paused)
+            {
+                return false;
+            }
+            for (uint32_t map = 0; map < 5; ++map)
+            {
+                if (const auto* texture = current.GetTexture(map); texture && m_untracked_texture_writes[texture->Handle.Index] == texture->Handle)
+                {
+                    return false;
+                }
+            }
+        }
+        if (!SceneTextureProducersReady(current, nullptr))
+        {
+            return false;
+        }
+        current.m_quiesced_capture = true;
+        *output                    = std::move(current);
+        return true;
+    }
+
+    bool RenderResourceManager::CaptureRetainedFrameMaterialVersion(uint32_t frame_index, const Meshes::RetainedMaterialBinding& expected, const MaterialVersionPin& quiesced, MaterialVersionPin* output)
+    {
+        if (!output || *output || frame_index >= FrameMaterialCapacity || !m_frame_materials[frame_index].Pin || !quiesced.m_quiesced_capture || !MatchesRetainedMaterialBinding(expected, quiesced))
+        {
+            return false;
+        }
+        const auto& frame = m_frame_materials[frame_index].Pin;
+        for (uint32_t map = 0; map < 5; ++map)
+        {
+            const auto* first  = frame.GetTexture(map);
+            const auto* second = quiesced.GetTexture(map);
+            if (bool(first) != bool(second) || (first && (first->Handle != second->Handle || first->Image != second->Image || first->Version != second->Version)))
+            {
+                return false;
+            }
+        }
+        std::array<Textures::TextureHandle, 5> textures = {};
+        for (uint32_t map = 0; map < textures.size(); ++map)
+        {
+            if (const auto* texture = frame.GetTexture(map))
+            {
+                textures[map] = texture->Handle;
+            }
+        }
+        Core::Hash::Digest256 fingerprint = {};
+        if (!Meshes::FingerprintMaterialBinding(frame.Get()->Material, textures, &fingerprint) || fingerprint != expected.Fingerprint)
+        {
+            return false;
+        }
+        auto retained = CloneMaterialVersion(frame);
+        if (!retained)
+        {
+            return false;
+        }
+        retained.m_source_uuid               = expected.UUID;
+        retained.m_snapshot.SourceCpuVersion = expected.CpuVersion;
+        retained.m_authoring_frame_capture   = true;
+        *output                              = std::move(retained);
+        return true;
     }
 
     RenderResourceManager::MaterialVersionPin RenderResourceManager::PinMaterialVersion(const uuids::uuid& uuid, MaterialVersionPolicy policy, MaterialVersionError* error)
@@ -2431,6 +2783,11 @@ namespace ZEngine::Rendering
         {
             return fail(MaterialVersionError::ResourcesUnavailable);
         }
+        pin.m_source_uuid = uuid;
+        if (*slot < assets->MaterialCacheAllocations.size() && assets->MaterialCacheAllocations[*slot])
+        {
+            pin.m_snapshot.SourceCpuVersion = assets->MaterialCacheAllocations[*slot]->Version;
+        }
         if (policy == MaterialVersionPolicy::RequiredSceneBindings)
         {
             for (uint32_t map = 0; map < 5; ++map)
@@ -2492,6 +2849,7 @@ namespace ZEngine::Rendering
                 return SceneTextureDescriptorState::Failed;
             }
         }
+        candidate.m_owner    = this;
         candidate.m_snapshot = {material, ++m_material_version_sequence};
         *output              = std::move(candidate);
         return SceneTextureDescriptorState::Ready;
@@ -2540,7 +2898,7 @@ namespace ZEngine::Rendering
 
     RenderResourceManager::MaterialVersionPin RenderResourceManager::CloneMaterialVersion(const MaterialVersionPin& retained)
     {
-        if (!retained)
+        if (!retained || retained.m_owner != this)
         {
             return {};
         }
@@ -2556,8 +2914,12 @@ namespace ZEngine::Rendering
                 }
             }
         }
-        pin.m_snapshot             = retained.m_snapshot;
-        pin.m_descriptors_required = retained.m_descriptors_required;
+        pin.m_owner                   = this;
+        pin.m_source_uuid             = retained.m_source_uuid;
+        pin.m_snapshot                = retained.m_snapshot;
+        pin.m_descriptors_required    = retained.m_descriptors_required;
+        pin.m_authoring_frame_capture = retained.m_authoring_frame_capture;
+        pin.m_quiesced_capture        = retained.m_quiesced_capture;
         for (uint32_t map = 0; map < 5; ++map)
         {
             pin.m_descriptor_versions[map] = retained.m_descriptor_versions[map];
@@ -2567,6 +2929,10 @@ namespace ZEngine::Rendering
 
     bool RenderResourceManager::GetFrameMaterialVersion(const MaterialVersionPin& retained, uint32_t* index, MaterialVersionSnapshot* snapshot)
     {
+        if (retained.m_owner != this)
+        {
+            return false;
+        }
         for (const auto& texture : retained.m_textures)
         {
             if (texture.m_owner && texture.m_owner != this)
@@ -2889,7 +3255,7 @@ namespace ZEngine::Rendering
                 continue;
             }
             record = {
-                {slot.Data.Region, slot.Data.Version, slot.Data.VtxCount, slot.Data.IdxCount, slot.Data.DrawMetadata},
+                {slot.Data.Region, slot.Data.Version, slot.Data.VtxCount, slot.Data.IdxCount, slot.Data.DrawMetadata, slot.Data.SourceCpuVersion},
                 handle, 1, false
             };
             slot.Data.PinRecord = index;
@@ -3294,6 +3660,53 @@ namespace ZEngine::Rendering
         }
     }
 
+    RenderResourceManager::ScenePreparationSlotReservation::~ScenePreparationSlotReservation()
+    {
+        Reset();
+    }
+    RenderResourceManager::ScenePreparationSlotReservation::ScenePreparationSlotReservation(ScenePreparationSlotReservation&& other) noexcept : m_owner(std::exchange(other.m_owner, nullptr)), m_slot(std::exchange(other.m_slot, UINT32_MAX)) {}
+    RenderResourceManager::ScenePreparationSlotReservation& RenderResourceManager::ScenePreparationSlotReservation::operator=(ScenePreparationSlotReservation&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            m_owner = std::exchange(other.m_owner, nullptr);
+            m_slot  = std::exchange(other.m_slot, UINT32_MAX);
+        }
+        return *this;
+    }
+    void RenderResourceManager::ScenePreparationSlotReservation::Reset() noexcept
+    {
+        if (auto* owner = std::exchange(m_owner, nullptr))
+        {
+            auto& record = owner->m_scene_resources[m_slot];
+            ZENGINE_VALIDATE_ASSERT(record.Phase.load(std::memory_order_acquire) == SceneResourcePhase::Writing, "Invalid scene preparation slot reservation")
+            record.Phase.store(SceneResourcePhase::Free, std::memory_order_release);
+        }
+        m_slot = UINT32_MAX;
+    }
+    bool RenderResourceManager::TryReserveScenePreparationSlot(ScenePreparationSlotReservation* output) noexcept
+    {
+        if (!output || *output || m_scene_resources_sealed.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        for (uint32_t i = 0; i < SceneResourcePreparationCapacity; ++i)
+        {
+            auto& record   = m_scene_resources[i];
+            auto  expected = SceneResourcePhase::Free;
+            if (!record.Phase.compare_exchange_strong(expected, SceneResourcePhase::Writing, std::memory_order_acq_rel))
+            {
+                continue;
+            }
+            record.Id       = {};
+            output->m_owner = this;
+            output->m_slot  = i;
+            return true;
+        }
+        return false;
+    }
+
     RenderResourceManager::SceneResourceLease::~SceneResourceLease()
     {
         Reset();
@@ -3365,6 +3778,21 @@ namespace ZEngine::Rendering
 
     RenderResourceManager::SceneResourceLease RenderResourceManager::ClaimSceneEnvironmentPreparation(SceneEnvironmentPreparation* out)
     {
+        return ClaimSceneEnvironmentPreparationForSource({}, out);
+    }
+
+    RenderResourceManager::SceneResourceLease RenderResourceManager::ClaimSharedSceneEnvironmentPreparation(SceneResourcePreparationId source, SceneEnvironmentPreparation* out)
+    {
+        SceneResourcePreparationResult parent = {};
+        if (!source || !PollSceneResourcePreparation(source, &parent) || parent.State != SceneResourcePreparationState::ResourcesRetained || parent.Environment != SceneEnvironmentPreparationState::Ready)
+        {
+            return {};
+        }
+        return ClaimSceneEnvironmentPreparationForSource(source, out);
+    }
+
+    RenderResourceManager::SceneResourceLease RenderResourceManager::ClaimSceneEnvironmentPreparationForSource(SceneResourcePreparationId source, SceneEnvironmentPreparation* out)
+    {
         if (!out || m_scene_resources_sealed.load(std::memory_order_acquire))
         {
             return {};
@@ -3374,7 +3802,7 @@ namespace ZEngine::Rendering
         for (uint32_t slot = 0; slot < SceneResourcePreparationCapacity; ++slot)
         {
             const auto& record = m_scene_resources[slot];
-            if (record.Phase.load(std::memory_order_acquire) == SceneResourcePhase::Ready && record.Environment.load(std::memory_order_acquire) == SceneEnvironmentPreparationState::Queued && (selected == SceneResourcePreparationCapacity || record.Id.Serial < serial))
+            if (record.Phase.load(std::memory_order_acquire) == SceneResourcePhase::Ready && record.Environment.load(std::memory_order_acquire) == SceneEnvironmentPreparationState::Queued && record.EnvironmentInput.SharedSource == source && (selected == SceneResourcePreparationCapacity || record.Id.Serial < serial))
             {
                 selected = slot;
                 serial   = record.Id.Serial;
@@ -3444,15 +3872,32 @@ namespace ZEngine::Rendering
         return m_scene_resources[id.Slot].Environment.compare_exchange_strong(expected, success ? SceneEnvironmentPreparationState::Ready : SceneEnvironmentPreparationState::Failed, std::memory_order_release);
     }
 
-    bool RenderResourceManager::ActivateSceneEnvironmentPreparation(SceneResourcePreparationId id)
+    bool RenderResourceManager::CanActivateSceneEnvironmentPreparation(SceneResourcePreparationId id) const
     {
         SceneEnvironmentPreparation preparation = {};
-        if (!GetSceneEnvironmentPreparation(id, &preparation) || preparation.Cancelled || m_scene_resources[id.Slot].Readers.load(std::memory_order_acquire) < 2)
+        return GetSceneEnvironmentPreparation(id, &preparation) && !preparation.Cancelled && preparation.State == SceneEnvironmentPreparationState::Ready && m_scene_resources[id.Slot].Readers.load(std::memory_order_acquire) >= 2;
+    }
+
+    bool RenderResourceManager::ActivateSceneEnvironmentPreparation(SceneResourcePreparationId id)
+    {
+        if (!CanActivateSceneEnvironmentPreparation(id))
         {
             return false;
         }
         auto expected = SceneEnvironmentPreparationState::Ready;
         return m_scene_resources[id.Slot].Environment.compare_exchange_strong(expected, SceneEnvironmentPreparationState::Activated, std::memory_order_release);
+    }
+
+    bool RenderResourceManager::FailSharedSceneEnvironmentPreparation(SceneResourcePreparationId id, SceneResourcePreparationError error)
+    {
+        SceneEnvironmentPreparation preparation = {};
+        if (!GetSceneEnvironmentPreparation(id, &preparation) || preparation.Cancelled || !preparation.Input.SharedSource || (preparation.State != SceneEnvironmentPreparationState::Preparing && preparation.State != SceneEnvironmentPreparationState::Ready))
+        {
+            return false;
+        }
+        auto expected = preparation.State;
+        m_scene_resources[id.Slot].EnvironmentError.store(error == SceneResourcePreparationError::None ? SceneResourcePreparationError::RequiredEnvironment : error, std::memory_order_relaxed);
+        return m_scene_resources[id.Slot].Environment.compare_exchange_strong(expected, SceneEnvironmentPreparationState::Failed, std::memory_order_release);
     }
 
     void RenderResourceManager::NotifyPreparedSceneFrameRecorded(SceneResourcePreparationId id)
@@ -3468,16 +3913,34 @@ namespace ZEngine::Rendering
         }
     }
 
-    bool RenderResourceManager::PrepareSceneResources(ECS::SceneRequestId request, uint64_t expected_generation, std::span<const uuids::uuid> meshes, SceneResourcePreparationId* out, ScenePreparationContent content, const SceneEnvironmentInput* environment, const SceneInitialFrameInput* initial_frame, bool defer_instances, const CookedCpuAssetSet* cooked)
+    bool RenderResourceManager::
+        PrepareSceneResources(ECS::SceneRequestId request, uint64_t expected_generation, std::span<const uuids::uuid> meshes, SceneResourcePreparationId* out, ScenePreparationContent content, const SceneEnvironmentInput* environment, const SceneInitialFrameInput* initial_frame, bool defer_instances, const CookedCpuAssetSet* cooked, std::span<const uint64_t> expected_cpu_versions, std::span<const Meshes::RetainedMaterialBinding> expected_materials, bool check_expected_materials, bool collect_captured_materials, ScenePreparationSlotReservation* reserved_slot)
     {
         if (!request || !expected_generation || expected_generation == UINT64_MAX || !out || *out || meshes.size() > SceneGeometryMeshCapacity || m_scene_resources_sequence == UINT64_MAX || m_scene_resources_sealed.load(std::memory_order_acquire) || (content != ScenePreparationContent::GeometryOnly && content != ScenePreparationContent::MeshMaterials) || (environment && environment->SkyRevision == 0) || (initial_frame && (content != ScenePreparationContent::MeshMaterials || initial_frame->Instances.size() > SceneDrawCapacity)) ||
-            (cooked && (!cooked->IsValid() || content != ScenePreparationContent::MeshMaterials)))
+            (cooked && (!cooked->IsValid() || content != ScenePreparationContent::MeshMaterials)) || (!expected_cpu_versions.empty() && (cooked || expected_cpu_versions.size() != meshes.size())) || ((check_expected_materials || !expected_materials.empty()) && (cooked || content != ScenePreparationContent::MeshMaterials || expected_materials.size() > SceneMaterialCapacity)) || (collect_captured_materials && (!check_expected_materials || cooked)) ||
+            (reserved_slot && (reserved_slot->m_owner != this || reserved_slot->m_slot >= SceneResourcePreparationCapacity || m_scene_resources[reserved_slot->m_slot].Phase.load(std::memory_order_acquire) != SceneResourcePhase::Writing)))
         {
             return false;
         }
+        if (environment && environment->SharedSource)
+        {
+            SceneResourcePreparationResult parent = {};
+            SceneEnvironmentPreparation    source = {};
+            if (cooked || !PollSceneResourcePreparation(environment->SharedSource, &parent) || parent.State != SceneResourcePreparationState::ResourcesRetained || parent.Environment != SceneEnvironmentPreparationState::Ready || !GetSceneEnvironmentPreparation(environment->SharedSource, &source) || source.Cancelled || source.Input.SharedSource || source.ExpectedGeneration + 1 != expected_generation || source.Input.Sky != environment->Sky || !source.Input.CelestialLight.Matches(environment->CelestialLight))
+            {
+                return false;
+            }
+        }
         for (size_t i = 0; i < meshes.size(); ++i)
         {
-            if (meshes[i].is_nil() || (i && !(meshes[i - 1] < meshes[i])))
+            if (meshes[i].is_nil() || (i && !(meshes[i - 1] < meshes[i])) || (!expected_cpu_versions.empty() && !expected_cpu_versions[i]))
+            {
+                return false;
+            }
+        }
+        for (size_t i = 0; i < expected_materials.size(); ++i)
+        {
+            if (expected_materials[i].UUID.is_nil() || !expected_materials[i].CpuVersion || (i && !(expected_materials[i - 1].UUID < expected_materials[i].UUID)))
             {
                 return false;
             }
@@ -3519,9 +3982,13 @@ namespace ZEngine::Rendering
         }
         for (uint32_t i = 0; i < SceneResourcePreparationCapacity; ++i)
         {
+            if (reserved_slot && reserved_slot->m_slot != i)
+            {
+                continue;
+            }
             auto&              record   = m_scene_resources[i];
             SceneResourcePhase expected = SceneResourcePhase::Free;
-            if (!record.Phase.compare_exchange_strong(expected, SceneResourcePhase::Writing, std::memory_order_acq_rel))
+            if (!reserved_slot && !record.Phase.compare_exchange_strong(expected, SceneResourcePhase::Writing, std::memory_order_acq_rel))
             {
                 continue;
             }
@@ -3529,19 +3996,28 @@ namespace ZEngine::Rendering
             record.ExpectedGeneration = expected_generation;
             record.MeshCount          = static_cast<uint32_t>(meshes.size());
             std::copy(meshes.begin(), meshes.end(), record.Meshes);
-            record.Cursor                 = 0;
-            record.Cooked                 = cooked != nullptr;
-            record.CookedManifest         = cooked ? cooked->ManifestDigest() : Core::Hash::Digest256{};
-            record.CookedScene            = cooked ? cooked->SceneUUID() : uuids::uuid{};
-            record.CookedMaterialCount    = 0;
-            record.CookedTextureCount     = 0;
-            record.CookedEnvironment      = {};
-            record.CookedEnvironmentFace  = 0;
-            record.CookedEnvironmentHash  = 0;
-            record.CookedEnvironmentOwned = false;
-            record.ResidencyWait          = {};
-            record.Content                = content;
-            record.EnvironmentInput       = environment ? *environment : SceneEnvironmentInput{};
+            record.CheckCpuVersions = !expected_cpu_versions.empty();
+            if (record.CheckCpuVersions)
+            {
+                std::copy(expected_cpu_versions.begin(), expected_cpu_versions.end(), record.ExpectedCpuVersions);
+            }
+            record.CheckExpectedMaterials = check_expected_materials || !expected_materials.empty();
+            record.ExpectedMaterialCount  = static_cast<uint32_t>(expected_materials.size());
+            std::copy(expected_materials.begin(), expected_materials.end(), record.ExpectedMaterials);
+            record.Cursor                   = 0;
+            record.Cooked                   = cooked != nullptr;
+            record.CollectCapturedMaterials = collect_captured_materials;
+            record.CookedManifest           = cooked ? cooked->ManifestDigest() : Core::Hash::Digest256{};
+            record.CookedScene              = cooked ? cooked->SceneUUID() : uuids::uuid{};
+            record.CookedMaterialCount      = 0;
+            record.CookedTextureCount       = 0;
+            record.CookedEnvironment        = {};
+            record.CookedEnvironmentFace    = 0;
+            record.CookedEnvironmentHash    = 0;
+            record.CookedEnvironmentOwned   = false;
+            record.ResidencyWait            = {};
+            record.Content                  = content;
+            record.EnvironmentInput         = environment ? *environment : SceneEnvironmentInput{};
             record.Environment.store(environment ? SceneEnvironmentPreparationState::Queued : SceneEnvironmentPreparationState::NotRequested, std::memory_order_relaxed);
             record.EnvironmentError.store(SceneResourcePreparationError::None, std::memory_order_relaxed);
             record.MaterialCount          = 0;
@@ -3564,12 +4040,19 @@ namespace ZEngine::Rendering
                 record.InitialInstances[index]  = {instance.Entity, static_cast<uint32_t>(std::lower_bound(meshes.begin(), meshes.end(), instance.MeshUUID) - meshes.begin())};
             }
             record.FrameRecorded.store(false, std::memory_order_relaxed);
+            record.ViewRefreshStarted          = false;
+            record.ViewRefreshReleasingBuffers = false;
             std::fill(std::begin(record.MaterialBuckets), std::end(record.MaterialBuckets), 0);
             record.UploadValue   = 0;
             record.Error         = SceneResourcePreparationError::None;
             record.MaterialError = MaterialVersionError::None;
             *out                 = record.Id;
-            record.Phase.store(record.Cooked || record.InitialCopyCount < record.InitialInstanceCount ? SceneResourcePhase::Collecting : SceneResourcePhase::Queued, std::memory_order_release);
+            if (reserved_slot)
+            {
+                reserved_slot->m_owner = nullptr;
+                reserved_slot->m_slot  = UINT32_MAX;
+            }
+            record.Phase.store(record.Cooked || record.CollectCapturedMaterials || record.InitialCopyCount < record.InitialInstanceCount ? SceneResourcePhase::Collecting : SceneResourcePhase::Queued, std::memory_order_release);
             return true;
         }
         return false;
@@ -3616,7 +4099,7 @@ namespace ZEngine::Rendering
             record.InitialTransforms[index] = instance.Transform;
             record.InitialInstances[index]  = {instance.Entity, static_cast<uint32_t>(std::lower_bound(record.Meshes, record.Meshes + record.MeshCount, instance.MeshUUID) - record.Meshes)};
         }
-        if (record.InitialCopyCount == record.InitialInstanceCount && !record.Cooked)
+        if (record.InitialCopyCount == record.InitialInstanceCount && !record.Cooked && !record.CollectCapturedMaterials)
         {
             record.Phase.store(SceneResourcePhase::Queued, std::memory_order_release);
         }
@@ -3671,6 +4154,44 @@ namespace ZEngine::Rendering
         record.CookedMaterials[record.CookedMaterialCount]      = material.Identity().UUID;
         record.CookedMaterialPins[record.CookedMaterialCount++] = std::move(pin);
         return true;
+    }
+
+    bool RenderResourceManager::AppendCapturedSceneMaterial(SceneResourcePreparationId id, const Meshes::RetainedMaterialBinding& expected, const MaterialVersionPin& captured)
+    {
+        if (!id || id.Slot >= SceneResourcePreparationCapacity)
+        {
+            return false;
+        }
+        auto&      record = m_scene_resources[id.Slot];
+        const auto index  = record.CookedMaterialCount;
+        if (record.Phase.load(std::memory_order_acquire) != SceneResourcePhase::Collecting || record.Id != id || !record.CollectCapturedMaterials || index >= record.ExpectedMaterialCount || record.ExpectedMaterials[index] != expected || !captured.m_authoring_frame_capture || !MatchesRetainedMaterialBinding(expected, captured))
+        {
+            return false;
+        }
+        auto pin = CloneMaterialVersion(captured);
+        if (!pin)
+        {
+            return false;
+        }
+        record.CookedMaterials[index]    = expected.UUID;
+        record.CookedMaterialPins[index] = std::move(pin);
+        ++record.CookedMaterialCount;
+        return true;
+    }
+
+    bool RenderResourceManager::FinishCapturedSceneMaterials(SceneResourcePreparationId id)
+    {
+        if (!id || id.Slot >= SceneResourcePreparationCapacity)
+        {
+            return false;
+        }
+        auto& record = m_scene_resources[id.Slot];
+        if (record.Phase.load(std::memory_order_acquire) != SceneResourcePhase::Collecting || record.Id != id || !record.CollectCapturedMaterials || record.InitialCopyCount != record.InitialInstanceCount || record.CookedMaterialCount != record.ExpectedMaterialCount)
+        {
+            return false;
+        }
+        auto expected = SceneResourcePhase::Collecting;
+        return record.Phase.compare_exchange_strong(expected, SceneResourcePhase::Queued, std::memory_order_release);
     }
 
     bool RenderResourceManager::AppendCookedSceneTexture(SceneResourcePreparationId id, const CookedCpuAssetSet& assets, Textures::CookedTextureUpload& upload)
@@ -3792,6 +4313,49 @@ namespace ZEngine::Rendering
         }
         *out = result;
         return true;
+    }
+
+    RenderResourceManager::SceneViewRefreshAdmission RenderResourceManager::BeginSharedSceneViewRefresh(SceneResourcePreparationId id, const Scenes::SceneInitialView& view)
+    {
+        if (!id || id.Slot >= SceneResourcePreparationCapacity || !view.Captured || !view.Width || !view.Height)
+        {
+            return SceneViewRefreshAdmission::Rejected;
+        }
+        Core::Maths::Mat4f inverse = {};
+        if (!std::isfinite(view.Camera.Position.x) || !std::isfinite(view.Camera.Position.y) || !std::isfinite(view.Camera.Position.z) || !Core::Maths::Geometry::TryInverse(view.Camera.Projection * view.Camera.View, &inverse))
+        {
+            return SceneViewRefreshAdmission::Rejected;
+        }
+        auto&      record      = m_scene_resources[id.Slot];
+        auto       phase       = record.Phase.load(std::memory_order_acquire);
+        const auto environment = record.Environment.load(std::memory_order_acquire);
+        if (record.Id != id || !record.EnvironmentInput.SharedSource || !record.HasInitialFrame || record.FrameRecorded.load(std::memory_order_acquire) || (phase != SceneResourcePhase::Ready && !(phase == SceneResourcePhase::Failed && record.ViewRefreshStarted)) || (environment != SceneEnvironmentPreparationState::Ready && !(record.ViewRefreshStarted && (environment == SceneEnvironmentPreparationState::Failed || (environment == SceneEnvironmentPreparationState::Preparing && phase == SceneResourcePhase::Failed)))))
+        {
+            return SceneViewRefreshAdmission::Rejected;
+        }
+        if (record.Readers.load(std::memory_order_acquire) != 1 || record.InitialBuffersPending)
+        {
+            return SceneViewRefreshAdmission::Busy;
+        }
+        for (uint32_t timeline = 0; timeline < ResourceTimelineCount; ++timeline)
+        {
+            if (record.InitialBufferRetireValues[timeline] > m_resource_completed[timeline])
+            {
+                return SceneViewRefreshAdmission::Busy;
+            }
+        }
+        if (!record.Phase.compare_exchange_strong(phase, SceneResourcePhase::Preparing, std::memory_order_acq_rel))
+        {
+            return SceneViewRefreshAdmission::Busy;
+        }
+        record.InitialView                 = view;
+        record.Error                       = SceneResourcePreparationError::None;
+        record.MaterialError               = MaterialVersionError::None;
+        record.ViewRefreshStarted          = true;
+        record.ViewRefreshReleasingBuffers = true;
+        record.EnvironmentError.store(SceneResourcePreparationError::None, std::memory_order_relaxed);
+        record.Environment.store(SceneEnvironmentPreparationState::Preparing, std::memory_order_release);
+        return SceneViewRefreshAdmission::Accepted;
     }
 
     bool RenderResourceManager::ReleaseSceneResourcePreparation(SceneResourcePreparationId id)
@@ -4136,6 +4700,25 @@ namespace ZEngine::Rendering
             {
                 continue;
             }
+            if (record.ViewRefreshReleasingBuffers)
+            {
+                if (HasSceneFrameBuffers(record) && budget)
+                {
+                    ReleaseSceneFrameBuffers(record, &budget);
+                }
+                if (HasSceneFrameBuffers(record))
+                {
+                    continue;
+                }
+                BeginSceneFrameBufferPreparation(record);
+                for (uint32_t material = 0; material < record.MaterialCount; ++material)
+                {
+                    const uint32_t index                 = record.FrameMaterialIndices[material];
+                    record.InitialMaterialEntries[index] = material + 1;
+                    record.InitialMaterialTableSize      = std::max(record.InitialMaterialTableSize, index + 1);
+                }
+                record.ViewRefreshReleasingBuffers = false;
+            }
             if (upload_failed)
             {
                 record.Error = SceneResourcePreparationError::UploadFailed;
@@ -4209,6 +4792,11 @@ namespace ZEngine::Rendering
                     record.Error = SceneResourcePreparationError::PinCapacity;
                     break;
                 }
+                if (record.CheckCpuVersions && pin.Get()->SourceCpuVersion != record.ExpectedCpuVersions[record.Cursor])
+                {
+                    record.Error = SceneResourcePreparationError::CpuAssetVersionMismatch;
+                    break;
+                }
                 // Resident permits drawing behind queued upload waits; it does
                 // not prove completion. Conservatively cover every batch recorded
                 // before acquiring this version, including an open batch.
@@ -4254,7 +4842,7 @@ namespace ZEngine::Rendering
                     }
                     MaterialVersionError material_error = MaterialVersionError::None;
                     MaterialVersionPin   pin            = {};
-                    if (record.Cooked)
+                    if (record.Cooked || record.CollectCapturedMaterials)
                     {
                         const auto* found = std::lower_bound(record.CookedMaterials, record.CookedMaterials + record.CookedMaterialCount, material);
                         if (found == record.CookedMaterials + record.CookedMaterialCount || *found != material)
@@ -4277,6 +4865,16 @@ namespace ZEngine::Rendering
                         record.Error         = material_error == MaterialVersionError::MissingRequiredTexture || material_error == MaterialVersionError::DebugFallback || material_error == MaterialVersionError::TextureIdentityMismatch || material_error == MaterialVersionError::TextureLoadFailed ? SceneResourcePreparationError::RequiredMaterialBinding : SceneResourcePreparationError::MaterialNotRetainable;
                         record.MaterialError = material_error;
                         break;
+                    }
+                    if (record.CheckExpectedMaterials)
+                    {
+                        auto*       end      = record.ExpectedMaterials + record.ExpectedMaterialCount;
+                        const auto* expected = std::lower_bound(record.ExpectedMaterials, end, material, [](const Meshes::RetainedMaterialBinding& value, const uuids::uuid& uuid) { return value.UUID < uuid; });
+                        if (expected == end || expected->UUID != material || !MatchesRetainedMaterialBinding(*expected, pin))
+                        {
+                            record.Error = SceneResourcePreparationError::CpuAssetVersionMismatch;
+                            break;
+                        }
                     }
                     bool texture_upload_failed = false;
                     if (!SceneTextureProducersReady(pin, &texture_upload_failed))
@@ -4948,6 +5546,7 @@ namespace ZEngine::Rendering
     {
         for (auto& record : m_scene_resources)
         {
+            ZENGINE_VALIDATE_ASSERT(record.Phase.load(std::memory_order_acquire) != SceneResourcePhase::Writing, "Scene preparation slot reservation survived shutdown")
             ZENGINE_VALIDATE_ASSERT(record.Readers.load(std::memory_order_acquire) == 0, "Scene resource mailbox leases survived joined-reader shutdown")
             ReleaseSceneFrameBuffers(record);
             record.InitialBuffersPending = false;
@@ -4998,12 +5597,14 @@ namespace ZEngine::Rendering
         {
             ReleaseMeshDrawMetadata(geometry.DrawMetadata);
         }
-        geometry.DrawMetadata = nullptr;
-        geometry.Region       = {};
-        geometry.Version      = 0;
-        geometry.PinRecord    = UINT32_MAX;
-        geometry.VtxCount     = 0;
-        geometry.IdxCount     = 0;
+        geometry.DrawMetadata      = nullptr;
+        geometry.Region            = {};
+        geometry.Version           = 0;
+        geometry.SourceCpuVersion  = 0;
+        geometry.UploadSignalValue = 0;
+        geometry.PinRecord         = UINT32_MAX;
+        geometry.VtxCount          = 0;
+        geometry.IdxCount          = 0;
     }
 
     void RenderResourceManager::ReplaceMeshGeometry(MeshSlot& geometry, const MeshSlot& replacement)
@@ -5573,6 +6174,11 @@ namespace ZEngine::Rendering
 
     Rendering::Textures::TextureHandle RenderResourceManager::UploadPreparedTextureBuffer(uint8_t frame_index, uint8_t thread_index, const Rendering::Textures::TextureHandle& handle, UploadStaging& prepared)
     {
+        TextureWriteScope write = {};
+        if (!TryBeginTextureWrite(&write))
+        {
+            return {};
+        }
         if (!m_device || prepared.m_device != m_device || !prepared.Ready() || !handle.Valid() || !TextureProducerComplete(handle) || !TextureConsumerWorkRetired(handle) || !CanWriteTextureVersion(handle))
         {
             return {};
@@ -6212,7 +6818,7 @@ namespace ZEngine::Rendering
         {
             if (replacement.Replacement.Valid() && !replacement.Resolved)
             {
-                ScheduleTextureReload(replacement.UUID);
+                (void) ScheduleTextureReload(replacement.UUID);
             }
         }
         m_async_uploads.Clear();
@@ -6278,22 +6884,46 @@ namespace ZEngine::Rendering
         return (m_device && (!m_device->DeferredTextureDescriptorUpdates.empty() || !m_device->TextureHandleToUpdates.empty())) || !m_queued_texture_decodes.empty() || m_active_texture_decode_slabs.value.load(std::memory_order_acquire) != 0 || !m_tex_deferral_queue.empty() || !m_tex_deferral_retry.empty() || m_async_uploads.HasPendingJobs();
     }
 
-    void RenderResourceManager::ScheduleTextureReload(const uuids::uuid& uuid)
+    bool RenderResourceManager::ScheduleTextureReload(const uuids::uuid& uuid)
     {
+        if (uuid.is_nil())
+        {
+            return false;
+        }
         std::lock_guard lock(m_pending_texture_reload_mutex);
         for (uint32_t i = 0; i < m_pending_texture_reload_count; ++i)
         {
             if (m_pending_texture_reloads[i] == uuid)
             {
-                return; // already pending — dedupe
+                return true; // already pending — dedupe
             }
         }
         if (m_pending_texture_reload_count >= MAX_PENDING)
         {
-            ZENGINE_LOG_RENDER_WARN("[RRM] Pending texture reload queue full — dropping reload for {}", uuids::to_string(uuid))
-            return;
+            ZENGINE_LOG_RENDER_WARN("[RRM] Pending texture reload queue full — reload rejected for {}", uuids::to_string(uuid))
+            if (m_registry)
+            {
+                m_registry->MarkWatchRecoveryRequired();
+            }
+            return false;
         }
         m_pending_texture_reloads[m_pending_texture_reload_count++] = uuid;
+        return true;
+    }
+
+    void RenderResourceManager::ReportTextureReloadFailure(const uuids::uuid& uuid, Textures::TextureHandle expected)
+    {
+        auto* assets = AssetManager::Instance();
+        if (!assets || !m_registry || assets->Registry != m_registry || !expected.Valid())
+        {
+            return;
+        }
+        std::lock_guard     lock(assets->IngestMutex);
+        AssetRecordSnapshot record = {};
+        if (AssetManager::FindTextureHandle(uuid) == expected && m_registry->TryReadRecord(uuid, &record) && record.Record.Type == AssetType::TEXTURE && record.Record.HasLoadedSlot)
+        {
+            m_registry->MarkWatchRecoveryRequired();
+        }
     }
 
     void RenderResourceManager::FlushPendingTextureReloads()
@@ -6325,7 +6955,7 @@ namespace ZEngine::Rendering
             }
             if (active || !available)
             {
-                ScheduleTextureReload(local[i]);
+                (void) ScheduleTextureReload(local[i]);
                 continue;
             }
             Rendering::Textures::TextureHandle existing = AssetManager::FindTextureHandle(local[i]);
@@ -6342,11 +6972,13 @@ namespace ZEngine::Rendering
                 AssetTexture*   tex = AssetManager::GetAsset<AssetTexture>(local[i]);
                 if (!tex || tex->Path.empty())
                 {
+                    ReportTextureReloadFailure(local[i], existing);
                     continue;
                 }
                 const int length = snprintf(full_path, sizeof(full_path), "%s%c%s", AssetManager::Instance()->CurrentWorkingSpacePath, PLATFORM_OS_BACKSLASH, tex->Path.c_str());
                 if (length < 0 || static_cast<size_t>(length) >= sizeof(full_path))
                 {
+                    ReportTextureReloadFailure(local[i], existing);
                     continue;
                 }
             }
@@ -6358,6 +6990,10 @@ namespace ZEngine::Rendering
                 available->Expected    = existing;
                 available->Replacement = candidate;
                 m_texture_replacement_count.fetch_add(1, std::memory_order_release);
+            }
+            else
+            {
+                ReportTextureReloadFailure(local[i], existing);
             }
         }
         PollTextureReplacements();
@@ -6399,11 +7035,8 @@ namespace ZEngine::Rendering
                     }
                     replacement.ProducerComplete = true;
                 }
-                if (state != TextureDecodeState::Succeeded)
-                {
-                    replacement.Superseded = true;
-                }
-                if (!replacement.Superseded && (!replacement.ProducerComplete || HasUnsubmittedTextureWork()))
+                const bool decode_failed = state != TextureDecodeState::Succeeded;
+                if (!replacement.Superseded && !decode_failed && (!replacement.ProducerComplete || HasUnsubmittedTextureWork()))
                 {
                     continue;
                 }
@@ -6414,6 +7047,12 @@ namespace ZEngine::Rendering
                 if (assets)
                 {
                     std::lock_guard ingest_lock(assets->IngestMutex);
+                    if (assets->SourcesFrozenLocked())
+                    {
+                        // Keep the completed replacement for publication after
+                        // the retained worlds and their readers have drained.
+                        continue;
+                    }
                     std::lock_guard reload_lock(m_pending_texture_reload_mutex);
                     for (uint32_t index = 0; index < m_pending_texture_reload_count; ++index)
                     {
@@ -6423,8 +7062,12 @@ namespace ZEngine::Rendering
                             break;
                         }
                     }
+                    if (decode_failed && !replacement.Superseded)
+                    {
+                        ReportTextureReloadFailure(replacement.UUID, replacement.Expected);
+                    }
                     bool retire_previous = false;
-                    if (!replacement.Superseded && AssetManager::TryReplaceTexture(replacement.UUID, replacement.Expected, replacement.Replacement, &retire_previous))
+                    if (!replacement.Superseded && !decode_failed && AssetManager::TryReplaceTexture(replacement.UUID, replacement.Expected, replacement.Replacement, &retire_previous))
                     {
                         replacement.Retiring = retire_previous ? replacement.Expected : Textures::TextureHandle{};
                         ForgetTextureDecode(replacement.Replacement);
@@ -6458,7 +7101,12 @@ namespace ZEngine::Rendering
         }
         // Serialize capture with replacement publication; deletion must retire
         // the image whose mapping its deferred CPU patch will remove.
-        std::lock_guard                    ingest_lock(assets->IngestMutex);
+        std::lock_guard ingest_lock(assets->IngestMutex);
+        if (assets->SourcesFrozenLocked())
+        {
+            AssetManager::DeferTextureRelease(uuid);
+            return;
+        }
         // Captured before AssetManager::ReleaseTexture's deferred patch runs — that patch
         // erases the UUID→handle map entry, so the handle must be read now or it's lost.
         Rendering::Textures::TextureHandle handle = AssetManager::FindTextureHandle(uuid);
@@ -6801,6 +7449,11 @@ namespace ZEngine::Rendering
     {
         using namespace Rendering::Specifications;
 
+        TextureWriteScope write = {};
+        if (existing.Valid() && !TryBeginTextureWrite(&write))
+        {
+            return {};
+        }
         std::unique_lock<std::mutex> l(m_pending_mutex);
         if (existing.Valid() && !BeginTextureVersionWrite(existing))
         {
@@ -6839,6 +7492,7 @@ namespace ZEngine::Rendering
         }
 
         TextureSpecification spec{};
+        spec.IsAsset = true;
 
         if (is_environment_map)
         {

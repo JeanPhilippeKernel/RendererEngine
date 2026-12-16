@@ -24,6 +24,7 @@ namespace ZEngine::Controllers
         /// @brief Update the viewport screen rect used for self-contained hover detection.
         void                          SetViewportRect(float x0, float y0, float x1, float y1) override;
         void                          SetInputCapture(bool pointer_captured, bool keyboard_captured) override;
+        void                          ResetForInputTransition() override;
         /// @brief Reset to Idle and unlock cursor — call when the app loses focus.
         void                          ResumeEventProcessing() override;
         void                          PauseEventProcessing() override;
@@ -47,6 +48,7 @@ namespace ZEngine::Controllers
         bool                             m_input_enabled             = true;
         bool                             m_pointer_captured          = false;
         bool                             m_keyboard_captured         = false;
+        bool                             m_wait_for_neutral          = false;
         float                            m_vp[4]                     = {}; // viewport rect: x0, y0, x1, y1
         Rendering::Cameras::FlyCameraPtr m_camera                    = nullptr;
 

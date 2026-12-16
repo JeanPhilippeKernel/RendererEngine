@@ -14,6 +14,8 @@ namespace Tetragrama::Gizmo
         [[nodiscard]] bool Bound(const ZEngine::UI::ZUIContext* ctx) const;
         /// Exact physical owner only; an arbitrary active session is not a viewport drag.
         [[nodiscard]] bool OwnsPointerCapture(const EditorSession& session, const ZEngine::UI::ZUIContext* ctx) const;
+        /// Retire the physical owner after its authoring transaction was cancelled.
+        void               RetireCancelledInteraction(EditorSession& session, ZEngine::UI::ZUIContext* ctx);
         void               Invalidate();
         void               Unbind()
         {

@@ -57,6 +57,15 @@ namespace ZEngine::Windows
         return m_property.IsMinimized;
     }
 
+    void GameWindow::RequestRestore()
+    {
+        if (m_native_window && m_property.IsMinimized)
+        {
+            glfwRestoreWindow(m_native_window);
+            glfwFocusWindow(m_native_window);
+        }
+    }
+
     void GameWindow::SetTitle(Core::Containers::StringView title)
     {
         m_property.Title = title.data();
@@ -105,11 +114,9 @@ namespace ZEngine::Windows
         m_property.Title  = cfg.Title.c_str();
         m_property.VSync  = cfg.EnableVsync;
 
-#if defined(__APPLE__)
-        // GLFW otherwise tries to dlopen the release Vulkan loader name, while
-        // Debug builds link the debug loader directly.
+        // GLFW and the engine must use the same loader instance. Debug builds
+        // can link a differently named loader from the one GLFW would dlopen.
         glfwInitVulkanLoader(vkGetInstanceProcAddr);
-#endif
 
         int glfw_init = glfwInit();
         if (glfw_init == GLFW_FALSE)

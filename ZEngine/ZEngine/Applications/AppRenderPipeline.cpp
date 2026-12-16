@@ -20,6 +20,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <new>
 #include <utility>
 
 using namespace ZEngine::Core::Containers;
@@ -149,6 +150,14 @@ namespace ZEngine::Applications
             applied_sequence = state.ResizeSequence;
             return true;
         }
+        auto*                                 rrm     = Device && Device->RRM ? static_cast<Rendering::RenderResourceManager*>(Device->RRM) : nullptr;
+        Rendering::Scenes::PreparedSceneFrame initial = {};
+        if (rrm && state.SceneResources && rrm->GetPreparedSceneFrame(state.SceneResources, &initial) && initial.View.Captured)
+        {
+            // A prepared transition cannot fall back to allocating replacement
+            // targets while its exact bank is unavailable or has a stale extent.
+            return false;
+        }
         if (!ResizeRenderTarget(state.RenderTargetW, state.RenderTargetH))
         {
             return false;
@@ -176,6 +185,7 @@ namespace ZEngine::Applications
     bool AppRenderPipeline::BeginFrame()
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.BeginFrame");
+        PumpReturnViewRefresh();
         Device->FlushShaderReloadRequests();
         if (Device->PipelineStateCache)
         {
@@ -196,6 +206,7 @@ namespace ZEngine::Applications
             {
                 SceneRenderer->PollSceneEnvironmentPreparations();
             }
+            PumpReturnViewRefresh();
             return false;
         }
 
@@ -207,6 +218,7 @@ namespace ZEngine::Applications
         {
             SceneRenderer->PollSceneEnvironmentPreparations();
         }
+        PumpReturnViewRefresh();
         swapchain->FrameAsyncOperations.clear();
         swapchain->TraceSubmission = false;
         swapchain->CollectAsyncGPUOperations();
@@ -232,6 +244,82 @@ namespace ZEngine::Applications
         CurrentCmdBuf->Begin();
 
         return swapchain->IsFrameValid();
+    }
+
+    bool AppRenderPipeline::BeginReturnViewRefresh(Rendering::RenderResourceManager::SceneResourcePreparationId id, const Rendering::Scenes::SceneInitialView& view)
+    {
+        if (!id || !view.Captured || !view.Width || !view.Height || m_return_view_refresh_state.load(std::memory_order_acquire) != ReturnViewRefreshState::Idle)
+        {
+            return false;
+        }
+        m_return_view_refresh_id   = id;
+        m_return_view_refresh_view = view;
+        m_return_view_refresh_state.store(ReturnViewRefreshState::Queued, std::memory_order_release);
+        return true;
+    }
+
+    AppRenderPipeline::ReturnViewRefreshState AppRenderPipeline::PollReturnViewRefresh() const noexcept
+    {
+        return m_return_view_refresh_state.load(std::memory_order_acquire);
+    }
+
+    bool AppRenderPipeline::AcknowledgeReturnViewRefresh() noexcept
+    {
+        const auto state = m_return_view_refresh_state.load(std::memory_order_acquire);
+        if (state != ReturnViewRefreshState::Ready && state != ReturnViewRefreshState::Failed)
+        {
+            return false;
+        }
+        m_return_view_refresh_state.store(ReturnViewRefreshState::Idle, std::memory_order_release);
+        return true;
+    }
+
+    void AppRenderPipeline::DrainReturnViewRefreshAfterReadersJoined() noexcept
+    {
+        m_return_view_refresh_state.store(ReturnViewRefreshState::Idle, std::memory_order_release);
+        m_return_view_refresh_id   = {};
+        m_return_view_refresh_view = {};
+    }
+
+    void AppRenderPipeline::PumpReturnViewRefresh()
+    {
+        auto state = m_return_view_refresh_state.load(std::memory_order_acquire);
+        if (state != ReturnViewRefreshState::Queued && state != ReturnViewRefreshState::Preparing)
+        {
+            return;
+        }
+        auto* resources = Device && Device->RRM ? static_cast<Rendering::RenderResourceManager*>(Device->RRM) : nullptr;
+        if (!resources || !SceneRenderer)
+        {
+            m_return_view_refresh_state.store(ReturnViewRefreshState::Failed, std::memory_order_release);
+            return;
+        }
+        if (state == ReturnViewRefreshState::Queued)
+        {
+            const auto result = SceneRenderer->BeginSharedSceneViewRefresh(m_return_view_refresh_id, m_return_view_refresh_view);
+            if (result == Rendering::RenderResourceManager::SceneViewRefreshAdmission::Busy)
+            {
+                return;
+            }
+            if (result == Rendering::RenderResourceManager::SceneViewRefreshAdmission::Rejected)
+            {
+                m_return_view_refresh_state.store(ReturnViewRefreshState::Failed, std::memory_order_release);
+                return;
+            }
+            state = ReturnViewRefreshState::Preparing;
+            m_return_view_refresh_state.store(state, std::memory_order_release);
+        }
+        Rendering::RenderResourceManager::SceneResourcePreparationResult result = {};
+        if (!resources->PollSceneResourcePreparation(m_return_view_refresh_id, &result) || result.State == Rendering::RenderResourceManager::SceneResourcePreparationState::Failed || result.State == Rendering::RenderResourceManager::SceneResourcePreparationState::Releasing)
+        {
+            SceneRenderer->PollSceneEnvironmentPreparations();
+            m_return_view_refresh_state.store(ReturnViewRefreshState::Failed, std::memory_order_release);
+            return;
+        }
+        if (result.State == Rendering::RenderResourceManager::SceneResourcePreparationState::ResourcesRetained && result.Environment == Rendering::RenderResourceManager::SceneEnvironmentPreparationState::Ready)
+        {
+            m_return_view_refresh_state.store(ReturnViewRefreshState::Ready, std::memory_order_release);
+        }
     }
 
     void AppRenderPipeline::EndFrame()
@@ -289,8 +377,10 @@ namespace ZEngine::Applications
         {
             return; // Never draw a newly published scene with another world's sky.
         }
-        auto grid    = use_initial_frame ? initial_frame.Grid : scene.Grid;
-        grid.Enabled = grid.Enabled && (use_initial_view ? initial_frame.View.ShowGrid : state.ShowGrid);
+        auto*      capture           = m_authoring_capture.load(std::memory_order_acquire);
+        const bool capture_recording = capture && !use_initial_frame && capture->Start(state.AuthoringMaterialCapture, state.SceneGeneration);
+        auto       grid              = use_initial_frame ? initial_frame.Grid : scene.Grid;
+        grid.Enabled                 = grid.Enabled && (use_initial_view ? initial_frame.View.ShowGrid : state.ShowGrid);
         SceneRenderer->ApplyGridConfig(grid);
         Rendering::Renderers::GridLabelFrameData grid_labels = {};
         const auto                               view_width  = use_initial_view ? initial_frame.View.Width : state.RenderTargetW;
@@ -449,6 +539,10 @@ namespace ZEngine::Applications
                         prepared_frame_complete = false;
                         continue;
                     }
+                    if (capture_recording)
+                    {
+                        capture->Observe(sub.MaterialUUID, mat_idx);
+                    }
                     Rendering::Meshes::SubMeshAllocation alloc = {};
                     alloc.VertexOffset                         = vtx_base + sub.VertexOffset;
                     alloc.VertexCount                          = sub.VertexCount;
@@ -573,6 +667,10 @@ namespace ZEngine::Applications
         {
             CurrentCmdBuf = recorded;
         }
+        if (capture_recording && capture->EndRecording(prepared_frame_complete && recorded))
+        {
+            Device->SwapchainPtr->EnqueueRenderWorkSubmittedCallback(&AppRenderPipeline::OnAuthoringCaptureSubmitted, capture, &AppRenderPipeline::OnAuthoringCaptureCancelled);
+        }
         // A rejected graph leaves the acquired primary buffer open for the
         // presentation bridge, but is not a recorded first scene frame.
         if (state.SceneResources && prepared_frame_complete && recorded && Device->RRM)
@@ -594,6 +692,16 @@ namespace ZEngine::Applications
         const auto now               = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const bool expected_timeline = owner.Device && owner.Device->SwapchainPtr && owner.Device->SwapchainPtr->RenderTimeline == timeline;
         owner.m_scene_submissions.Record(owner.m_recorded_scene_generation, static_cast<uint64_t>(now), owner.m_recorded_scene_draw_count, expected_timeline ? timeline_value : 0);
+    }
+
+    void AppRenderPipeline::OnAuthoringCaptureSubmitted(void* context, Rendering::Primitives::Semaphore*, uint64_t)
+    {
+        static_cast<Rendering::Scenes::AuthoringFrameMaterialCapture*>(context)->SubmissionAccepted();
+    }
+
+    void AppRenderPipeline::OnAuthoringCaptureCancelled(void* context)
+    {
+        static_cast<Rendering::Scenes::AuthoringFrameMaterialCapture*>(context)->SubmissionCancelled();
     }
 
     void AppRenderPipeline::BeginOverlayFrame(float dt)
@@ -724,6 +832,7 @@ namespace ZEngine::Applications
         if (m_owner)
         {
             --m_owner->m_prepared_frame_count;
+            m_owner->m_frame_snapshot_sources[m_slot] = nullptr;
             m_owner->m_frame_resources[m_slot].Reset();
             m_owner->FrameStateSlots[m_slot].value.store(static_cast<uint32_t>(PayloadSlotState::Free), std::memory_order_release);
             m_owner = nullptr;
@@ -735,18 +844,34 @@ namespace ZEngine::Applications
         ZENGINE_VALIDATE_ASSERT(m_owner, "Cannot publish an empty prepared frame")
         auto* owner = std::exchange(m_owner, nullptr);
         --owner->m_prepared_frame_count;
+        owner->m_frame_snapshot_sources[m_slot] = nullptr;
         owner->FrameStateSequences[m_slot].value.store(owner->m_next_frame_state_sequence++, std::memory_order_relaxed);
         owner->FrameStateSlots[m_slot].value.store(static_cast<uint32_t>(PayloadSlotState::Ready), std::memory_order_release);
     }
 
-    bool AppRenderPipeline::PrepareFrameState(const RenderFrameState& state, const Rendering::Scenes::RenderScene* source_scene, PreparedFrameState* out)
+    bool AppRenderPipeline::PreparedFrameState::Rewrite(const RenderFrameState& state, const Rendering::Scenes::RenderScene* source_scene)
     {
-        constexpr uint32_t free_state    = static_cast<uint32_t>(PayloadSlotState::Free);
-        constexpr uint32_t ready_state   = static_cast<uint32_t>(PayloadSlotState::Ready);
-        constexpr uint32_t writing_state = static_cast<uint32_t>(PayloadSlotState::Writing);
+        if (!m_owner || m_slot >= MaxFrameStateBufferCount || m_owner->FrameStateSlots[m_slot].value.load(std::memory_order_acquire) != static_cast<uint32_t>(PayloadSlotState::Writing))
+        {
+            return false;
+        }
+        Rendering::RenderResourceManager::SceneResourceLease resources = {};
+        if (!m_owner->ValidateFrameState(state, source_scene, &resources))
+        {
+            return false;
+        }
+        m_owner->WriteFrameState(m_slot, state, source_scene, std::move(resources));
+        return true;
+    }
 
-        // Reject before claiming a slot: an invalid frame must not evict valid unread data.
-        if (!out || *out || m_next_frame_state_sequence >= std::numeric_limits<uint64_t>::max() - m_prepared_frame_count || !state.Gizmo.ValidCounts() || !state.Gizmo.ValidMeshLineGroups())
+    bool AppRenderPipeline::PreparedFrameState::Matches(const AppRenderPipeline& pipeline, const Rendering::Scenes::RenderScene* source, uint64_t generation, Rendering::RenderResourceManager::SceneResourcePreparationId resources) const noexcept
+    {
+        return m_owner == &pipeline && m_slot < MaxFrameStateBufferCount && pipeline.FrameStateSlots[m_slot].value.load(std::memory_order_acquire) == static_cast<uint32_t>(PayloadSlotState::Writing) && source && pipeline.m_frame_snapshot_sources[m_slot] == source && pipeline.FrameStates[m_slot].Scene.HasScene && pipeline.FrameStates[m_slot].SceneGeneration == generation && pipeline.FrameStates[m_slot].SceneResources == resources;
+    }
+
+    bool AppRenderPipeline::ValidateFrameState(const RenderFrameState& state, const Rendering::Scenes::RenderScene* source_scene, Rendering::RenderResourceManager::SceneResourceLease* output)
+    {
+        if (!output || *output || !state.Gizmo.ValidCounts() || !state.Gizmo.ValidMeshLineGroups())
         {
             return false;
         }
@@ -760,9 +885,7 @@ namespace ZEngine::Applications
             m_snapshot_capacity_reported = true;
             return false;
         }
-        m_snapshot_capacity_reported                                   = false;
-
-        Rendering::RenderResourceManager::SceneResourceLease resources = {};
+        m_snapshot_capacity_reported = false;
         if (state.SceneResources)
         {
             auto* rrm = Device ? static_cast<Rendering::RenderResourceManager*>(Device->RRM) : nullptr;
@@ -770,11 +893,59 @@ namespace ZEngine::Applications
             {
                 return false;
             }
-            resources = rrm->AcquireSceneResourceLease(state.SceneResources, state.SceneGeneration);
+            auto resources = rrm->AcquireSceneResourceLease(state.SceneResources, state.SceneGeneration);
             if (!resources)
             {
                 return false;
             }
+            *output = std::move(resources);
+        }
+        return true;
+    }
+
+    void AppRenderPipeline::WriteFrameState(uint32_t slot, const RenderFrameState& state, const Rendering::Scenes::RenderScene* source_scene, Rendering::RenderResourceManager::SceneResourceLease&& resources)
+    {
+        auto& destination              = FrameStates[slot];
+        m_frame_resources[slot]        = std::move(resources);
+        m_frame_snapshot_sources[slot] = source_scene;
+        destination                    = state;
+        destination.Scene              = {};
+        if (source_scene)
+        {
+            auto*          instances = m_frame_instances[slot];
+            const uint32_t count     = static_cast<uint32_t>(source_scene->Instances.size());
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const auto& source = source_scene->Instances[i];
+                std::construct_at(instances + i, Rendering::Scenes::SceneDrawInstance{source.Transform, source.MeshUUID, source.Entity});
+            }
+            destination.Scene.Instances     = instances;
+            destination.Scene.InstanceCount = count;
+            destination.Scene.Lights        = source_scene->PendingLights;
+            destination.Scene.Grid          = source_scene->Grid;
+            destination.Scene.Grid.Enabled  = source_scene->Grid.Enabled && state.ShowGrid;
+            destination.Scene.HasScene      = true;
+            destination.Sky                 = source_scene->Sky;
+            destination.CelestialLight      = source_scene->CelestialLight;
+            destination.SkyRevision         = source_scene->SkyRevision.value.load(std::memory_order_acquire);
+        }
+    }
+
+    bool AppRenderPipeline::PrepareFrameState(const RenderFrameState& state, const Rendering::Scenes::RenderScene* source_scene, PreparedFrameState* out)
+    {
+        constexpr uint32_t free_state    = static_cast<uint32_t>(PayloadSlotState::Free);
+        constexpr uint32_t ready_state   = static_cast<uint32_t>(PayloadSlotState::Ready);
+        constexpr uint32_t writing_state = static_cast<uint32_t>(PayloadSlotState::Writing);
+
+        // Reject before claiming a slot: an invalid frame must not evict valid unread data.
+        if (!out || *out || m_next_frame_state_sequence >= std::numeric_limits<uint64_t>::max() - m_prepared_frame_count)
+        {
+            return false;
+        }
+        Rendering::RenderResourceManager::SceneResourceLease resources = {};
+        if (!ValidateFrameState(state, source_scene, &resources))
+        {
+            return false;
         }
 
         // Prefer a free slot, then replace the oldest unread state.
@@ -810,31 +981,7 @@ namespace ZEngine::Applications
             return false;
         }
 
-        auto& destination                = FrameStates[selected_slot];
-        m_frame_resources[selected_slot] = std::move(resources);
-        destination                      = state;
-        // Source access is exclusively main-thread, after hierarchy/light synchronization.
-        // The render consumer sees no borrowed scene, even when that source is later destroyed.
-        destination.Scene                = {};
-        if (source_scene)
-        {
-            auto*          instances = m_frame_instances[selected_slot];
-            const uint32_t count     = static_cast<uint32_t>(instance_count);
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                const auto& source = source_scene->Instances[i];
-                std::construct_at(instances + i, Rendering::Scenes::SceneDrawInstance{source.Transform, source.MeshUUID, source.Entity});
-            }
-            destination.Scene.Instances     = instances;
-            destination.Scene.InstanceCount = count;
-            destination.Scene.Lights        = source_scene->PendingLights;
-            destination.Scene.Grid          = source_scene->Grid;
-            destination.Scene.Grid.Enabled  = source_scene->Grid.Enabled && state.ShowGrid;
-            destination.Scene.HasScene      = true;
-            destination.Sky                 = source_scene->Sky;
-            destination.CelestialLight      = source_scene->CelestialLight;
-            destination.SkyRevision         = source_scene->SkyRevision.value.load(std::memory_order_acquire);
-        }
+        WriteFrameState(selected_slot, state, source_scene, std::move(resources));
         ++m_prepared_frame_count;
         out->m_owner = this;
         out->m_slot  = selected_slot;
@@ -926,6 +1073,7 @@ namespace ZEngine::Applications
     void AppRenderPipeline::ReleaseSceneResourceFramesAfterReadersJoined()
     {
         ZENGINE_VALIDATE_ASSERT(m_prepared_frame_count == 0, "Unpublished frame reservation survived shutdown")
+        DrainAuthoringMaterialCaptureAfterReadersJoined();
         if (SceneRenderer)
         {
             SceneRenderer->ReleaseSceneResourceBindingsAfterReadersJoined();
@@ -933,6 +1081,47 @@ namespace ZEngine::Applications
         for (auto& resources : m_frame_resources)
         {
             resources.Reset();
+        }
+    }
+
+    bool AppRenderPipeline::BeginAuthoringMaterialCapture(Rendering::RenderResourceManager& resources, Rendering::RenderResourceManager::SceneResourcePreparationId target, uint64_t generation, std::span<const Rendering::Meshes::RetainedMaterialBinding> expected, uint64_t* ticket)
+    {
+        if (!Device || Device->RRM != &resources)
+        {
+            return false;
+        }
+        if (!m_authoring_capture_owner)
+        {
+            m_authoring_capture_owner.reset(new (std::nothrow) Rendering::Scenes::AuthoringFrameMaterialCapture());
+            if (!m_authoring_capture_owner)
+            {
+                return false;
+            }
+            m_authoring_capture.store(m_authoring_capture_owner.get(), std::memory_order_release);
+        }
+        return m_authoring_capture_owner->Begin(resources, target, generation, expected, ticket);
+    }
+
+    bool AppRenderPipeline::CancelAuthoringMaterialCapture(uint64_t ticket) noexcept
+    {
+        return m_authoring_capture_owner && m_authoring_capture_owner->Cancel(ticket);
+    }
+
+    bool AppRenderPipeline::PollAuthoringMaterialCapture(uint64_t ticket, Rendering::Scenes::AuthoringFrameMaterialCapture::Outcome* output) const noexcept
+    {
+        return m_authoring_capture_owner && m_authoring_capture_owner->Poll(ticket, output);
+    }
+
+    bool AppRenderPipeline::AcknowledgeAuthoringMaterialCapture(uint64_t ticket) noexcept
+    {
+        return m_authoring_capture_owner && m_authoring_capture_owner->Acknowledge(ticket);
+    }
+
+    void AppRenderPipeline::DrainAuthoringMaterialCaptureAfterReadersJoined() noexcept
+    {
+        if (m_authoring_capture_owner)
+        {
+            m_authoring_capture_owner->DrainAfterReadersJoined();
         }
     }
 

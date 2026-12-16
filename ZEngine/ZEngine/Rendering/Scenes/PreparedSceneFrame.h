@@ -23,6 +23,53 @@ namespace ZEngine::Rendering::Scenes
         Renderers::GridLabelFontSnapshot GridLabelFont  = {};
     };
 
+    /// The initial camera buffer is immutable, so a later mailbox snapshot
+    /// must describe the same camera and drawable as the prepared bundle.
+    inline bool MatchesPreparedView(const SceneInitialView& prepared, const Cameras::CameraFrameData& camera, uint32_t width, uint32_t height, uint64_t resize_sequence) noexcept
+    {
+        if (!prepared.Captured || prepared.Width != width || prepared.Height != height || prepared.ResizeSequence != resize_sequence || prepared.Camera.ProjectionType != camera.ProjectionType || prepared.Camera.UsesReverseZ != camera.UsesReverseZ || !(prepared.Camera.Position == camera.Position))
+        {
+            return false;
+        }
+        for (size_t row = 0; row < 4; ++row)
+        {
+            for (size_t column = 0; column < 4; ++column)
+            {
+                if (prepared.Camera.View(row, column) != camera.View(row, column) || prepared.Camera.Projection(row, column) != camera.Projection(row, column))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    inline bool MatchesPreparedPresentation(const SceneInitialView& prepared, const SceneInitialView& current) noexcept
+    {
+        if (!current.Captured || !MatchesPreparedView(prepared, current.Camera, current.Width, current.Height, current.ResizeSequence) || prepared.ShowGrid != current.ShowGrid)
+        {
+            return false;
+        }
+        if (!current.ShowGrid)
+        {
+            return true;
+        }
+        const auto& first  = prepared.GridLabelFont;
+        const auto& second = current.GridLabelFont;
+        if (first.Atlas != second.Atlas || first.LogicalViewportHeight != second.LogicalViewportHeight)
+        {
+            return false;
+        }
+        for (size_t i = 0; i < first.Glyphs.size(); ++i)
+        {
+            if (!(first.Glyphs[i].UV == second.Glyphs[i].UV) || !(first.Glyphs[i].Size == second.Glyphs[i].Size))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Camera-independent draw expansion from exact retained resource versions.
     /// Pick-request association and transparent ordering remain presentation data.
     struct PreparedSceneDraw

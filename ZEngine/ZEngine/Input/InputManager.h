@@ -53,14 +53,22 @@ namespace ZEngine::Input
         float                   GetScrollDelta() const;   // scroll wheel Y this frame
 
         const InputFrame&       GetCurrentFrame() const;
+        [[nodiscard]] uint64_t  Revision() const noexcept
+        {
+            return m_revision;
+        }
+        /// Mixed scroll/held axes cannot preserve impulse semantics across fixed steps.
+        [[nodiscard]] bool CanRouteRuntimeActions() const noexcept;
 
     private:
         static uint32_t               FNV32(const char* str);
+        void                          BumpRevision() noexcept;
 
         Core::Memory::ArenaAllocator* m_arena                     = nullptr;
         InputAction*                  m_actions                   = nullptr;
         uint32_t                      m_max_actions               = 0;
         uint32_t                      m_action_count              = 0;
+        uint64_t                      m_revision                  = 0;
 
         InputFrame                    m_current                   = {};
         InputFrame                    m_prev                      = {};

@@ -2,11 +2,58 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace ZEngine::Rendering::Scenes
 {
+    SkyEnvironment::SnapshotPin::~SnapshotPin()
+    {
+        Reset();
+    }
+
+    SkyEnvironment::SnapshotPin::SnapshotPin(SnapshotPin&& other) noexcept : m_owner(std::exchange(other.m_owner, nullptr)), m_slot(other.m_slot), m_snapshot_revision(other.m_snapshot_revision), m_config(other.m_config), m_celestial_light(other.m_celestial_light) {}
+
+    SkyEnvironment::SnapshotPin& SkyEnvironment::SnapshotPin::operator=(SnapshotPin&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            m_owner             = std::exchange(other.m_owner, nullptr);
+            m_slot              = other.m_slot;
+            m_snapshot_revision = other.m_snapshot_revision;
+            m_config            = other.m_config;
+            m_celestial_light   = other.m_celestial_light;
+        }
+        return *this;
+    }
+
+    const SkyEnvironmentSnapshot* SkyEnvironment::SnapshotPin::Get() const noexcept
+    {
+        if (!m_owner || m_slot >= MaxSnapshots)
+        {
+            return nullptr;
+        }
+        const auto& snapshot = m_owner->m_snapshots[m_slot];
+        return snapshot.PinCount && snapshot.Revision == m_snapshot_revision ? &snapshot : nullptr;
+    }
+
+    void SkyEnvironment::SnapshotPin::Reset() noexcept
+    {
+        if (!m_owner)
+        {
+            return;
+        }
+        auto* owner = std::exchange(m_owner, nullptr);
+        ZENGINE_VALIDATE_ASSERT(m_slot < MaxSnapshots && owner->m_snapshots[m_slot].Revision == m_snapshot_revision && owner->m_snapshots[m_slot].PinCount && owner->m_snapshot_pin_count, "Retained sky pin outlived its environment snapshot")
+        --owner->m_snapshots[m_slot].PinCount;
+        --owner->m_snapshot_pin_count;
+        m_slot              = MaxSnapshots;
+        m_snapshot_revision = 0;
+    }
+
     void SkyEnvironment::Initialize(Textures::TextureHandle fallback_source, const EnvironmentLightingResources& fallback_lighting, const EnvironmentLightingBakeSettings& bake_settings)
     {
+        ZENGINE_VALIDATE_ASSERT(m_snapshot_pin_count == 0, "Retained sky pins must be released before environment initialization")
         *this                         = {};
         m_bake_settings               = bake_settings.IsValid() ? bake_settings : ResolveEnvironmentLightingQuality(EnvironmentLightingQualityTier::Standard);
         m_snapshots[0].SourceRadiance = fallback_source;
@@ -69,7 +116,9 @@ namespace ZEngine::Rendering::Scenes
         if (revision == m_latest_revision && (!is_hdri || (m_bake_config.IsHDRI() && m_bake_config.EnvironmentMap == sanitized.EnvironmentMap && m_bake_hdri_source_hash == hdri_source_hash && m_bake_hdri_artifact_ready == hdri_artifact_ready)))
             return false;
 
-        const bool previous_request_was_deferred = m_defer_publication;
+        const bool  previous_request_was_deferred = m_defer_publication;
+        const auto* published                     = GetPublishedSnapshot();
+        const bool  reuse_published               = publication == SkyEnvironmentPublication::Explicit && sanitized.IsAtmosphere() && !previous_request_was_deferred && !m_has_pending_request && !m_has_active_bake && inputs_valid && m_state == SkyEnvironmentState::Ready && published && published->ExplicitBakeVerified && !published->Retired && published->Config == sanitized && published->CelestialLight.Matches(celestial_light) && published->Lighting.BakeSettings.Matches(resolved_bake_settings);
         RetirePreparedSnapshot();
         m_defer_publication         = publication == SkyEnvironmentPublication::Explicit;
         m_requested_config          = sanitized;
@@ -79,6 +128,23 @@ namespace ZEngine::Rendering::Scenes
         {
             m_presentation_config          = m_requested_config;
             m_presentation_celestial_light = m_requested_celestial_light;
+        }
+
+        if (reuse_published)
+        {
+            // The prepared request has its own revision, while the immutable
+            // resource snapshot keeps its original identity and frame pins.
+            m_prepared_slot            = m_published_slot;
+            m_prepared_revision        = revision;
+            m_latest_bake_revision     = revision;
+            m_bake_config              = sanitized;
+            m_bake_celestial_light     = celestial_light;
+            m_bake_hdri_source_hash    = 0;
+            m_bake_hdri_artifact_ready = true;
+            m_bake_inputs_valid        = true;
+            m_bake_settings            = resolved_bake_settings;
+            m_state                    = SkyEnvironmentState::Ready;
+            return true;
         }
 
         // SkySphere is presentation-only. It deliberately uses the permanent
@@ -395,6 +461,7 @@ namespace ZEngine::Rendering::Scenes
         published.Revision                = revision;
         published.MemoryBytes             = completed_memory_bytes;
         published.State                   = SkyEnvironmentState::Ready;
+        published.ExplicitBakeVerified    = explicit_bake && explicit_resources_valid;
         m_state                           = SkyEnvironmentState::Ready;
         if (m_defer_publication)
         {
@@ -413,6 +480,67 @@ namespace ZEngine::Rendering::Scenes
             return nullptr;
         }
         return &m_snapshots[m_prepared_slot];
+    }
+
+    bool SkyEnvironment::PinPrepared(uint64_t revision, SnapshotPin* output) noexcept
+    {
+        auto* snapshot = GetPreparedSnapshot(revision);
+        if (!snapshot || !output || *output || snapshot->PinCount == UINT32_MAX || m_snapshot_pin_count == UINT32_MAX)
+        {
+            return false;
+        }
+        ++m_snapshots[m_prepared_slot].PinCount;
+        ++m_snapshot_pin_count;
+        output->m_owner             = this;
+        output->m_slot              = m_prepared_slot;
+        output->m_snapshot_revision = snapshot->Revision;
+        output->m_config            = m_requested_config;
+        output->m_celestial_light   = m_requested_celestial_light;
+        return true;
+    }
+
+    bool SkyEnvironment::ActivateRetained(const SnapshotPin& pin, uint64_t revision) noexcept
+    {
+        const auto* retained = pin.Get();
+        if (!retained || pin.m_owner != this || !revision || revision <= m_latest_revision)
+        {
+            return false;
+        }
+        RetirePreparedSnapshot();
+        auto& previous = m_snapshots[m_published_slot];
+        if (!previous.IsFallback && m_published_slot != pin.m_slot)
+        {
+            previous.Retired = true;
+        }
+        auto& selected     = m_snapshots[pin.m_slot];
+        selected.Retired   = false;
+        m_published_slot   = pin.m_slot;
+        m_requested_config = m_presentation_config = pin.m_config;
+        m_requested_celestial_light = m_presentation_celestial_light = pin.m_celestial_light;
+        m_latest_revision                                            = revision;
+        m_pending_request                                            = {};
+        m_has_pending_request                                        = false;
+        if (selected.ExplicitBakeVerified && selected.Config.IsAtmosphere() && selected.Config == pin.m_config && selected.CelestialLight.Matches(pin.m_celestial_light))
+        {
+            // Keep the restored resource's source identity, while the new
+            // revision still makes any older in-flight runtime bake stale.
+            m_latest_bake_revision     = revision;
+            m_bake_config              = selected.Config;
+            m_bake_celestial_light     = selected.CelestialLight;
+            m_bake_hdri_source_hash    = 0;
+            m_bake_hdri_artifact_ready = true;
+            m_bake_inputs_valid        = true;
+            m_bake_settings            = selected.Lighting.BakeSettings;
+        }
+        else
+        {
+            m_latest_bake_revision = 0;
+            m_bake_inputs_valid    = false;
+            m_bake_config.Mode     = static_cast<SkyMode>(UINT8_MAX);
+        }
+        m_defer_publication = false;
+        m_state             = selected.State;
+        return true;
     }
 
     bool SkyEnvironment::ActivatePrepared(uint64_t revision)
@@ -467,8 +595,10 @@ namespace ZEngine::Rendering::Scenes
             return nullptr;
 
         SkyEnvironmentSnapshot& snapshot = m_snapshots[m_published_slot];
-        if (!snapshot.SourceRadiance.Valid())
+        if (!snapshot.SourceRadiance.Valid() || snapshot.PinCount == UINT32_MAX)
+        {
             return nullptr;
+        }
 
         const uint32_t pin_index     = (m_frame_pin_head + m_frame_pin_count) % MaxPendingFramePins;
         m_frame_pin_slots[pin_index] = static_cast<uint16_t>(m_published_slot);
@@ -485,6 +615,18 @@ namespace ZEngine::Rendering::Scenes
     void SkyEnvironment::ReleaseCancelledFrame()
     {
         ReleaseNextFramePin(0);
+    }
+
+    bool SkyEnvironment::HasUnpinnedRetiredSnapshot() const noexcept
+    {
+        for (const auto& snapshot : m_snapshots)
+        {
+            if (snapshot.Retired && !snapshot.IsFallback && snapshot.PinCount == 0)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool SkyEnvironment::TakeRetiredSnapshot(uint64_t completed_timeline_value, SkyEnvironmentResources& out_resources)
@@ -508,6 +650,7 @@ namespace ZEngine::Rendering::Scenes
 
     SkyEnvironmentResources SkyEnvironment::Shutdown()
     {
+        ZENGINE_VALIDATE_ASSERT(m_snapshot_pin_count == 0, "Retained sky pins must be released before environment shutdown")
         RetirePreparedSnapshot();
         m_defer_publication = false;
         while (m_frame_pin_count > 0)

@@ -51,7 +51,7 @@ namespace Tetragrama::Components::Chrome
         ZUIEndRow(ctx); // row
     }
 
-    ToolbarResult BuildMainToolbar(ZUIContext* ctx)
+    ToolbarResult BuildMainToolbar(ZUIContext* ctx, const ToolbarPlayState& play)
     {
         ToolbarResult result = {};
         ZUIBox*       bar    = ZUIBeginRow(ctx, "##main_toolbar", ZFill(), ZPx(kToolbarH));
@@ -86,11 +86,17 @@ namespace Tetragrama::Components::Chrome
         Divider(ctx, "##tb_div1");
         {
             const float green[4] = ZUI_TOKEN(ZEngine::UI::Tokens::AccentGreen);
-            ToolbarButton(ctx, "##tb_play", ZUIIcon::Play, nullptr, false, green);
+            result.Play          = Clicked(ToolbarButton(ctx, "##tb_play", ZUIIcon::Play, nullptr, false, green, !play.CanPlay));
         }
-        ToolbarButton(ctx, "##tb_pause", ZUIIcon::Pause, nullptr, false, nullptr, true);
-        ToolbarButton(ctx, "##tb_stop", ZUIIcon::Square, nullptr, false, nullptr, true);
-        ToolbarButton(ctx, "##tb_more", ZUIIcon::ChevronDown, nullptr, false);
+        result.Pause = Clicked(ToolbarButton(ctx, "##tb_pause", ZUIIcon::Pause, nullptr, false, nullptr, !play.CanPause));
+        result.Stop  = Clicked(ToolbarButton(ctx, "##tb_stop", ZUIIcon::Square, nullptr, false, nullptr, !play.CanStop));
+        result.Step  = Clicked(ToolbarButton(ctx, "##tb_step", ZUIIcon::ChevronRight, "Step", false, nullptr, !play.CanStep));
+        ZUILabelTight(ctx, play.Label, ctx->Theme.TextDim, ZUIFontSize::Body);
+        if (play.Error && play.Error[0])
+        {
+            const auto signal = ToolbarButton(ctx, "##tb_play_error", ZUIIcon::TriangleAlert, nullptr, false);
+            ZUISetTooltip(ctx, signal, play.Error);
+        }
         Spacer(ctx, "##tb_fill");
         if (Clicked(ToolbarButton(ctx, "##tb_settings", ZUIIcon::Settings, "Settings", false)))
             result.OpenSettings = true;

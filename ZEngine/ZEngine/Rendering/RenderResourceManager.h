@@ -16,6 +16,7 @@
 #include <ZEngine/Rendering/EnvironmentLighting.h>
 #include <ZEngine/Rendering/GeometryPool.h>
 #include <ZEngine/Rendering/GeometryStreamingManager.h>
+#include <ZEngine/Rendering/Meshes/RetainedMaterialBinding.h>
 #include <ZEngine/Rendering/Pools/CommandPool.h>
 #include <ZEngine/Rendering/Primitives/Semaphore.h>
 #include <ZEngine/Rendering/RenderHandle.h>
@@ -74,9 +75,9 @@ namespace ZEngine::Rendering
     // THREAD SAFETY:
     //   Initialize / Shutdown       — main thread, once at startup/teardown
     //   BeginFrame                  — render thread only
-    //   OnAssetReady callback       — asset/import thread; mesh only (protected by m_pending_mutex)
-    //   OnAssetStale callback       — asset/import thread; mesh only, ScheduleSwap protected
-    //                                 by m_pending_swap_mutex. Textures are triggered via
+    //   OnAssetReady callback       — asset/import thread; mesh uploads and swaps are queued
+    //   OnAssetStale callback       — asset/import thread; validates existing mesh bindings
+    //                                 Textures are triggered via
     //                                 TextureImporter/ImportCoordinator, not this callback.
     //   OnAssetRemoved callback     — asset/import thread; textures only, via ReleaseTexture
     //   ScheduleTextureReload       — any thread; protected by m_pending_texture_reload_mutex
@@ -151,11 +152,12 @@ namespace ZEngine::Rendering
         /// metadata. No material/texture/descriptor/pipeline version is retained.
         struct MeshGeometrySnapshot
         {
-            GeometryRegion          Region       = {};
-            uint64_t                Version      = 0;
-            uint32_t                VertexCount  = 0;
-            uint32_t                IndexCount   = 0;
-            const MeshDrawMetadata* DrawMetadata = nullptr;
+            GeometryRegion          Region           = {};
+            uint64_t                Version          = 0;
+            uint32_t                VertexCount      = 0;
+            uint32_t                IndexCount       = 0;
+            const MeshDrawMetadata* DrawMetadata     = nullptr;
+            uint64_t                SourceCpuVersion = 0;
 
             uint32_t                VertexOffset() const
             {
@@ -198,6 +200,54 @@ namespace ZEngine::Rendering
         static constexpr uint32_t TextureVersionCapacity = 8192;
         static constexpr uint32_t TextureRetirementSlice = 16;
 
+        /// Short CPU-side write admission. The owner must keep it through the
+        /// whole mutation or until an asynchronous producer has been recorded.
+        class TextureWriteScope final
+        {
+        public:
+            TextureWriteScope() = default;
+            ~TextureWriteScope();
+            TextureWriteScope(const TextureWriteScope&)            = delete;
+            TextureWriteScope& operator=(const TextureWriteScope&) = delete;
+            TextureWriteScope(TextureWriteScope&&) noexcept;
+            TextureWriteScope& operator=(TextureWriteScope&&) noexcept;
+            explicit           operator bool() const noexcept
+            {
+                return m_owner != nullptr;
+            }
+            void Reset() noexcept;
+
+        private:
+            friend class RenderResourceManager;
+            RenderResourceManager* m_owner = nullptr;
+        };
+
+        /// Exclusive admission freeze; does not by itself prove GPU completion.
+        class TextureWriterPause final
+        {
+        public:
+            TextureWriterPause() = default;
+            ~TextureWriterPause();
+            TextureWriterPause(const TextureWriterPause&)            = delete;
+            TextureWriterPause& operator=(const TextureWriterPause&) = delete;
+            TextureWriterPause(TextureWriterPause&&) noexcept;
+            TextureWriterPause& operator=(TextureWriterPause&&) noexcept;
+            explicit            operator bool() const noexcept
+            {
+                return m_owner != nullptr;
+            }
+            void Reset() noexcept;
+
+        private:
+            friend class RenderResourceManager;
+            RenderResourceManager* m_owner = nullptr;
+        };
+        [[nodiscard]] bool TryBeginTextureWrite(TextureWriteScope* output) noexcept;
+        [[nodiscard]] bool TryPauseTextureWriters(TextureWriterPause* output) noexcept;
+        /// Called before a direct command-buffer write whose completion is not
+        /// tracked by the streaming producer; authoring capture rejects it.
+        void               MarkUntrackedTextureWrite(Textures::TextureHandle handle) noexcept;
+
         struct TextureVersionSnapshot
         {
             Textures::TextureHandle                 Handle  = {};
@@ -235,8 +285,9 @@ namespace ZEngine::Rendering
 
         struct MaterialVersionSnapshot
         {
-            Meshes::MeshMaterial Material = {};
-            uint64_t             Version  = 0;
+            Meshes::MeshMaterial Material         = {};
+            uint64_t             Version          = 0;
+            uint64_t             SourceCpuVersion = 0;
         };
 
         /// Caller-owned fixed storage: copied shader values plus up to five
@@ -267,10 +318,14 @@ namespace ZEngine::Rendering
 
         private:
             friend class RenderResourceManager;
-            MaterialVersionSnapshot m_snapshot               = {};
-            TextureVersionPin       m_textures[5]            = {};
-            uint64_t                m_descriptor_versions[5] = {};
-            bool                    m_descriptors_required   = false;
+            RenderResourceManager*  m_owner                   = nullptr;
+            uuids::uuid             m_source_uuid             = {};
+            MaterialVersionSnapshot m_snapshot                = {};
+            TextureVersionPin       m_textures[5]             = {};
+            uint64_t                m_descriptor_versions[5]  = {};
+            bool                    m_descriptors_required    = false;
+            bool                    m_authoring_frame_capture = false;
+            bool                    m_quiesced_capture        = false;
         };
 
         enum class MaterialVersionPolicy : uint8_t
@@ -394,6 +449,19 @@ namespace ZEngine::Rendering
         /// RequiredSceneBindings validates authored texture identities under the
         /// cache lock and rejects debug fallbacks before retaining any GPU map.
         MaterialVersionPin                        PinMaterialVersion(const uuids::uuid& uuid, MaterialVersionPolicy policy = MaterialVersionPolicy::ExistingBindings, MaterialVersionError* error = nullptr);
+        /// Render-owner capture at an externally established authoring boundary.
+        /// On success the exact images remain immutable while the pin is held.
+        /// The caller must quiesce the authoring binding and texture writers;
+        /// capturing later does not prove what an earlier editor frame displayed.
+        [[nodiscard]] bool                        CaptureRetainedMaterialVersion(const Meshes::RetainedMaterialBinding& expected, MaterialVersionPin* output);
+        /// Requires a held writer pause and completed, tracked image producers.
+        /// The resulting pin keeps its images immutable after the pause ends.
+        [[nodiscard]] bool                        CaptureQuiescedMaterialVersion(const Meshes::RetainedMaterialBinding& expected, MaterialVersionPin* output);
+        /// Capture an entry actually admitted to an authoring frame. The render
+        /// owner supplies that draw's frame index while its frame pin is live.
+        /// Refuses unless its values and exact images match the quiesced pin;
+        /// the caller still owns authoring-frame/world synchronization.
+        [[nodiscard]] bool                        CaptureRetainedFrameMaterialVersion(uint32_t frame_index, const Meshes::RetainedMaterialBinding& expected, const MaterialVersionPin& quiesced, MaterialVersionPin* output);
         /// Render-owner preparation from explicit texture pins, in shader map
         /// order. Each nonempty map must match a pin from this manager. Ready
         /// requires the exact graphics acquire and current descriptor versions;
@@ -425,6 +493,32 @@ namespace ZEngine::Rendering
         static constexpr uint32_t                 SceneMaterialCapacity            = 4096;
         static constexpr uint32_t                 SceneCookedTextureCapacity       = TextureVersionCapacity;
         static constexpr uint32_t                 SceneDrawCapacity                = Scenes::SceneData::MAX_DRAW_COMMANDS;
+
+        /// Main-producer-owned reservation of one otherwise unused preparation slot.
+        /// The manager must outlive the token, and tokens must be reset or
+        /// consumed before shutdown, after producer work has stopped.
+        /// This reserves no GPU allocations, descriptors, or scene payloads.
+        class ScenePreparationSlotReservation final
+        {
+        public:
+            ScenePreparationSlotReservation() = default;
+            ~ScenePreparationSlotReservation();
+            ScenePreparationSlotReservation(const ScenePreparationSlotReservation&)            = delete;
+            ScenePreparationSlotReservation& operator=(const ScenePreparationSlotReservation&) = delete;
+            ScenePreparationSlotReservation(ScenePreparationSlotReservation&&) noexcept;
+            ScenePreparationSlotReservation& operator=(ScenePreparationSlotReservation&&) noexcept;
+            explicit                         operator bool() const noexcept
+            {
+                return m_owner != nullptr;
+            }
+            void Reset() noexcept;
+
+        private:
+            friend class RenderResourceManager;
+            RenderResourceManager* m_owner = nullptr;
+            uint32_t               m_slot  = UINT32_MAX;
+        };
+        [[nodiscard]] bool TryReserveScenePreparationSlot(ScenePreparationSlotReservation* output) noexcept;
 
         /// Main-producer input copied into fixed request storage at admission.
         /// The span is never borrowed by render-owner preparation.
@@ -502,6 +596,7 @@ namespace ZEngine::Rendering
             DrawCapacity,
             InitialBufferAllocation,
             InitialBufferWrite,
+            CpuAssetVersionMismatch,
         };
         enum class SceneEnvironmentPreparationState : uint8_t
         {
@@ -514,9 +609,12 @@ namespace ZEngine::Rendering
         };
         struct SceneEnvironmentInput
         {
-            Scenes::SkyConfig         Sky            = {};
-            Scenes::SkyCelestialLight CelestialLight = {};
-            uint64_t                  SkyRevision    = 0;
+            Scenes::SkyConfig          Sky            = {};
+            Scenes::SkyCelestialLight  CelestialLight = {};
+            uint64_t                   SkyRevision    = 0;
+            /// Optional exact prepared source for a retained return environment.
+            /// The source owner must remain alive until the renderer claims it.
+            SceneResourcePreparationId SharedSource   = {};
         };
         struct SceneEnvironmentPreparation
         {
@@ -551,6 +649,13 @@ namespace ZEngine::Rendering
             uint32_t                         InitialDrawCount       = 0;
         };
 
+        enum class SceneViewRefreshAdmission : uint8_t
+        {
+            Accepted,
+            Busy,
+            Rejected,
+        };
+
         /// Single main-thread producer. Copies sorted, unique, non-nil UUIDs into
         /// fixed storage. Request identities come from SceneLoads and must never
         /// be reused. Admission failure changes neither out nor earlier work.
@@ -565,8 +670,26 @@ namespace ZEngine::Rendering
         /// Optional initial-frame input is copied before queuing, then expanded
         /// from retained metadata/material reservations under the same slice
         /// budget. Draw overflow/invalid ranges fail before resource readiness.
+        /// When supplied, CPU identities are copied in mesh order and each
+        /// retained GPU geometry must have been uploaded from that exact version.
+        /// A reserved slot, when supplied, is consumed only on success; refusal
+        /// leaves the reservation available to its producer for a later retry.
         /// GeometryOnly preserves the narrow upload-readiness contract.
-        bool               PrepareSceneResources(ECS::SceneRequestId request, uint64_t expected_generation, std::span<const uuids::uuid> meshes, SceneResourcePreparationId* out, ScenePreparationContent content = ScenePreparationContent::GeometryOnly, const SceneEnvironmentInput* environment = nullptr, const SceneInitialFrameInput* initial_frame = nullptr, bool defer_instances = false, const Managers::CookedCpuAssetSet* cooked = nullptr);
+        bool PrepareSceneResources(
+            ECS::SceneRequestId                              request,
+            uint64_t                                         expected_generation,
+            std::span<const uuids::uuid>                     meshes,
+            SceneResourcePreparationId*                      out,
+            ScenePreparationContent                          content                    = ScenePreparationContent::GeometryOnly,
+            const SceneEnvironmentInput*                     environment                = nullptr,
+            const SceneInitialFrameInput*                    initial_frame              = nullptr,
+            bool                                             defer_instances            = false,
+            const Managers::CookedCpuAssetSet*               cooked                     = nullptr,
+            std::span<const uint64_t>                        expected_cpu_versions      = {},
+            std::span<const Meshes::RetainedMaterialBinding> expected_materials         = {},
+            bool                                             check_expected_materials   = false,
+            bool                                             collect_captured_materials = false,
+            ScenePreparationSlotReservation*                 reserved_slot              = nullptr);
         [[nodiscard]] bool SceneResourceAdmissionSealed() const noexcept
         {
             return m_scene_resources_sealed.load(std::memory_order_acquire);
@@ -574,56 +697,74 @@ namespace ZEngine::Rendering
         /// Render-owner collection, serialized with admission, instance copying,
         /// cancellation and release. Each call retains one verified version;
         /// Finish queues the complete candidate for ordinary sliced preparation.
-        [[nodiscard]] bool            AppendCookedSceneMesh(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, const CookedMeshVersion&);
-        [[nodiscard]] bool            AppendCookedSceneMaterial(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, const Materials::CookedMaterialVersion&);
+        [[nodiscard]] bool                      AppendCookedSceneMesh(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, const CookedMeshVersion&);
+        [[nodiscard]] bool                      AppendCookedSceneMaterial(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, const Materials::CookedMaterialVersion&);
+        /// Render-owner collection of frame captures, in expected UUID order.
+        /// Admission, instance copying, cancellation and collection must be
+        /// externally serialized. The scene owns a clone after success. Finish
+        /// only after all instance batches and expected materials have arrived.
+        [[nodiscard]] bool                      AppendCapturedSceneMaterial(SceneResourcePreparationId, const Meshes::RetainedMaterialBinding&, const MaterialVersionPin&);
+        [[nodiscard]] bool                      FinishCapturedSceneMaterials(SceneResourcePreparationId);
         /// On success transfers the uploaded texture's ownership to the scene.
         /// Inputs must arrive once each in ascending UUID order.
-        [[nodiscard]] bool            AppendCookedSceneTexture(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, Textures::CookedTextureUpload&);
+        [[nodiscard]] bool                      AppendCookedSceneTexture(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, Textures::CookedTextureUpload&);
         /// On success transfers destination-texture ownership to the request.
         /// Refusal preserves caller ownership; retry after upload submission.
-        [[nodiscard]] bool            AppendCookedSceneEnvironment(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, const Textures::CookedEnvironmentUpload&);
-        [[nodiscard]] bool            FinishCookedSceneResources(SceneResourcePreparationId);
+        [[nodiscard]] bool                      AppendCookedSceneEnvironment(SceneResourcePreparationId, const Managers::CookedCpuAssetSet&, const Textures::CookedEnvironmentUpload&);
+        [[nodiscard]] bool                      FinishCookedSceneResources(SceneResourcePreparationId);
         /// Producer-thread only, serialized with admission/release. Deferred input
         /// is copied in batches of at most 64; no producer pointer is retained.
         /// Rendering cannot observe partial input. Invalid batches fail the request.
-        bool                          AppendSceneResourceInstances(SceneResourcePreparationId id, std::span<const Scenes::MeshInstance> instances);
-        bool                          PollSceneResourcePreparation(SceneResourcePreparationId id, SceneResourcePreparationResult* out) const;
-        SceneResourceLease            AcquireSceneResourceLease(SceneResourcePreparationId id, uint64_t scene_generation);
-        void                          NotifyPreparedSceneFrameRecorded(SceneResourcePreparationId id);
+        bool                                    AppendSceneResourceInstances(SceneResourcePreparationId id, std::span<const Scenes::MeshInstance> instances);
+        bool                                    PollSceneResourcePreparation(SceneResourcePreparationId id, SceneResourcePreparationResult* out) const;
+        /// Render owner only. The unpublished shared return preparation must
+        /// have exactly its render-owner lease; producer frame leases must be
+        /// released before calling. Retained geometry/material pins survive.
+        [[nodiscard]] SceneViewRefreshAdmission BeginSharedSceneViewRefresh(SceneResourcePreparationId, const Scenes::SceneInitialView&);
+        SceneResourceLease                      AcquireSceneResourceLease(SceneResourcePreparationId id, uint64_t scene_generation);
+        void                                    NotifyPreparedSceneFrameRecorded(SceneResourcePreparationId id);
         /// Cancellation/release is asynchronous. Pins and bounded storage remain
         /// occupied until render-thread cleanup and accepted uploads retire.
-        bool                          ReleaseSceneResourcePreparation(SceneResourcePreparationId id);
+        bool                                    ReleaseSceneResourcePreparation(SceneResourcePreparationId id);
         /// Render-thread-only borrowed snapshot. Keep the request retained through
         /// every consumer, or transfer lifetime to a separate consumer pin.
-        bool                          GetPreparedSceneGeometry(SceneResourcePreparationId id, const uuids::uuid& mesh, MeshGeometrySnapshot* out) const;
+        bool                                    GetPreparedSceneGeometry(SceneResourcePreparationId id, const uuids::uuid& mesh, MeshGeometrySnapshot* out) const;
         /// Render-thread-only borrow with the same lifetime as prepared geometry.
         /// Use the retained values (not a new UUID lookup) for consumer admission.
-        bool                          GetPreparedSceneMaterial(SceneResourcePreparationId id, const uuids::uuid& material, MaterialVersionSnapshot* out) const;
+        bool                                    GetPreparedSceneMaterial(SceneResourcePreparationId id, const uuids::uuid& material, MaterialVersionSnapshot* out) const;
         /// Render-owner transfer of exact prepared versions into the normal
         /// recording/submission gates. After successful transfer, the request
         /// can be released without invalidating these admitted frame consumers.
-        bool                          GetFramePreparedSceneGeometry(SceneResourcePreparationId id, const uuids::uuid& mesh, MeshGeometrySnapshot* out);
-        bool                          GetFramePreparedSceneMaterial(SceneResourcePreparationId id, const uuids::uuid& material, uint32_t* index, MaterialVersionSnapshot* out);
+        bool                                    GetFramePreparedSceneGeometry(SceneResourcePreparationId id, const uuids::uuid& mesh, MeshGeometrySnapshot* out);
+        bool                                    GetFramePreparedSceneMaterial(SceneResourcePreparationId id, const uuids::uuid& material, uint32_t* index, MaterialVersionSnapshot* out);
         /// Camera-independent initial draw layout, available only before first
         /// recorded acknowledgement. False leaves out unchanged. The frame
         /// variant additionally retains every exact GPU dependency for retirement.
-        bool                          GetPreparedSceneFrame(SceneResourcePreparationId id, Scenes::PreparedSceneFrame* out) const;
-        bool                          GetFramePreparedSceneFrame(SceneResourcePreparationId id, Scenes::PreparedSceneFrame* out);
+        bool                                    GetPreparedSceneFrame(SceneResourcePreparationId id, Scenes::PreparedSceneFrame* out) const;
+        bool                                    GetFramePreparedSceneFrame(SceneResourcePreparationId id, Scenes::PreparedSceneFrame* out);
         /// Nonblocking render-owner pump; also used when frame acquire is skipped.
-        void                          PollSceneResourcePreparations();
+        void                                    PollSceneResourcePreparations();
         /// Render-owner-only environment handoff. The lease prevents cancellation
         /// from recycling request storage while source/GPU work is still draining.
         /// Activate requires both the render-owner claim and a retained frame.
-        SceneResourceLease            ClaimSceneEnvironmentPreparation(SceneEnvironmentPreparation* out);
-        bool                          GetSceneEnvironmentPreparation(SceneResourcePreparationId id, SceneEnvironmentPreparation* out) const;
+        SceneResourceLease                      ClaimSceneEnvironmentPreparation(SceneEnvironmentPreparation* out);
+        /// Claims only a queued return request explicitly tied to source.
+        /// The caller retains source until activation and independently pins the
+        /// exact sky and texture versions for the child's remaining lifetime.
+        SceneResourceLease                      ClaimSharedSceneEnvironmentPreparation(SceneResourcePreparationId source, SceneEnvironmentPreparation* out);
+        bool                                    GetSceneEnvironmentPreparation(SceneResourcePreparationId id, SceneEnvironmentPreparation* out) const;
         /// Render owner transfers the retained source to the sky scheduler.
-        [[nodiscard]] bool            TakeCookedSceneEnvironment(SceneResourcePreparationId, Textures::TextureHandle* out);
-        bool                          CompleteSceneEnvironmentPreparation(SceneResourcePreparationId id, bool success, SceneResourcePreparationError error = SceneResourcePreparationError::RequiredEnvironment);
-        bool                          ActivateSceneEnvironmentPreparation(SceneResourcePreparationId id);
+        [[nodiscard]] bool                      TakeCookedSceneEnvironment(SceneResourcePreparationId, Textures::TextureHandle* out);
+        bool                                    CompleteSceneEnvironmentPreparation(SceneResourcePreparationId id, bool success, SceneResourcePreparationError error = SceneResourcePreparationError::RequiredEnvironment);
+        /// Render owner invalidates an unactivated shared preparation when its
+        /// exact source is lost, including after the child became ready.
+        bool                                    FailSharedSceneEnvironmentPreparation(SceneResourcePreparationId id, SceneResourcePreparationError error = SceneResourcePreparationError::RequiredEnvironment);
+        [[nodiscard]] bool                      CanActivateSceneEnvironmentPreparation(SceneResourcePreparationId id) const;
+        bool                                    ActivateSceneEnvironmentPreparation(SceneResourcePreparationId id);
 
-        static constexpr uint32_t     FRAMES_IN_FLIGHT    = 3;
-        static constexpr VkDeviceSize GLOBAL_VTX_CAPACITY = 512ULL * 1024 * 1024; // upper-bound clamp for DeriveGeometryBudget
-        static constexpr VkDeviceSize GLOBAL_VTX_MIN      = 128ULL * 1024 * 1024; // lower-bound clamp
+        static constexpr uint32_t               FRAMES_IN_FLIGHT    = 3;
+        static constexpr VkDeviceSize           GLOBAL_VTX_CAPACITY = 512ULL * 1024 * 1024; // upper-bound clamp for DeriveGeometryBudget
+        static constexpr VkDeviceSize           GLOBAL_VTX_MIN      = 128ULL * 1024 * 1024; // lower-bound clamp
 
         /// @brief Streaming lifecycle state of a mesh slot.
         enum class StreamingState : uint8_t
@@ -680,7 +821,9 @@ namespace ZEngine::Rendering
 
         /// @brief Schedule a hot-reload reimport for a texture, deduped by UUID.
         /// @details Thread-safe; applied by the next FlushPendingTextureReloads.
-        void                                             ScheduleTextureReload(const uuids::uuid& uuid);
+        /// Returns false if the request cannot be queued; queue loss marks the
+        /// asset registry as requiring recovery.
+        [[nodiscard]] bool                               ScheduleTextureReload(const uuids::uuid& uuid);
 
         /// Render-thread readiness guard for material-preview rendering. A valid
         /// bindless handle alone does not mean its asynchronous source decode ran.
@@ -873,14 +1016,33 @@ namespace ZEngine::Rendering
         ///          Upload submission retains the existing graphics/copy dependencies.
         /// @param old_handle The live BufferHandle to replace.
         /// @param new_asset  AssetHandle for the new version of the mesh.
-        void                                                             ScheduleSwap(BufferHandle old_handle, Managers::AssetHandle new_asset);
+        /// Returns false when the request cannot be admitted; queued requests
+        /// for the same buffer are coalesced to the latest asset version.
+        [[nodiscard]] bool                                               ScheduleSwap(BufferHandle old_handle, Managers::AssetHandle new_asset);
+
+        /// Queue the exact staged CPU mesh for recovery without declaring it loaded.
+        /// The caller must revalidate the source and registry and wait for a separate
+        /// GPU completion proof before publishing readiness or clearing recovery.
+        [[nodiscard]] bool                                               ScheduleRecoveryMeshUpload(const Core::VFS::AssetRecordSnapshot& expected, uint64_t cpu_version);
+
+        enum class RecoveryMeshUploadState : uint8_t
+        {
+            Invalid = 0,
+            Pending,
+            Ready,
+            Failed,
+        };
+        /// Render-thread only. Ready proves that the currently bound geometry
+        /// came from cpu_version and its upload timeline completed. The caller
+        /// must separately retain and revalidate the source and registry.
+        [[nodiscard]] RecoveryMeshUploadState GetRecoveryMeshUploadState(const uuids::uuid& uuid, uint64_t cpu_version);
 
         /// @brief Deferred release of a GPU buffer.
         /// @details Render-thread only. Generic allocations enter the timeline-gated
         ///          deferred-free queue. Mesh registrations are invalidated and their
         ///          regions reclaimed unless retained by an older geometry pin.
         /// @param handle Handle returned by the mesh upload path or UploadBuffer.
-        void                                                             Release(BufferHandle handle);
+        void                                  Release(BufferHandle handle);
 
         /// @brief Look up a generic device-local buffer by handle.
         /// @details Valid only for handles returned by UploadBuffer. Mesh handles must use
@@ -888,13 +1050,13 @@ namespace ZEngine::Rendering
         ///          only — do not store it across BeginFrame calls.
         /// @param handle Handle returned by UploadBuffer.
         /// @return Pointer to the BufferView, or nullptr if the handle is invalid or stale.
-        const Core::Memory::BufferView*                                  GetBuffer(BufferHandle handle) const;
+        const Core::Memory::BufferView*       GetBuffer(BufferHandle handle) const;
 
         /// @brief Return the shared device-local VkBuffer that holds all uploaded vertex data.
         /// @details All mesh uploads are appended sequentially at the watermark cursor.
         ///          Bound once to the VertexSB descriptor; per-draw vertex offset is in DrawData.
         /// @return Pointer to the global vertex BufferView; always valid after Initialize.
-        const Core::Memory::BufferView*                                  GetGlobalVertexBuffer() const
+        const Core::Memory::BufferView*       GetGlobalVertexBuffer() const
         {
             return &m_pool.VertexBuffer;
         }
@@ -1082,16 +1244,18 @@ namespace ZEngine::Rendering
         // and Region.IdxByteOffset / sizeof(uint32_t).
         struct MeshSlot
         {
-            GeometryRegion          Region       = {};
-            uint32_t                VtxCount     = 0;
-            uint32_t                IdxCount     = 0;
-            StreamingState          State        = StreamingState::Unloaded;
-            bool                    Referenced   = false; ///< Clock-hand bit: set by RenderScene, cleared by eviction sweep.
-            bool                    Pinned       = false; ///< Never evicted (builtins, or explicitly pinned).
-            bool                    LoadFailed   = false; ///< Last queued residency attempt failed; a new explicit request can retry.
-            uint64_t                Version      = 0;     ///< Content identity; changes even when the public handle does not.
-            uint32_t                PinRecord    = UINT32_MAX;
-            const MeshDrawMetadata* DrawMetadata = nullptr;
+            GeometryRegion          Region            = {};
+            uint32_t                VtxCount          = 0;
+            uint32_t                IdxCount          = 0;
+            StreamingState          State             = StreamingState::Unloaded;
+            bool                    Referenced        = false; ///< Clock-hand bit: set by RenderScene, cleared by eviction sweep.
+            bool                    Pinned            = false; ///< Never evicted (builtins, or explicitly pinned).
+            bool                    LoadFailed        = false; ///< Last queued residency attempt failed; a new explicit request can retry.
+            uint64_t                Version           = 0;     ///< Content identity; changes even when the public handle does not.
+            uint32_t                PinRecord         = UINT32_MAX;
+            const MeshDrawMetadata* DrawMetadata      = nullptr;
+            uint64_t                SourceCpuVersion  = 0;
+            uint64_t                UploadSignalValue = 0;
         };
 
         struct PinnedMeshGeometry
@@ -1160,8 +1324,14 @@ namespace ZEngine::Rendering
             uint64_t                                      ExpectedGeneration                               = 0;
             uint32_t                                      MeshCount                                        = 0;
             uuids::uuid                                   Meshes[SceneGeometryMeshCapacity]                = {};
+            uint64_t                                      ExpectedCpuVersions[SceneGeometryMeshCapacity]   = {};
+            bool                                          CheckCpuVersions                                 = false;
+            bool                                          CheckExpectedMaterials                           = false;
+            uint32_t                                      ExpectedMaterialCount                            = 0;
+            Meshes::RetainedMaterialBinding               ExpectedMaterials[SceneMaterialCapacity]         = {};
             MeshGeometryPin                               Pins[SceneGeometryMeshCapacity]                  = {};
             bool                                          Cooked                                           = false;
+            bool                                          CollectCapturedMaterials                         = false;
             Core::Hash::Digest256                         CookedManifest                                   = {};
             uuids::uuid                                   CookedScene                                      = {};
             uint32_t                                      CookedMaterialCount                              = 0;
@@ -1243,6 +1413,8 @@ namespace ZEngine::Rendering
             uint32_t                        InitialTransformUploadCursor                                    = 0;
             SceneInitialBufferStage         InitialBufferStage                                              = SceneInitialBufferStage::AllocateTransforms;
             bool                            InitialBuffersPending                                           = false;
+            bool                            ViewRefreshStarted                                              = false;
+            bool                            ViewRefreshReleasingBuffers                                     = false;
             uint64_t                        InitialBufferRetireValues[ResourceTimelineCount]                = {};
         };
 
@@ -1359,6 +1531,7 @@ namespace ZEngine::Rendering
 
         /// @brief Drain m_pending_texture_reloads and reimport each one (render thread only).
         void                               FlushPendingTextureReloads();
+        void                               ReportTextureReloadFailure(const uuids::uuid& uuid, Textures::TextureHandle expected);
         void                               PollTextureReplacements();
         void                               CancelTextureReplacements();
 
@@ -1367,6 +1540,7 @@ namespace ZEngine::Rendering
         bool                               QueueTextureRelease(const Rendering::Textures::TextureHandle& handle);
         static void                        OnAssetReady(void* context, const uuids::uuid& uuid, Managers::AssetHandle handle);
         static void                        OnAssetStale(void* context, const uuids::uuid& uuid);
+        [[nodiscard]] bool                 QueueMeshUpload(const uuids::uuid& uuid, Managers::AssetHandle handle);
         static void                        OnAssetRemoved(void* context, const uuids::uuid& uuid, Managers::AssetType type);
         static void                        RunTextureDecodeTask(void* context);
         static bool                        AspectFitThumbnail(const uint8_t* source, int width, int height, uint8_t* destination, uint32_t extent);
@@ -1427,6 +1601,7 @@ namespace ZEngine::Rendering
         MaterialVersionPin                 RetainMaterialVersion(const Meshes::MeshMaterial& material);
         TextureVersionPin                  CloneTextureVersion(const TextureVersionPin& retained);
         MaterialVersionPin                 CloneMaterialVersion(const MaterialVersionPin& retained);
+        bool                               MatchesRetainedMaterialBinding(const Meshes::RetainedMaterialBinding& expected, const MaterialVersionPin& pin) const;
         bool                               SceneTextureProducersReady(const MaterialVersionPin& material, bool* failed);
         SceneTextureDescriptorState        PrepareMaterialDescriptorVersions(MaterialVersionPin& material);
         bool                               MaterialDescriptorVersionsCurrent(const MaterialVersionPin& material) const;
@@ -1448,6 +1623,7 @@ namespace ZEngine::Rendering
         bool                               HasPreparedSceneBuffers(bool pending_only = false) const;
         static bool                        HasSceneFrameBuffers(const SceneResourcePreparation& record);
         SceneResourceLease                 AcquireSceneResourceReader(SceneResourcePreparationId id);
+        SceneResourceLease                 ClaimSceneEnvironmentPreparationForSource(SceneResourcePreparationId source, SceneEnvironmentPreparation* out);
         void                               StampResourceSubmission(uint32_t timeline_index, uint64_t value);
         void                               CollectFrameResources(const uint64_t* completed);
         void                               ReleaseFrameResourcesAfterIdle();
@@ -1645,6 +1821,9 @@ namespace ZEngine::Rendering
         uint32_t                  m_frame_texture_count                         = 0;
         uint32_t                  m_pending_frame_texture_count                 = 0;
         mutable std::mutex        m_texture_version_mutex;
+        uint32_t                  m_texture_writers_active                                = 0;
+        bool                      m_texture_writers_paused                                = false;
+        Textures::TextureHandle   m_untracked_texture_writes[TextureVersionCapacity]      = {};
         uint64_t                  m_texture_version_sequence                              = 0;
         uint64_t                  m_material_version_sequence                             = 0;
         uint64_t                  m_texture_version_pin_count                             = 0;

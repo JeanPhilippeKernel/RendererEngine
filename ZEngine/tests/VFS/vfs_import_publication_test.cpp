@@ -1,13 +1,28 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
+#include <ZEngine/Core/VFS/VFSFileWatcher.h>
 #include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/Core/VFS/VFSScanner.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Helpers/ThreadPool.h>
 #include <gtest/gtest.h>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include "../Misc/SaturatedBackgroundPool.h"
 
 using ZEngine::Core::Memory::MemoryManager;
+using ZEngine::Core::VFS::AssetRegistry;
+using ZEngine::Core::VFS::MetaFileData;
+using ZEngine::Core::VFS::VFSContext;
+using ZEngine::Core::VFS::VFSContextTestAccess;
+using ZEngine::Core::VFS::VFSPath;
+using ZEngine::Core::VFS::VFSWatchDeferral;
+using ZEngine::Core::VFS::WatchEventKind;
 
 namespace ZEngine::Core::VFS
 {
@@ -46,6 +61,11 @@ namespace ZEngine::Core::VFS
         static bool RescanRequested(const ZEngine::Core::VFS::VFSContext& context)
         {
             return context.m_rescan_requested;
+        }
+
+        static void SetFileWatcher(VFSContext& context, VFSFileWatcher* watcher)
+        {
+            context.m_file_watcher = watcher;
         }
     };
 } // namespace ZEngine::Core::VFS
@@ -89,6 +109,27 @@ namespace
         event.ObservedAtNanoseconds = ZEngine::Core::VFS::VFSWatchTimestampNowNanoseconds();
         return event;
     }
+
+    class QueuedPlatformWatcher final : public ZEngine::Core::VFS::IVFSPlatformWatcher
+    {
+    public:
+        ZEngine::Core::VFS::WatchHandle AddWatch(const char*, bool) override
+        {
+            return 1;
+        }
+        void RemoveWatch(ZEngine::Core::VFS::WatchHandle) override {}
+        void StartThread() override {}
+        void StopThread() override {}
+        void Poll(ZEngine::Core::VFS::RawEventCallback callback, void* context) override
+        {
+            for (const auto& event : Events)
+            {
+                callback(context, event);
+            }
+            Events.clear();
+        }
+        std::vector<ZEngine::Core::VFS::VFSWatchEvent> Events = {};
+    };
 } // namespace
 
 TEST(VFSScanAdmissionTest, RetriesSaturatedRootOnTickWithoutLosingTheRequest)
@@ -260,5 +301,451 @@ TEST(VFSImportPublicationTest, RenameOutOfEngineCacheIsANewUserAsset)
     EXPECT_EQ(listener.Count, 1);
     EXPECT_EQ(listener.LastKind, ZEngine::Core::VFS::WatchEventKind::Created);
     context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, PreservesRegistryAndReplaysEventsAfterRelease)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(32), {});
+    AssetRegistry registry = {};
+    registry.Initialize(&manager.MainArena);
+    const auto   id   = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
+    MetaFileData meta = {};
+    meta.AssetUUID    = id;
+    const auto source = VFSPath::Parse("/Assets/Meshes/robot.zemesh").Value();
+    ASSERT_TRUE(registry.Register(id, ZEngine::Managers::AssetType::MESH, source, meta).IsOk());
+    VFSContext      context  = {};
+    ListenerCounter listener = {};
+    context.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+    VFSContextTestAccess::SetRegistry(context, &registry);
+    VFSWatchDeferral pause = {};
+    ASSERT_TRUE(pause.TryAcquire(&context));
+    EXPECT_FALSE(pause.Changed());
+    VFSContextTestAccess::Deliver(context, MakeEvent(CachePathNative));
+    EXPECT_FALSE(pause.Changed());
+    auto modified = MakeEvent(ArtifactPathNative);
+    auto deleted  = modified;
+    deleted.Kind  = WatchEventKind::Deleted;
+    VFSContextTestAccess::Deliver(context, modified);
+    VFSContextTestAccess::Deliver(context, deleted);
+    EXPECT_TRUE(pause.Changed());
+    EXPECT_FALSE(pause.Overflowed());
+    context.Tick();
+    EXPECT_NE(registry.FindByUUID(id), nullptr);
+    EXPECT_EQ(listener.Count, 0);
+    pause.Reset();
+    VFSWatchDeferral another = {};
+    EXPECT_FALSE(another.TryAcquire(&context));
+    context.Tick();
+    EXPECT_EQ(listener.Count, 2);
+    EXPECT_EQ(listener.LastKind, WatchEventKind::Deleted);
+    EXPECT_EQ(registry.FindByUUID(id), nullptr);
+    ASSERT_TRUE(another.TryAcquire(&context));
+    another.Reset();
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, OverflowIsReportedAndReplayIsBounded)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(2), {});
+    VFSContext      context  = {};
+    ListenerCounter listener = {};
+    context.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+    VFSWatchDeferral pause = {};
+    ASSERT_TRUE(pause.TryAcquire(&context));
+    for (uint32_t index = 0; index < 70; ++index)
+    {
+        VFSContextTestAccess::Deliver(context, MakeEvent(OtherPathNative));
+    }
+    EXPECT_TRUE(pause.Changed());
+    EXPECT_TRUE(pause.Overflowed());
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    EXPECT_EQ(listener.Count, 0);
+    pause.Reset();
+    VFSWatchDeferral again = {};
+    for (uint32_t tick = 0; tick < 4; ++tick)
+    {
+        context.Tick();
+        EXPECT_EQ(listener.Count, (tick + 1) * 16);
+        EXPECT_FALSE(again.TryAcquire(&context));
+    }
+    context.Tick(); // The overflow rescan marker is replayed separately.
+    EXPECT_FALSE(again.TryAcquire(&context));
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    context.Shutdown();
+    context.Initialize(&manager.MainArena);
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    EXPECT_FALSE(again.TryAcquire(&context));
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, NativeOverflowDuringImportPublicationRemainsVisibleAfterTheScanRequest)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(2), {});
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(context, ProjectRootNative, nullptr, nullptr);
+    const auto                        publication = context.BeginImportPublication();
+    ZEngine::Core::VFS::VFSWatchEvent overflow    = {};
+    overflow.Kind                                 = WatchEventKind::Overflow;
+    overflow.ObservedAtNanoseconds                = ZEngine::Core::VFS::VFSWatchTimestampNowNanoseconds();
+    VFSContextTestAccess::Deliver(context, overflow);
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    context.EndImportPublication(publication);
+    context.Tick();
+    VFSWatchDeferral pause = {};
+    EXPECT_FALSE(pause.TryAcquire(&context));
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, NativeOverflowBeforePreparationBlocksFutureDeferral)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(2), {});
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(context, ProjectRootNative, nullptr, nullptr);
+    ZEngine::Core::VFS::VFSWatchEvent overflow = {};
+    overflow.Kind                              = WatchEventKind::Overflow;
+    VFSContextTestAccess::Deliver(context, overflow);
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    VFSWatchDeferral pause = {};
+    EXPECT_FALSE(pause.TryAcquire(&context));
+    context.Tick();
+    EXPECT_FALSE(pause.TryAcquire(&context));
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, OverflowRemainsWithRegistryWhenVFSContextIsReplaced)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(128), {});
+    AssetRegistry existing = {};
+    existing.Initialize(&manager.MainArena);
+    VFSContext first = {};
+    first.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(first, ProjectRootNative, nullptr, nullptr);
+    VFSContextTestAccess::SetRegistry(first, &existing);
+    VFSWatchDeferral first_pause = {};
+    ASSERT_TRUE(first_pause.TryAcquire(&first));
+    VFSContext observer = {};
+    observer.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(observer, ProjectRootNative, nullptr, nullptr);
+    VFSContextTestAccess::SetRegistry(observer, &existing);
+    ZEngine::Core::VFS::VFSWatchEvent overflow = {};
+    overflow.Kind                              = WatchEventKind::Overflow;
+    VFSContextTestAccess::Deliver(observer, overflow);
+    EXPECT_TRUE(existing.WatchRecoveryRequired());
+    EXPECT_TRUE(first_pause.Changed());
+    EXPECT_TRUE(first_pause.Overflowed());
+    first_pause.Reset();
+    observer.Shutdown();
+    first.Shutdown();
+
+    VFSContext replacement = {};
+    replacement.Initialize(&manager.MainArena);
+    VFSContextTestAccess::SetRegistry(replacement, &existing);
+    EXPECT_TRUE(replacement.WatchRecoveryRequired());
+    VFSWatchDeferral pause = {};
+    EXPECT_FALSE(pause.TryAcquire(&replacement));
+    replacement.Shutdown();
+
+    AssetRegistry rebuilt = {};
+    rebuilt.Initialize(&manager.MainArena);
+    VFSContext fresh = {};
+    fresh.Initialize(&manager.MainArena);
+    VFSContextTestAccess::SetRegistry(fresh, &rebuilt);
+    EXPECT_FALSE(fresh.WatchRecoveryRequired());
+    ASSERT_TRUE(pause.TryAcquire(&fresh));
+    pause.Reset();
+    fresh.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, RecoveryObservationDefersNewEventsWithoutClearingExistingLoss)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(128), {});
+    AssetRegistry registry = {};
+    registry.Initialize(&manager.MainArena);
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    ListenerCounter listener = {};
+    VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+    VFSContextTestAccess::SetRegistry(context, &registry);
+    VFSWatchDeferral observation = {};
+    EXPECT_FALSE(observation.TryAcquireRecovery(&context));
+    registry.MarkWatchRecoveryRequired();
+    EXPECT_FALSE(observation.TryAcquire(&context));
+    ASSERT_TRUE(observation.TryAcquireRecovery(&context));
+    EXPECT_FALSE(observation.Changed());
+    EXPECT_FALSE(observation.Overflowed());
+    VFSContextTestAccess::Deliver(context, MakeEvent(CachePathNative));
+    EXPECT_FALSE(observation.Changed());
+    VFSContextTestAccess::Deliver(context, MakeEvent(ArtifactPathNative));
+    EXPECT_TRUE(observation.Changed());
+    EXPECT_FALSE(observation.Overflowed());
+    EXPECT_EQ(listener.Count, 0);
+    VFSWatchDeferral moved = std::move(observation);
+    EXPECT_FALSE(observation);
+    EXPECT_TRUE(moved.Changed());
+    moved.Reset();
+    context.Tick();
+    EXPECT_EQ(listener.Count, 1);
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    ASSERT_TRUE(observation.TryAcquireRecovery(&context));
+    EXPECT_FALSE(observation.Changed());
+    std::thread concurrent_loss([&] { registry.MarkWatchRecoveryRequired(); });
+    concurrent_loss.join();
+    EXPECT_TRUE(observation.Changed());
+    EXPECT_TRUE(observation.Overflowed());
+    observation.Reset();
+    ASSERT_TRUE(observation.TryAcquireRecovery(&context));
+    context.ShutdownWatcher();
+    EXPECT_TRUE(observation.Changed());
+    EXPECT_TRUE(observation.Overflowed());
+    observation.Reset();
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, WatcherInitializationFailureBlocksPlayDeferral)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(128), {});
+    AssetRegistry registry = {};
+    registry.Initialize(&manager.MainArena);
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    context.InitWatcher("", nullptr, nullptr, &registry);
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    EXPECT_TRUE(registry.WatchRecoveryRequired());
+    VFSWatchDeferral play = {};
+    EXPECT_FALSE(play.TryAcquire(&context));
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, OverlongProjectRootDoesNotWatchATruncatedPath)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(128), {});
+    AssetRegistry registry = {};
+    registry.Initialize(&manager.MainArena);
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    std::array<char, MAX_FILE_PATH_COUNT + 1> root = {};
+    root.fill('a');
+    root.back() = '\0';
+    context.InitWatcher(root.data(), nullptr, nullptr, &registry);
+    EXPECT_TRUE(context.WatchRecoveryRequired());
+    EXPECT_TRUE(registry.WatchRecoveryRequired());
+    VFSWatchDeferral play = {};
+    EXPECT_FALSE(play.TryAcquire(&context));
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, PendingAndNewDebouncedEventsCannotPassAnActiveObservation)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(4), {});
+    {
+        VFSContext context = {};
+        context.Initialize(&manager.MainArena);
+        ListenerCounter listener = {};
+        VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+        QueuedPlatformWatcher              platform = {};
+        ZEngine::Core::VFS::VFSFileWatcher watcher(&platform, std::chrono::hours(1));
+        watcher.Initialize(&manager.MainArena);
+        ASSERT_NE(watcher.Watch(ProjectRootNative, true, [&](const auto& event) { VFSContextTestAccess::Deliver(context, event); }), ZEngine::Core::VFS::INVALID_WATCH_HANDLE);
+        VFSContextTestAccess::SetFileWatcher(context, &watcher);
+
+        platform.Events.push_back(MakeEvent(ArtifactPathNative));
+        context.Tick();
+        ASSERT_TRUE(watcher.HasPendingEvents());
+        VFSWatchDeferral pause = {};
+        EXPECT_FALSE(pause.TryAcquire(&context));
+        watcher.Tick(true);
+        EXPECT_EQ(listener.Count, 1);
+        ASSERT_TRUE(pause.TryAcquire(&context));
+
+        platform.Events.push_back(MakeEvent(OtherPathNative));
+        context.Tick();
+        EXPECT_TRUE(pause.Changed());
+        EXPECT_EQ(listener.Count, 1);
+        pause.Reset();
+        context.Tick();
+        EXPECT_EQ(listener.Count, 2);
+        VFSContextTestAccess::SetFileWatcher(context, nullptr);
+        context.Shutdown();
+    }
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, RecoveryObservationDetectsAnotherOverflow)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(128), {});
+    AssetRegistry registry = {};
+    registry.Initialize(&manager.MainArena);
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(context, ProjectRootNative, nullptr, nullptr);
+    VFSContextTestAccess::SetRegistry(context, &registry);
+    registry.MarkWatchRecoveryRequired();
+    VFSWatchDeferral observation = {};
+    ASSERT_TRUE(observation.TryAcquireRecovery(&context));
+    for (uint32_t i = 0; i < 65; ++i)
+    {
+        VFSContextTestAccess::Deliver(context, MakeEvent(ArtifactPathNative));
+    }
+    EXPECT_TRUE(observation.Changed());
+    EXPECT_TRUE(observation.Overflowed());
+    observation.Reset();
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, ActiveImportPublicationCannotBeOverlappedSilently)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(2), {});
+    VFSContext      context  = {};
+    ListenerCounter listener = {};
+    context.Initialize(&manager.MainArena);
+    VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+    auto             publication = context.BeginImportPublication();
+    VFSWatchDeferral pause       = {};
+    EXPECT_FALSE(pause.TryAcquire(&context));
+    context.EndImportPublication(publication);
+    ASSERT_TRUE(pause.TryAcquire(&context));
+    publication = context.BeginImportPublication();
+    EXPECT_TRUE(pause.Changed());
+    VFSContextTestAccess::Deliver(context, MakeEvent(OtherPathNative));
+    context.EndImportPublication(publication);
+    EXPECT_EQ(listener.Count, 0);
+    pause.Reset();
+    context.Tick();
+    EXPECT_EQ(listener.Count, 1);
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, ShutdownInvalidatesOutstandingLeaseAndAllowsSafeReinitialization)
+{
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(2), {});
+    VFSContext context = {};
+    context.Initialize(&manager.MainArena);
+    VFSWatchDeferral old = {};
+    ASSERT_TRUE(old.TryAcquire(&context));
+    context.Shutdown();
+    EXPECT_TRUE(old.Changed());
+    context.Initialize(&manager.MainArena);
+    VFSWatchDeferral current = {};
+    ASSERT_TRUE(current.TryAcquire(&context));
+    old.Reset(); // A stale lease cannot release the new owner's deferral.
+    VFSWatchDeferral competing = {};
+    EXPECT_FALSE(competing.TryAcquire(&context));
+    current.Reset();
+    ASSERT_TRUE(competing.TryAcquire(&context));
+    competing.Reset();
+    context.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(VFSWatchDeferralTest, WaitsForScanCompletionCallbackBeforeAdmission)
+{
+    struct CallbackGate
+    {
+        std::mutex              Mutex   = {};
+        std::condition_variable Changed = {};
+        bool                    Entered = false;
+        bool                    Release = false;
+        static void             OnComplete(void* opaque, ZEngine::Core::VFS::ScanStats)
+        {
+            auto&            gate = *static_cast<CallbackGate*>(opaque);
+            std::unique_lock lock(gate.Mutex);
+            gate.Entered = true;
+            gate.Changed.notify_all();
+            gate.Changed.wait(lock, [&] { return gate.Release; });
+        }
+    } gate;
+    MemoryManager manager = {};
+    manager.Initialize(ZGiga(1), {});
+    {
+        VFSContext context = {};
+        context.Initialize(&manager.MainArena);
+        ZEngine::Core::VFS::VFSMemoryBackend backend = {};
+        backend.Initialize(&manager.MainArena);
+        ASSERT_TRUE(context.Mount(&backend, VFSPath::Root(), 0).Succeeded());
+        ZEngine::Core::VFS::VFSDirectoryCache cache = {};
+        cache.Initialize(&manager.MainArena);
+        ZEngine::Core::VFS::VFSScanner scanner = {};
+        scanner.Initialize(&manager.MainArena);
+        scanner.SetOnScanComplete(&gate, &CallbackGate::OnComplete);
+        VFSContextTestAccess::SetScanner(context, &scanner, &cache);
+        const bool owns_pool = !ZEngine::Helpers::ThreadPoolHelper::IsInitialized();
+        ZEngine::Helpers::ThreadPoolHelper::Initialize();
+        struct Drain
+        {
+            CallbackGate&                   Gate;
+            ZEngine::Core::VFS::VFSScanner& Scanner;
+            VFSContext&                     Context;
+            bool                            OwnsPool;
+            ~Drain()
+            {
+                {
+                    std::lock_guard lock(Gate.Mutex);
+                    Gate.Release = true;
+                    Gate.Changed.notify_all();
+                }
+                if (OwnsPool)
+                {
+                    ZEngine::Helpers::ThreadPoolHelper::Shutdown();
+                }
+                else
+                {
+                    while (!Scanner.IsQuiescent())
+                    {
+                        std::this_thread::yield();
+                    }
+                }
+                Context.ShutdownWatcher();
+            }
+        } drain{gate, scanner, context, owns_pool};
+        ASSERT_TRUE(scanner.Scan(&context, VFSPath::Root(), &cache));
+        {
+            std::unique_lock lock(gate.Mutex);
+            ASSERT_TRUE(gate.Changed.wait_for(lock, std::chrono::seconds(5), [&] { return gate.Entered; }));
+        }
+        EXPECT_FALSE(scanner.IsScanning());
+        EXPECT_FALSE(scanner.IsQuiescent());
+        VFSWatchDeferral pause = {};
+        EXPECT_FALSE(pause.TryAcquire(&context));
+        {
+            std::lock_guard lock(gate.Mutex);
+            gate.Release = true;
+            gate.Changed.notify_all();
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!pause.TryAcquire(&context) && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        ASSERT_TRUE(pause);
+        pause.Reset();
+    }
     manager.Shutdown();
 }

@@ -17,6 +17,7 @@ namespace ZEngine::Windows
         uint32_t                                    GetWidth() const override;
         Core::Containers::StringView                GetTitle() const override;
         bool                                        IsMinimized() const override;
+        void                                        RequestRestore() override;
         void                                        SetTitle(Core::Containers::StringView title) override;
         bool                                        IsVSyncEnable() const override;
         void                                        SetVSync(bool value) override;

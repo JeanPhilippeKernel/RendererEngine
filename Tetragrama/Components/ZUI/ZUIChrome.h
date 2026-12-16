@@ -18,6 +18,20 @@ namespace Tetragrama::Components::Chrome
         bool OpenSettings  = false;
         bool NewCollection = false; ///< Add menu: create an empty collection actor
         bool NewActor      = false; ///< Add menu: create an empty actor
+        bool Play          = false;
+        bool Pause         = false;
+        bool Stop          = false;
+        bool Step          = false;
+    };
+
+    struct ToolbarPlayState
+    {
+        bool        CanPlay  = false;
+        bool        CanPause = false;
+        bool        CanStop  = false;
+        bool        CanStep  = false;
+        const char* Label    = "Edit";
+        const char* Error    = nullptr;
     };
 
     /// @brief Document tab bar, directly under the menu bar: one tab per view of the viewport slot.
@@ -28,5 +42,5 @@ namespace Tetragrama::Components::Chrome
 
     /// @brief Main editor toolbar (42 px): save, mode/add/script/cinematic menus, transport, source control, settings.
     /// Controls without an engine feature behind them are drawn but inert.
-    ToolbarResult BuildMainToolbar(ZEngine::UI::ZUIContext* ctx);
+    ToolbarResult BuildMainToolbar(ZEngine::UI::ZUIContext* ctx, const ToolbarPlayState& play = {});
 } // namespace Tetragrama::Components::Chrome

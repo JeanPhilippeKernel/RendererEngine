@@ -25,6 +25,8 @@
 #include <vector>
 
 using namespace ZEngine::UI;
+using PlayHostState       = Tetragrama::EditorPlayCaptureHost::State;
+using PlayCoordinatorMode = Tetragrama::EditorPlayCoordinator::Mode;
 
 namespace Tetragrama::Components
 {
@@ -130,8 +132,7 @@ namespace Tetragrama::Components
                 }
                 if (Recent().File.empty() && file_app && file_app->Configuration)
                 {
-                    // Keep the legacy filename so existing recent-scene history is preserved.
-                    Recent().Load(std::string(file_app->Configuration->WorkingSpacePath.c_str()) + "/.zengine/recent_levels.txt");
+                    Recent().LoadProject(file_app->Configuration->WorkingSpacePath.c_str());
                 }
                 ctx->PopupDesiredW = 270.f; // Figma "Open Recent submenu" width
                 if (ZUIBeginSubMenu(ctx, "Open Recent", true, (int) ZUIIcon::Layers))
@@ -218,12 +219,16 @@ namespace Tetragrama::Components
                 if (ZUIMenuItemEx(ctx, undo, sc_undo, false, session && session->CanUndo() && !text_owns_command))
                 {
                     if (!session->Request(EditorCommand::Undo))
+                    {
                         ZENGINE_CORE_WARN("[Editor] {}", session->LastError())
+                    }
                 }
                 if (ZUIMenuItemEx(ctx, redo, sc_redo, false, session && session->CanRedo() && !text_owns_command))
                 {
                     if (!session->Request(EditorCommand::Redo))
+                    {
                         ZENGINE_CORE_WARN("[Editor] {}", session->LastError())
+                    }
                 }
                 ZUIEndMenu(ctx);
             }
@@ -290,7 +295,9 @@ namespace Tetragrama::Components
                                 if (!found)
                                 {
                                     if (!edit_scene->SelectActor(*eng->ActorManager, h))
+                                    {
                                         ZENGINE_CORE_WARN("[Editor] Could not queue the selection")
+                                    }
                                     found = true;
                                 }
                             });
@@ -336,7 +343,7 @@ namespace Tetragrama::Components
         // Scene tab row and main toolbar (Figma chrome, 100 px in total with the menu bar).
         {
             auto*       chrome_app   = (ParentLayer && ParentLayer->CurrentApp) ? reinterpret_cast<EditorPtr>(ParentLayer->CurrentApp) : nullptr;
-            auto*       chrome_scene = chrome_app ? reinterpret_cast<EditorScenePtr>(chrome_app->CurrentScene) : nullptr;
+            auto*       chrome_scene = chrome_app ? chrome_app->AuthoringScene() : nullptr;
             const char* scene_name   = chrome_app && chrome_app->Configuration && !chrome_app->Configuration->ActiveSceneName.empty() ? chrome_app->Configuration->ActiveSceneName.c_str() : "Untitled";
             if (chrome_scene && chrome_scene->Name && chrome_scene->Name[0])
             {
@@ -344,7 +351,39 @@ namespace Tetragrama::Components
             }
             Chrome::BuildSceneTabs(ctx, ShellPanelManager, scene_name, chrome_scene && chrome_scene->IsDirty());
 
-            const Chrome::ToolbarResult tb = Chrome::BuildMainToolbar(ctx);
+            Chrome::ToolbarPlayState play = {};
+            if (chrome_app)
+            {
+                const auto state     = chrome_app->PlayCaptureState();
+                const auto mode      = chrome_app->PlayMode();
+                const bool preparing = state == PlayHostState::PreparingResources || state == PlayHostState::Capturing || state == PlayHostState::WaitingResources || state == PlayHostState::Ready || state == PlayHostState::Cancelling;
+                play.CanPlay         = state == PlayHostState::Idle || state == PlayHostState::Failed || (state == PlayHostState::Playing && mode == PlayCoordinatorMode::Paused);
+                play.CanPause        = state == PlayHostState::Playing && mode == PlayCoordinatorMode::Play;
+                play.CanStop         = preparing || state == PlayHostState::Playing || state == PlayHostState::ReturnError || state == PlayHostState::Recovery;
+                play.CanStep         = state == PlayHostState::Playing && mode == PlayCoordinatorMode::Paused;
+                play.Label           = state == PlayHostState::Returning ? "Stopping" : state == PlayHostState::ReturnError || state == PlayHostState::Recovery ? "Play error" : state == PlayHostState::Retiring ? "Finishing" : preparing ? "Starting" : mode == PlayCoordinatorMode::Play ? "Play" : mode == PlayCoordinatorMode::Paused || mode == PlayCoordinatorMode::Stepping ? "Paused" : "Edit";
+                play.Error           = chrome_app->PlayError();
+            }
+            const Chrome::ToolbarResult tb = Chrome::BuildMainToolbar(ctx, play);
+            if (chrome_app && (tb.Play || tb.Pause || tb.Stop || tb.Step))
+            {
+                if (tb.Play)
+                {
+                    ZEngine::Core::MainThreadScheduler::Post(chrome_app, [](void* ptr) { (void) static_cast<Editor*>(ptr)->RequestPlay(); });
+                }
+                else if (tb.Pause)
+                {
+                    ZEngine::Core::MainThreadScheduler::Post(chrome_app, [](void* ptr) { (void) static_cast<Editor*>(ptr)->RequestPause(); });
+                }
+                else if (tb.Stop)
+                {
+                    ZEngine::Core::MainThreadScheduler::Post(chrome_app, [](void* ptr) { (void) static_cast<Editor*>(ptr)->RequestStop(); });
+                }
+                else
+                {
+                    ZEngine::Core::MainThreadScheduler::Post(chrome_app, [](void* ptr) { (void) static_cast<Editor*>(ptr)->RequestStep(); });
+                }
+            }
             if (tb.SaveScene && chrome_app)
             {
                 ZEngine::Core::MainThreadScheduler::Post(chrome_app, [](void* ptr) {
@@ -354,12 +393,11 @@ namespace Tetragrama::Components
                     }
                 });
             }
-            if ((tb.NewActor || tb.NewCollection) && chrome_scene)
+            if ((tb.NewActor || tb.NewCollection) && chrome_app && chrome_scene && chrome_scene->Session == &chrome_app->Session && chrome_app->Session.Editable() && !chrome_scene->SourceReadOnly)
             {
-                auto* eng = ZEngine::Engine::GetContext();
-                if (eng && eng->ActorManager)
+                if (!chrome_app->Session.RequestCollection(tb.NewCollection ? "Collection" : "Actor"))
                 {
-                    chrome_scene->CreateActor(*eng->ActorManager, tb.NewCollection ? "Collection" : "Actor");
+                    ZENGINE_CORE_WARN("[Editor] The actor request could not be queued.")
                 }
             }
             if (tb.OpenSettings)
@@ -597,7 +635,9 @@ namespace Tetragrama::Components
                         // Explicit activation only: opening Settings on its
                         // remembered Grid page never changes scene selection.
                         if (pi == 0 && stg_app && stg_scene && !settings_rebound && !stg_app->RequestSceneGridSelection())
+                        {
                             ZENGINE_CORE_WARN("[Editor] Scene Grid selection was rejected by the current owner or request budget.")
+                        }
                     }
                 }
             }
@@ -1198,7 +1238,9 @@ namespace Tetragrama::Components
                         if (stg_app)
                         {
                             if (checkbox_row("##sky_atm_camera_ground", "Lock Camera to Surface", &stg_app->ConstrainCameraToAtmosphereGround, "Constrain editor camera to planet surface", true))
+                            {
                                 ZENGINE_CORE_INFO("[EditorCamera] Atmosphere ground constraint {}", stg_app->ConstrainCameraToAtmosphereGround ? "enabled" : "disabled")
+                            }
                         }
                         end_section();
                     }
@@ -1493,9 +1535,13 @@ namespace Tetragrama::Components
             if (settings_editable)
             {
                 if (sky_changed && !stg_app->RequestSceneSkySettings(sky_settings))
+                {
                     ZENGINE_CORE_WARN("[Editor] Sky settings intent rejected; finish the current lifecycle operation first")
+                }
                 if (grid_changed && !stg_app->RequestSceneGridSettings(grid_settings))
+                {
                     ZENGINE_CORE_WARN("[Editor] Grid settings intent rejected; finish the current lifecycle operation first")
+                }
             }
         }
 

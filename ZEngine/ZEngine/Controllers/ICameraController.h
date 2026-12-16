@@ -53,6 +53,8 @@ namespace ZEngine::Controllers
         /// @param pointer_captured True while a non-viewport UI control owns pointer input.
         /// @param keyboard_captured True while a UI control, popup, or modal owns keyboard input.
         virtual void         SetInputCapture(bool pointer_captured, bool keyboard_captured) {}
+        /// Cancel cursor capture and prevent held inputs from crossing a world transition.
+        virtual void         ResetForInputTransition() {}
         virtual void         ResumeEventProcessing() = 0;
         virtual void         PauseEventProcessing()  = 0;
 

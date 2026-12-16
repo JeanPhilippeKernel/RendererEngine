@@ -1,3 +1,4 @@
+#include <ZEngine/Core/Hash/SourceContentHash.h>
 #include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
 #include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
@@ -27,6 +28,95 @@ namespace ZEngine::Managers
 
     namespace
     {
+        VFSResult<ArrayView<const uint8_t>> CaptureAuditedSource(IVFSContext& vfs, const VFSPath& path, ArenaAllocator& scratch, uint64_t maximum, uint64_t expected_hash)
+        {
+            using Result      = VFSResult<ArrayView<const uint8_t>>;
+            const auto opened = vfs.Open(path, VFSOpenFlags::Read);
+            if (opened.Failed())
+            {
+                return Result::Fail(opened.Error());
+            }
+            auto* file = opened.Value();
+            if (!file)
+            {
+                return Result::Fail(VFSError::IOError);
+            }
+            const auto size = file->Size();
+            if (size.Failed() || size.Value() > maximum || size.Value() > SIZE_MAX)
+            {
+                (void) vfs.CloseChecked(file);
+                return Result::Fail(size.Failed() ? size.Error() : VFSError::SizeLimitExceeded);
+            }
+            const size_t byte_count = static_cast<size_t>(size.Value());
+            auto*        bytes      = static_cast<uint8_t*>(scratch.AllocateNoZero(std::max(size_t(1), byte_count), alignof(uint8_t)));
+            if (!bytes)
+            {
+                (void) vfs.CloseChecked(file);
+                return Result::Fail(VFSError::OutOfMemory);
+            }
+            const auto read   = file->ReadAll({bytes, byte_count});
+            const auto closed = vfs.CloseChecked(file);
+            if (read.Failed() || read.Value() != byte_count || closed.Failed())
+            {
+                return Result::Fail(read.Failed() ? read.Error() : closed.Failed() ? closed.Error() : VFSError::IOError);
+            }
+            Core::Hash::SourceContentHash hash          = {};
+            uint64_t                      observed_hash = 0;
+            if (hash.Update({bytes, byte_count}).Failed() || hash.Finalize(&observed_hash).Failed() || observed_hash != expected_hash)
+            {
+                return Result::Fail(VFSError::Corrupted);
+            }
+            return Result::Ok({bytes, byte_count});
+        }
+
+        AssetCodec::AssetByteSource CapturedByteSource(ArrayView<const uint8_t>& bytes)
+        {
+            return {
+                .Context = &bytes,
+                .Read =
+                    [](void* context, ArrayView<uint8_t> output, uint64_t offset) {
+                        const auto& view = *static_cast<ArrayView<const uint8_t>*>(context);
+                        if (offset > view.size() || output.size() > view.size() - offset || (output.size() && !output.data()))
+                        {
+                            return VFSResult<size_t>::Fail(VFSError::Corrupted);
+                        }
+                        if (output.size() && Helpers::secure_memcpy(output.data(), output.size(), view.data() + static_cast<size_t>(offset), output.size()) != Helpers::MEMORY_OP_SUCCESS)
+                        {
+                            return VFSResult<size_t>::Fail(VFSError::IOError);
+                        }
+                        return VFSResult<size_t>::Ok(output.size());
+                    },
+                .Size = bytes.size()};
+        }
+
+        bool MatchesRecoveryPublication(AssetRegistry& registry, const AssetRecordSnapshot& expected, AssetState state)
+        {
+            AssetRecordSnapshot published = {};
+            if (!registry.TryReadRecord(expected.Record.UUID, &published) || !published.Record.HasLoadedSlot || (expected.Record.HasLoadedSlot && published.Record.SlotHandle != expected.Record.SlotHandle))
+            {
+                return false;
+            }
+            AssetRecordSnapshot committed  = expected;
+            committed.Record.State         = state;
+            committed.Record.HasLoadedSlot = true;
+            committed.Record.SlotHandle    = published.Record.SlotHandle;
+            return MatchesAssetRecordSnapshot(&published.Handle, &published.Record, committed);
+        }
+
+        uint64_t NextPayloadVersion() noexcept
+        {
+            static std::atomic<uint64_t> next{1};
+            auto                         value = next.load(std::memory_order_relaxed);
+            while (value != UINT64_MAX)
+            {
+                if (next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed))
+                {
+                    return value;
+                }
+            }
+            return 0;
+        }
+
         struct PayloadStorageDeleter
         {
             void operator()(AssetManager::AssetPayloadAllocation* storage) const
@@ -49,7 +139,12 @@ namespace ZEngine::Managers
                 return {};
             }
             PayloadStorage storage(new (block) AssetManager::AssetPayloadAllocation{});
-            storage->Slab = &slab;
+            storage->Slab    = &slab;
+            storage->Version = NextPayloadVersion();
+            if (!storage->Version)
+            {
+                return {};
+            }
             if (!storage->Arena.InitializeBorrowed(static_cast<char*>(block) + sizeof(AssetManager::AssetPayloadAllocation), bytes, "AssetManager/Payload"))
             {
                 return {};
@@ -280,6 +375,140 @@ namespace ZEngine::Managers
         return s_Instance;
     }
 
+    bool AssetManager::TryPauseSourceLoads(SourceLoadPause* token) noexcept
+    {
+        if (!token || *token)
+        {
+            return false;
+        }
+        std::unique_lock lock(IngestMutex, std::try_to_lock);
+        if (!lock.owns_lock() || m_source_loads_paused || m_sources_frozen)
+        {
+            return false;
+        }
+        m_source_loads_paused = true;
+        token->m_manager      = this;
+        return true;
+    }
+
+    bool AssetManager::SourceLoadPause::Drained() const noexcept
+    {
+        if (!m_manager)
+        {
+            return false;
+        }
+        std::unique_lock decode(m_manager->MeshLoadMutex, std::try_to_lock);
+        if (!decode.owns_lock())
+        {
+            return false;
+        }
+        std::unique_lock lock(m_manager->IngestMutex, std::try_to_lock);
+        return lock.owns_lock() && m_manager->m_source_loads_paused && !m_manager->m_source_readers;
+    }
+
+    void AssetManager::SourceLoadPause::Reset() noexcept
+    {
+        if (m_manager)
+        {
+            std::lock_guard lock(m_manager->IngestMutex);
+            m_manager->m_source_loads_paused = false;
+            m_manager                        = nullptr;
+        }
+    }
+
+    bool AssetManager::TryFreezeSources(SourceFreeze* token) noexcept
+    {
+        if (!token || *token)
+        {
+            return false;
+        }
+        // A checked mesh load can hold a standalone decode arena outside the
+        // configured roots. Drain it before admitting the retained worlds.
+        std::unique_lock decode(MeshLoadMutex, std::try_to_lock);
+        if (!decode.owns_lock())
+        {
+            return false;
+        }
+        std::unique_lock lock(IngestMutex, std::try_to_lock);
+        if (!lock.owns_lock() || m_sources_frozen || m_source_readers || !Registry)
+        {
+            return false;
+        }
+        std::unique_lock releases(PendingTextureReleaseMutex, std::try_to_lock);
+        if (!releases.owns_lock() || PendingTextureReleaseCount || !Registry->TryFreeze(&token->m_registry))
+        {
+            return false;
+        }
+        m_sources_frozen        = true;
+        m_sources_changed       = false;
+        token->m_manager        = this;
+        token->m_registry_owner = Registry;
+        return true;
+    }
+
+    bool AssetManager::TryBeginSourceRead(SourceRead* token) noexcept
+    {
+        if (!token || *token)
+        {
+            return false;
+        }
+        std::lock_guard lock(IngestMutex);
+        if (m_source_loads_paused || m_sources_frozen || m_source_readers == UINT32_MAX)
+        {
+            return false;
+        }
+        ++m_source_readers;
+        token->m_manager = this;
+        return true;
+    }
+
+    void AssetManager::SourceRead::Reset() noexcept
+    {
+        if (m_manager)
+        {
+            std::lock_guard lock(m_manager->IngestMutex);
+            --m_manager->m_source_readers;
+            m_manager = nullptr;
+        }
+    }
+
+    bool AssetManager::SourceFreeze::StillHeld() const noexcept
+    {
+        if (!m_manager)
+        {
+            return false;
+        }
+        std::lock_guard lock(m_manager->IngestMutex);
+        return m_manager->m_sources_frozen && m_registry && m_manager->Registry == m_registry_owner;
+    }
+
+    bool AssetManager::SourceFreeze::StillHeldFor(const AssetManager& manager) const noexcept
+    {
+        return m_manager == &manager && StillHeld();
+    }
+
+    bool AssetManager::SourceFreeze::Changed() const noexcept
+    {
+        if (!m_manager)
+        {
+            return false;
+        }
+        std::lock_guard lock(m_manager->IngestMutex);
+        return m_manager->m_sources_changed;
+    }
+
+    void AssetManager::SourceFreeze::Reset() noexcept
+    {
+        if (m_manager)
+        {
+            std::lock_guard lock(m_manager->IngestMutex);
+            m_registry.Reset();
+            m_manager->m_sources_frozen = false;
+            m_manager                   = nullptr;
+            m_registry_owner            = nullptr;
+        }
+    }
+
     AssetHandle AssetManager::CreateHandle(uint32_t index, AssetType type)
     {
         return ((uint32_t(type) & 0xF) << 28) | (index & 0x0FFFFFFF);
@@ -400,6 +629,10 @@ namespace ZEngine::Managers
         if (!s_Instance)
             return false;
         std::lock_guard lock(s_Instance->IngestMutex);
+        if (s_Instance->m_sources_frozen)
+        {
+            return false;
+        }
         if (!s_Instance->Registry || mesh.MeshUUID.is_nil() || hierarchy.MeshUUID != mesh.MeshUUID || hierarchy.NodeHierarchyUUID.is_nil() || hierarchy.NodeHierarchyUUID == mesh.MeshUUID)
             return false;
         AssetRecordSnapshot expected = {};
@@ -500,6 +733,11 @@ namespace ZEngine::Managers
             return {};
         std::lock_guard lock(s_Instance->IngestMutex);
 
+        if (s_Instance->m_sources_frozen)
+        {
+            return {};
+        }
+
         // Dedup — return existing handle if already uploaded.
         // Use UUIDToTextureHandle (not IsRegistered): VFSScanner pre-registers texture
         // UUIDs without uploading them, so IsRegistered gives a false positive.
@@ -509,7 +747,12 @@ namespace ZEngine::Managers
             // edit). Keep returning the current image until RRM publishes a ready
             // copy-on-write replacement on the render thread.
             if (reload && s_Instance->Device && s_Instance->Device->RRM)
-                static_cast<Rendering::RenderResourceManager*>(s_Instance->Device->RRM)->ScheduleTextureReload(uuid);
+            {
+                if (!static_cast<Rendering::RenderResourceManager*>(s_Instance->Device->RRM)->ScheduleTextureReload(uuid))
+                {
+                    return {};
+                }
+            }
             if (!required || *h != s_Instance->FallbackTextureHandle)
             {
                 return *h;
@@ -624,6 +867,15 @@ namespace ZEngine::Managers
     {
         if (!s_Instance)
             return;
+        std::lock_guard lock(s_Instance->IngestMutex);
+        if (s_Instance->m_sources_frozen)
+        {
+            if (s_Instance->Registry)
+            {
+                s_Instance->Registry->MarkWatchRecoveryRequired();
+            }
+            return;
+        }
         for (size_t i = 0; i < textures.size(); ++i)
             IngestTexture(textures[i].TextureUUID, textures[i].Path);
     }
@@ -662,19 +914,27 @@ namespace ZEngine::Managers
         return true;
     }
 
-    bool AssetManager::TryIngestMaterial(const AssetMaterial& mat, const AssetRecordSnapshot* expected_record, bool required)
+    bool AssetManager::TryIngestMaterial(const AssetMaterial& mat, const AssetRecordSnapshot* expected_record, bool required, bool replace)
     {
         if (!s_Instance || !s_Instance->Registry || mat.MaterialUUID.is_nil())
         {
             return false;
         }
         std::lock_guard lock(s_Instance->IngestMutex);
+        if (s_Instance->m_sources_frozen || (replace && s_Instance->m_source_loads_paused))
+        {
+            return false;
+        }
+        if (replace && (!expected_record || expected_record->Record.State != AssetState::Stale))
+        {
+            return false;
+        }
         // Use UUIDToMaterialSlot — populated only after data is actually ingested.
         // GetAsset gives false positives: VFSScanner pre-registers all .zematerial UUIDs
         // with SlotHandle=0, so GetAsset<AssetMaterial>(uuid_N) returns Materials[0]
         // (the first ingested material) for every subsequent material → all skipped.
-        const auto*     cached_slot = s_Instance->UUIDToMaterialSlot.find(mat.MaterialUUID);
-        if (cached_slot && *cached_slot < s_Instance->MaterialCacheAllocations.size() && s_Instance->MaterialCacheAllocations[*cached_slot])
+        const auto* cached_slot = s_Instance->UUIDToMaterialSlot.find(mat.MaterialUUID);
+        if (!replace && cached_slot && *cached_slot < s_Instance->MaterialCacheAllocations.size() && s_Instance->MaterialCacheAllocations[*cached_slot])
         {
             if (required)
             {
@@ -730,7 +990,9 @@ namespace ZEngine::Managers
         {
             return false;
         }
-        if (!s_Instance->Registry->TryBindLoadedAsset(expected, CreateHandle(uint32_t(slot), AssetType::MATERIAL)))
+        const auto handle = CreateHandle(uint32_t(slot), AssetType::MATERIAL);
+        const bool bound  = replace ? s_Instance->Registry->TryBindStaleAsset(expected, handle) : s_Instance->Registry->TryBindLoadedAsset(expected, handle);
+        if (!bound)
         {
             return false;
         }
@@ -738,9 +1000,11 @@ namespace ZEngine::Managers
         storage->LastUse   = s_Instance->NextCpuCacheUse();
         if (cached_slot)
         {
+            auto* previous                             = s_Instance->MaterialCacheAllocations[slot];
             s_Instance->Materials[slot]                = std::move(copy);
             s_Instance->GPUMeshMaterials[slot]         = gpu_mat;
             s_Instance->MaterialCacheAllocations[slot] = storage.release();
+            AssetPayloadAllocation::Destroy(previous);
         }
         else
         {
@@ -749,7 +1013,10 @@ namespace ZEngine::Managers
             s_Instance->MaterialCacheAllocations.push(storage.release());
         }
         s_Instance->UUIDToMaterialSlot.insert(mat.MaterialUUID, uint32_t(slot));
-        (void) s_Instance->Registry->SetState(mat.MaterialUUID, AssetState::Loaded);
+        if (!replace)
+        {
+            (void) s_Instance->Registry->SetState(mat.MaterialUUID, AssetState::Loaded);
+        }
         return true;
     }
 
@@ -781,6 +1048,91 @@ namespace ZEngine::Managers
         if (read.Failed())
             return false;
         return TryIngestMaterial(mat, &expected, true);
+    }
+
+    VFSResult<void> AssetManager::ReloadMaterialAsset(IVFSContext& vfs, const AssetRecordSnapshot& expected, uint64_t source_hash, ArenaAllocator* scratch)
+    {
+        if (this != s_Instance || !scratch || !scratch->m_memory || expected.Record.UUID.is_nil() || expected.Record.Type != AssetType::MATERIAL || expected.Record.State != AssetState::Stale || !expected.Record.Path.IsValid() || !expected.Record.Path.Extension().Equals(".zematerial"))
+        {
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
+        }
+        auto*               registry = Registry;
+        AssetRecordSnapshot current  = {};
+        if (!registry || !registry->TryReadRecord(expected.Record.UUID, &current) || !MatchesAssetRecordSnapshot(&current.Handle, &current.Record, expected))
+        {
+            return VFSResult<void>::Fail(VFSError::Cancelled);
+        }
+        const uint64_t  recovery_generation = registry->WatchRecoveryGeneration();
+        ArenaCheckpoint checkpoint(scratch);
+        const auto      captured = CaptureAuditedSource(vfs, expected.Record.Path, *scratch, ZMega(1), source_hash);
+        if (captured.Failed())
+        {
+            return VFSResult<void>::Fail(captured.Error());
+        }
+        AssetMaterial material = {};
+        const auto    decoded  = AssetCodec::ReadMaterialAssetBytes(scratch, captured.Value(), material, expected.Record.UUID);
+        if (decoded.Failed())
+        {
+            return decoded;
+        }
+        const uuids::uuid dependencies[] = {material.AlbedoTexUUID, material.EmissiveTexUUID, material.NormalTexUUID, material.OpacityTexUUID, material.SpecularTexUUID};
+        for (const auto& id : dependencies)
+        {
+            if (id.is_nil())
+            {
+                continue;
+            }
+            AssetRecordSnapshot texture = {};
+            if (!registry->TryReadRecord(id, &texture) || texture.Record.Type != AssetType::TEXTURE || texture.Record.State != AssetState::Loaded)
+            {
+                return VFSResult<void>::Fail(VFSError::Cancelled);
+            }
+        }
+        if (Registry != registry || !TryIngestMaterial(material, &expected, true, true))
+        {
+            return VFSResult<void>::Fail(VFSError::IOError);
+        }
+        if (!MatchesRecoveryPublication(*registry, expected, AssetState::Stale))
+        {
+            registry->MarkWatchRecoveryRequired();
+            return VFSResult<void>::Fail(VFSError::Cancelled);
+        }
+        return registry->WatchRecoveryGeneration() == recovery_generation ? VFSResult<void>::Ok() : VFSResult<void>::Fail(VFSError::Cancelled);
+    }
+
+    VFSResult<void> AssetManager::DecodeRecoveryTexture(IVFSContext& vfs, const AssetRecordSnapshot& expected, uint64_t source_hash, ArenaAllocator& scratch, Core::Memory::IAllocationRoute& route, const ImageCodec::EncodedImageLimits& limits, ImageCodec::DecodedImage* output)
+    {
+        if (this != s_Instance || !scratch.m_memory || !output || !output->Pixels().empty() || expected.Record.UUID.is_nil() || expected.Record.Type != AssetType::TEXTURE || expected.Record.State != AssetState::Stale || !expected.Record.Path.IsValid() || !limits.MaxEncodedBytes)
+        {
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
+        }
+        auto*               registry = Registry;
+        AssetRecordSnapshot current  = {};
+        if (!registry || !registry->TryReadRecord(expected.Record.UUID, &current) || !MatchesAssetRecordSnapshot(&current.Handle, &current.Record, expected))
+        {
+            return VFSResult<void>::Fail(VFSError::Cancelled);
+        }
+        const auto      generation = registry->WatchRecoveryGeneration();
+        ArenaCheckpoint checkpoint(&scratch);
+        const auto      captured = CaptureAuditedSource(vfs, expected.Record.Path, scratch, limits.MaxEncodedBytes, source_hash);
+        if (captured.Failed())
+        {
+            return VFSResult<void>::Fail(captured.Error());
+        }
+        auto                     bytes   = captured.Value();
+        const auto               input   = CapturedByteSource(bytes);
+        ImageCodec::DecodedImage decoded = {};
+        const auto               result  = ImageCodec::DecodeEncodedImage(input, route, limits, &decoded);
+        if (result.Failed())
+        {
+            return result;
+        }
+        if (Registry != registry || registry->WatchRecoveryGeneration() != generation || !registry->TryReadRecord(expected.Record.UUID, &current) || !MatchesAssetRecordSnapshot(&current.Handle, &current.Record, expected))
+        {
+            return VFSResult<void>::Fail(VFSError::Cancelled);
+        }
+        *output = std::move(decoded);
+        return VFSResult<void>::Ok();
     }
 
     uint32_t AssetManager::ResolveTextureMapIndex(const uuids::uuid& id, const Core::Containers::String& path)
@@ -815,7 +1167,11 @@ namespace ZEngine::Managers
             return false;
         }
         std::scoped_lock lock(s_Instance->IngestMutex, s_Instance->PendingTextureReleaseMutex);
-        auto*            current = s_Instance->UUIDToTextureHandle.find(uuid);
+        if (s_Instance->m_sources_frozen)
+        {
+            return false;
+        }
+        auto* current = s_Instance->UUIDToTextureHandle.find(uuid);
         if (!current || current->Index != expected.Index || current->Generation != expected.Generation || (expected.Index == replacement.Index && expected.Generation == replacement.Generation))
         {
             return false;
@@ -883,22 +1239,41 @@ namespace ZEngine::Managers
 
     void AssetManager::ReleaseTexture(const uuids::uuid& uuid)
     {
+        QueueTextureRelease(uuid, false);
+    }
+
+    void AssetManager::DeferTextureRelease(const uuids::uuid& uuid)
+    {
+        QueueTextureRelease(uuid, true);
+    }
+
+    void AssetManager::QueueTextureRelease(const uuids::uuid& uuid, bool retire_gpu)
+    {
         if (!s_Instance)
+        {
             return;
+        }
         std::scoped_lock lock(s_Instance->IngestMutex, s_Instance->PendingTextureReleaseMutex);
         if (!s_Instance->UUIDToTextureHandle.find(uuid))
         {
             return;
         }
+        if (s_Instance->m_sources_frozen)
+        {
+            s_Instance->m_sources_changed = true;
+        }
         for (uint32_t index = 0; index < s_Instance->PendingTextureReleaseCount; ++index)
         {
             if (s_Instance->PendingTextureReleases[index] == uuid)
             {
+                s_Instance->PendingTextureGpuReleases[index] |= retire_gpu;
                 return;
             }
         }
         ZENGINE_VALIDATE_ASSERT(s_Instance->PendingTextureReleaseCount < MAX_PENDING_TEXTURE_RELEASES, "Texture release must fit the admitted UUID cache")
-        s_Instance->PendingTextureReleases[s_Instance->PendingTextureReleaseCount++] = uuid;
+        const auto index                             = s_Instance->PendingTextureReleaseCount++;
+        s_Instance->PendingTextureReleases[index]    = uuid;
+        s_Instance->PendingTextureGpuReleases[index] = retire_gpu;
     }
 
     void AssetManager::FlushTextureReleases()
@@ -912,9 +1287,15 @@ namespace ZEngine::Managers
         // could otherwise publish in that gap and the delayed UUID patch would
         // erase a different image than the one captured for GPU retirement.
         std::scoped_lock cache_lock(s_Instance->IngestMutex, s_Instance->PendingTextureReleaseMutex);
-        uuids::uuid      local[MAX_PENDING_TEXTURE_RELEASES] = {};
-        const uint32_t   count                               = s_Instance->PendingTextureReleaseCount;
+        if (s_Instance->m_sources_frozen)
+        {
+            return;
+        }
+        uuids::uuid    local[MAX_PENDING_TEXTURE_RELEASES]       = {};
+        bool           release_gpu[MAX_PENDING_TEXTURE_RELEASES] = {};
+        const uint32_t count                                     = s_Instance->PendingTextureReleaseCount;
         Helpers::secure_memcpy(local, sizeof(local), s_Instance->PendingTextureReleases, count * sizeof(local[0]));
+        Helpers::secure_memcpy(release_gpu, sizeof(release_gpu), s_Instance->PendingTextureGpuReleases, count * sizeof(release_gpu[0]));
         s_Instance->PendingTextureReleaseCount = 0;
         if (count == 0)
         {
@@ -925,6 +1306,15 @@ namespace ZEngine::Managers
         // unsynchronized and also written by IngestMaterial/IngestTexture under this lock.
         for (uint32_t r = 0; r < count; ++r)
         {
+            if (release_gpu[r] && s_Instance->Device && s_Instance->Device->RRM)
+            {
+                const auto* handle   = s_Instance->UUIDToTextureHandle.find(local[r]);
+                const auto  fallback = s_Instance->FallbackTextureHandle;
+                if (handle && handle->Valid() && (handle->Index != fallback.Index || handle->Generation != fallback.Generation))
+                {
+                    static_cast<Rendering::RenderResourceManager*>(s_Instance->Device->RRM)->ReleaseTexture(*handle);
+                }
+            }
             s_Instance->UUIDToTextureHandle.remove(local[r]);
 
             // Sentinel set directly, not via ResolveTextureMapIndex — its path fallback
@@ -976,17 +1366,209 @@ namespace ZEngine::Managers
         return TryGetMeshDrawCountLocked(id, out_draws);
     }
 
+    bool AssetManager::TryGetRetainedMeshDrawCount(const uuids::uuid& id, const AssetCacheLease& lease, uint32_t* out_draws)
+    {
+        if (!out_draws || id.is_nil() || !lease.Initialized())
+        {
+            return false;
+        }
+        std::lock_guard lock(IngestMutex);
+        const auto*     binding = MeshBindings.find(id);
+        const auto*     mesh    = GetMeshAsset(id);
+        if (!binding || !mesh || binding->MeshSlot >= Meshes.size() || mesh != &Meshes[binding->MeshSlot] || binding->MeshSlot >= MeshCacheAllocations.size() || binding->MeshSlot >= AssetCacheLease::SlotsPerType || !lease.ContainsExact(binding->MeshSlot, MeshCacheAllocations[binding->MeshSlot]))
+        {
+            return false;
+        }
+        for (const auto& submesh : mesh->SubMeshes)
+        {
+            if (submesh.MaterialUUID.is_nil())
+            {
+                continue;
+            }
+            const auto* slot = UUIDToMaterialSlot.find(submesh.MaterialUUID);
+            if (!slot || *slot >= Materials.size() || *slot >= MaterialCacheAllocations.size() || *slot >= AssetCacheLease::SlotsPerType || !lease.ContainsExact(AssetCacheLease::SlotsPerType + *slot, MaterialCacheAllocations[*slot]))
+            {
+                return false;
+            }
+            const auto&       material   = Materials[*slot];
+            const uuids::uuid textures[] = {material.AlbedoTexUUID, material.EmissiveTexUUID, material.NormalTexUUID, material.OpacityTexUUID, material.SpecularTexUUID};
+            for (const auto& texture : textures)
+            {
+                if (texture.is_nil())
+                {
+                    continue;
+                }
+                AssetHandle handle = {};
+                if (!Registry || !Registry->TryReadSlot(texture, AssetType::TEXTURE, &handle) || ReadAssetHandleType(handle) != AssetType::TEXTURE)
+                {
+                    return false;
+                }
+                const auto index = ReadAssetHandleIndex(handle);
+                if (index >= TextureCacheAllocations.size() || index >= AssetCacheLease::SlotsPerType || !lease.ContainsExact(AssetCacheLease::SlotsPerType * 2 + index, TextureCacheAllocations[index]))
+                {
+                    return false;
+                }
+            }
+        }
+        return TryGetMeshDrawCountLocked(id, out_draws);
+    }
+
+    bool AssetManager::TryGetRetainedMeshVersion(const uuids::uuid& id, const AssetCacheLease& lease, uint32_t* out_draws, uint64_t* out_version)
+    {
+        if (!out_draws || !out_version)
+        {
+            return false;
+        }
+        std::lock_guard lock(IngestMutex);
+        uint32_t        draws = 0;
+        if (!TryGetRetainedMeshDrawCount(id, lease, &draws))
+        {
+            return false;
+        }
+        const auto* binding = MeshBindings.find(id);
+        const auto  version = binding ? lease.VersionAt(binding->MeshSlot) : 0;
+        if (!version)
+        {
+            return false;
+        }
+        *out_draws   = draws;
+        *out_version = version;
+        return true;
+    }
+
+    bool AssetManager::LeasedMeshView::TryGetDrawCount(uint32_t* output) const noexcept
+    {
+        if (!output || !VertexFloats || VertexFloats % 8 || !Indices || SubMeshes.empty() || SubMeshes.size() > UINT32_MAX)
+        {
+            return false;
+        }
+        const auto vertices = VertexFloats / 8;
+        for (const auto& submesh : SubMeshes)
+        {
+            if (!submesh.VertexCount || !submesh.IndexCount || submesh.VertexOffset > vertices || submesh.VertexCount > vertices - submesh.VertexOffset || submesh.IndexOffset > Indices || submesh.IndexCount > Indices - submesh.IndexOffset)
+            {
+                return false;
+            }
+        }
+        *output = static_cast<uint32_t>(SubMeshes.size());
+        return true;
+    }
+
+    bool AssetManager::TryGetLeasedMeshView(const uuids::uuid& id, const AssetCacheLease& lease, LeasedMeshView* output)
+    {
+        if (!output || id.is_nil() || !lease.Initialized())
+        {
+            return false;
+        }
+        std::lock_guard lock(IngestMutex);
+        const auto*     binding = MeshBindings.find(id);
+        const auto*     mesh    = GetMeshAsset(id);
+        if (!binding || !mesh || binding->MeshSlot >= Meshes.size() || mesh != &Meshes[binding->MeshSlot] || binding->MeshSlot >= MeshCacheAllocations.size() || binding->MeshSlot >= AssetCacheLease::SlotsPerType || !lease.ContainsExact(binding->MeshSlot, MeshCacheAllocations[binding->MeshSlot]))
+        {
+            return false;
+        }
+        const auto version = lease.VersionAt(binding->MeshSlot);
+        if (!version)
+        {
+            return false;
+        }
+        *output = {
+            {mesh->SubMeshes.data(), mesh->SubMeshes.size()},
+            mesh->Vertices.size(), mesh->Indices.size(), version
+        };
+        return true;
+    }
+
+    bool AssetManager::MatchesFrozenRetainedMeshIdentity(const uuids::uuid& id, const AssetCacheLease& lease, uint64_t expected_version, const SourceFreeze& freeze)
+    {
+        if (id.is_nil() || !lease.Initialized() || !expected_version)
+        {
+            return false;
+        }
+        std::lock_guard lock(IngestMutex);
+        if (!freeze.StillHeldFor(*this))
+        {
+            return false;
+        }
+        const auto* binding = MeshBindings.find(id);
+        const auto* mesh    = GetMeshAsset(id);
+        return binding && mesh && binding->MeshSlot < Meshes.size() && mesh == &Meshes[binding->MeshSlot] && binding->MeshSlot < MeshCacheAllocations.size() && binding->MeshSlot < AssetCacheLease::SlotsPerType && lease.ContainsExact(binding->MeshSlot, MeshCacheAllocations[binding->MeshSlot]) && lease.VersionAt(binding->MeshSlot) == expected_version;
+    }
+
+    bool AssetManager::TryGetRetainedMaterialBinding(const uuids::uuid& id, const AssetCacheLease& lease, Rendering::Meshes::RetainedMaterialBinding* out)
+    {
+        if (!out || id.is_nil() || !lease.Initialized())
+        {
+            return false;
+        }
+        std::lock_guard lock(IngestMutex);
+        const auto*     slot = UUIDToMaterialSlot.find(id);
+        if (!slot || *slot >= AssetCacheLease::SlotsPerType || *slot >= Materials.size() || *slot >= GPUMeshMaterials.size() || *slot >= MaterialCacheAllocations.size() || Materials[*slot].MaterialUUID != id || !lease.ContainsExact(AssetCacheLease::SlotsPerType + *slot, MaterialCacheAllocations[*slot]))
+        {
+            return false;
+        }
+        const auto&               source           = Materials[*slot];
+        const auto&               gpu              = GPUMeshMaterials[*slot];
+        const float*              source_vectors[] = {source.AmbientColor, source.EmissiveColor, source.AlbedoColor, source.SpecularColor, source.RoughnessColor, source.Factors};
+        const Core::Maths::Vec4f* gpu_vectors[]    = {&gpu.AmbientColor, &gpu.EmissiveColor, &gpu.AlbedoColor, &gpu.SpecularColor, &gpu.RoughnessColor, &gpu.Factors};
+        for (uint32_t vector = 0; vector < 6; ++vector)
+        {
+            for (uint32_t axis = 0; axis < 4; ++axis)
+            {
+                if (std::bit_cast<uint32_t>(source_vectors[vector][axis]) != std::bit_cast<uint32_t>((*gpu_vectors[vector])[axis]))
+                {
+                    return false;
+                }
+            }
+        }
+        if (source.AlphaMode != gpu.AlphaMode)
+        {
+            return false;
+        }
+        const uuids::uuid                                 ids[]    = {source.AlbedoTexUUID, source.EmissiveTexUUID, source.NormalTexUUID, source.OpacityTexUUID, source.SpecularTexUUID};
+        const Core::Containers::String*                   paths[]  = {&source.AlbedoTexPath, &source.EmissiveTexPath, &source.NormalTexPath, &source.OpacityTexPath, &source.SpecularTexPath};
+        const uint32_t                                    maps[]   = {gpu.AlbedoMap, gpu.EmissiveMap, gpu.NormalMap, gpu.OpacityMap, gpu.SpecularMap};
+        std::array<Rendering::Textures::TextureHandle, 5> textures = {};
+        for (uint32_t map = 0; map < 5; ++map)
+        {
+            if (ids[map].is_nil() && paths[map]->empty() && maps[map] == INVALID_MAP_HANDLE)
+            {
+                continue;
+            }
+            AssetHandle handle = {};
+            if (ids[map].is_nil() || maps[map] == INVALID_MAP_HANDLE || !Registry || !Registry->TryReadSlot(ids[map], AssetType::TEXTURE, &handle) || ReadAssetHandleType(handle) != AssetType::TEXTURE)
+            {
+                return false;
+            }
+            const auto  index   = ReadAssetHandleIndex(handle);
+            const auto* texture = UUIDToTextureHandle.find(ids[map]);
+            if (index >= AssetCacheLease::SlotsPerType || index >= TextureCacheAllocations.size() || !lease.ContainsExact(AssetCacheLease::SlotsPerType * 2 + index, TextureCacheAllocations[index]) || !texture || !texture->Valid() || *texture == FallbackTextureHandle || texture->Index != maps[map])
+            {
+                return false;
+            }
+            textures[map] = *texture;
+        }
+        Rendering::Meshes::RetainedMaterialBinding result = {.UUID = id, .CpuVersion = lease.VersionAt(AssetCacheLease::SlotsPerType + *slot)};
+        if (!result.CpuVersion || !Rendering::Meshes::FingerprintMaterialBinding(gpu, textures, &result.Fingerprint))
+        {
+            return false;
+        }
+        *out = result;
+        return true;
+    }
+
     bool AssetManager::TryGetMeshDrawCountLocked(const uuids::uuid& id, uint32_t* out_draws)
     {
         const auto* mesh = GetMeshAsset(id);
-        if (!mesh || mesh->Vertices.empty() || mesh->Vertices.size() % 8 != 0 || mesh->Indices.empty() || mesh->SubMeshes.empty() || mesh->SubMeshes.size() > UINT32_MAX)
+        if (!mesh)
+        {
             return false;
-        const auto vertices = mesh->Vertices.size() / 8;
-        for (const auto& sub : mesh->SubMeshes)
-            if (!sub.VertexCount || !sub.IndexCount || sub.VertexOffset > vertices || sub.VertexCount > vertices - sub.VertexOffset || sub.IndexOffset > mesh->Indices.size() || sub.IndexCount > mesh->Indices.size() - sub.IndexOffset)
-                return false;
-        *out_draws = static_cast<uint32_t>(mesh->SubMeshes.size());
-        return true;
+        }
+        const LeasedMeshView view = {
+            {mesh->SubMeshes.data(), mesh->SubMeshes.size()},
+            mesh->Vertices.size(), mesh->Indices.size(), 0
+        };
+        return view.TryGetDrawCount(out_draws);
     }
 
     bool AssetManager::TryGetMeshBounds(const uuids::uuid& id, Core::Maths::Vec3f& out_center, float& out_radius)
@@ -1123,11 +1705,13 @@ namespace ZEngine::Managers
         return gen();
     }
 
-    VFSResult<uint32_t> AssetManager::PublishMesh(const AssetRecordSnapshot& expected, AssetMesh&& mesh, AssetNodeHierarchy&& hierarchy, AssetPayloadAllocation* storage)
+    VFSResult<uint32_t> AssetManager::PublishMesh(const AssetRecordSnapshot& expected, AssetMesh&& mesh, AssetNodeHierarchy&& hierarchy, AssetPayloadAllocation* storage, bool recovery)
     {
         const auto uuid = mesh.MeshUUID;
-        if (!Registry || !storage || uuid != expected.Record.UUID || expected.Record.Type != AssetType::MESH || hierarchy.MeshUUID != uuid)
+        if (m_sources_frozen || !Registry || !storage || uuid != expected.Record.UUID || expected.Record.Type != AssetType::MESH || hierarchy.MeshUUID != uuid)
+        {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         auto*                      binding            = MeshBindings.find(uuid);
         const bool                 replacing          = binding != nullptr;
         const auto                 mesh_slot          = replacing ? binding->MeshSlot : Meshes.size();
@@ -1148,7 +1732,8 @@ namespace ZEngine::Managers
             return VFSResult<uint32_t>::Fail(VFSError::OutOfMemory);
         const auto mesh_handle      = CreateHandle(uint32_t(mesh_slot), AssetType::MESH);
         const auto hierarchy_handle = CreateHandle(uint32_t(hierarchy_slot), AssetType::MESH_HIERARCHY);
-        if (!Registry->TryBindLoadedMesh(expected, hierarchy.NodeHierarchyUUID, mesh_handle, hierarchy_handle, retained))
+        const bool bound            = recovery ? Registry->TryBindStaleMesh(expected, hierarchy.NodeHierarchyUUID, mesh_handle, hierarchy_handle, retained) : Registry->TryBindLoadedMesh(expected, hierarchy.NodeHierarchyUUID, mesh_handle, hierarchy_handle, retained);
+        if (!bound)
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
         const auto draws          = uint32_t(mesh.SubMeshes.size());
         const auto hierarchy_uuid = hierarchy.NodeHierarchyUUID;
@@ -1175,14 +1760,16 @@ namespace ZEngine::Managers
         }
         if (replacing)
         {
-            // OnReady alone skips an existing GPU buffer. Invalidate it before
-            // announcing readiness so both rendering and thumbnail consumers see
-            // the new payload, including a source deleted and reimported in place.
+            // Invalidate dependent consumers before announcing readiness. The
+            // renderer queues the replacement only when readiness is published.
             Registry->MarkStale(uuid);
             Registry->MarkStale(hierarchy_uuid);
         }
-        (void) Registry->SetState(uuid, AssetState::Loaded);
-        (void) Registry->SetState(hierarchy_uuid, AssetState::Loaded);
+        if (!recovery)
+        {
+            (void) Registry->SetState(uuid, AssetState::Loaded);
+            (void) Registry->SetState(hierarchy_uuid, AssetState::Loaded);
+        }
         return VFSResult<uint32_t>::Ok(draws);
     }
 
@@ -1291,7 +1878,7 @@ namespace ZEngine::Managers
     size_t AssetManager::TrimCpuCacheLocked(const AssetMesh* protected_source, size_t target_bytes)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Worker.CpuCacheMaintenance");
-        if (!target_bytes)
+        if (m_sources_frozen || !target_bytes)
         {
             return 0;
         }
@@ -1421,6 +2008,37 @@ namespace ZEngine::Managers
 
     VFSResult<uint32_t> AssetManager::LoadMeshAsset(IVFSContext& vfs, const uuids::uuid& uuid, const AssetCodec::MeshAssetReadLimits& limits, const std::atomic<bool>* cancelled, AssetCacheLease* lease)
     {
+        return LoadMeshAssetInternal(vfs, uuid, limits, cancelled, lease, nullptr, 0);
+    }
+
+    VFSResult<uint32_t> AssetManager::ReloadMeshAsset(IVFSContext& vfs, const AssetRecordSnapshot& expected, uint64_t source_hash, const AssetCodec::MeshAssetReadLimits& limits, const std::atomic<bool>* cancelled)
+    {
+        if (expected.Record.UUID.is_nil() || expected.Record.State != AssetState::Stale)
+        {
+            return VFSResult<uint32_t>::Fail(VFSError::InvalidPath);
+        }
+        AssetRecordSnapshot current = {};
+        if (!Registry || !Registry->TryReadRecord(expected.Record.UUID, &current) || !MatchesAssetRecordSnapshot(&current.Handle, &current.Record, expected))
+        {
+            return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
+        auto*          registry            = Registry;
+        const uint64_t recovery_generation = registry->WatchRecoveryGeneration();
+        const auto     result              = LoadMeshAssetInternal(vfs, expected.Record.UUID, limits, cancelled, nullptr, &expected, source_hash);
+        if (result.Failed())
+        {
+            return result;
+        }
+        if (Registry != registry || !MatchesRecoveryPublication(*registry, expected, AssetState::Stale))
+        {
+            registry->MarkWatchRecoveryRequired();
+            return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
+        return registry->WatchRecoveryGeneration() == recovery_generation ? result : VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+    }
+
+    VFSResult<uint32_t> AssetManager::LoadMeshAssetInternal(IVFSContext& vfs, const uuids::uuid& uuid, const AssetCodec::MeshAssetReadLimits& limits, const std::atomic<bool>* cancelled, AssetCacheLease* lease, const AssetRecordSnapshot* reload, uint64_t source_hash)
+    {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Worker.MeshLoad");
         const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
         if (stopped())
@@ -1429,13 +2047,24 @@ namespace ZEngine::Managers
         {
             return VFSResult<uint32_t>::Fail(VFSError::OutOfMemory);
         }
+        // Keep the current immutable payload alive if pressure relief runs
+        // while a replacement is being decoded and staged.
+        AssetPayloadPin previous = reload ? PinMeshPayload(uuid) : AssetPayloadPin{};
         if (CpuRetention.load(std::memory_order_relaxed) == CpuCacheRetention::ZeroRetention)
         {
             (void) TrimCpuCache();
         }
         uint32_t   draws = 0;
         const auto reuse = [&] {
+            if (reload)
+            {
+                return false;
+            }
             std::lock_guard lock(IngestMutex);
+            if (m_source_loads_paused || m_sources_frozen)
+            {
+                return false;
+            }
             if (!TryGetMeshDrawCountLocked(uuid, &draws))
             {
                 return false;
@@ -1466,12 +2095,23 @@ namespace ZEngine::Managers
             return VFSResult<uint32_t>::Fail(VFSError::AlreadyExists);
         if (stopped())
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        {
+            std::lock_guard lock(IngestMutex);
+            if (m_source_loads_paused || m_sources_frozen)
+            {
+                return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+            }
+        }
         if (reuse())
             return VFSResult<uint32_t>::Ok(draws);
         AssetRecordSnapshot expected = {};
         auto*               registry = Registry;
         if (!registry || !registry->TryReadRecord(uuid, &expected))
             return VFSResult<uint32_t>::Fail(VFSError::NotFound);
+        if (reload && !MatchesAssetRecordSnapshot(&expected.Handle, &expected.Record, *reload))
+        {
+            return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         if (expected.Record.Type != AssetType::MESH || !expected.Record.Path.IsValid() || !expected.Record.Path.Extension().Equals(".zemesh"))
             return VFSResult<uint32_t>::Fail(VFSError::InvalidPath);
         if (!limits.MaxDecodedBytes || limits.MaxDecodedBytes > ZMega(512ULL))
@@ -1481,7 +2121,22 @@ namespace ZEngine::Managers
         scratch.Initialize(limits.MaxDecodedBytes, 0, "AssetManager/MeshRead");
         AssetMesh          source           = {};
         AssetNodeHierarchy source_hierarchy = {};
-        const auto         read             = AssetCodec::ReadMeshAssetFileVFS(&scratch, vfs, expected.Record.Path, &source, &source_hierarchy, uuid, limits);
+        VFSResult<void>    read             = VFSResult<void>::Ok();
+        if (reload)
+        {
+            const auto captured = CaptureAuditedSource(vfs, expected.Record.Path, scratch, std::min(limits.MaxFileBytes, uint64_t(limits.MaxDecodedBytes)), source_hash);
+            if (captured.Failed())
+            {
+                return VFSResult<uint32_t>::Fail(captured.Error());
+            }
+            auto       bytes = captured.Value();
+            const auto input = CapturedByteSource(bytes);
+            read             = AssetCodec::ReadMeshAsset(input, &scratch, &source, &source_hierarchy, uuid, limits);
+        }
+        else
+        {
+            read = AssetCodec::ReadMeshAssetFileVFS(&scratch, vfs, expected.Record.Path, &source, &source_hierarchy, uuid, limits);
+        }
         if (read.Failed())
             return VFSResult<uint32_t>::Fail(read.Error());
         if (stopped())
@@ -1498,6 +2153,14 @@ namespace ZEngine::Managers
         {
             if (submesh.MaterialUUID.is_nil())
                 continue;
+            if (reload)
+            {
+                AssetRecordSnapshot material = {};
+                if (!registry->TryReadRecord(submesh.MaterialUUID, &material) || material.Record.State != AssetState::Loaded)
+                {
+                    return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+                }
+            }
             ArenaScratch material_decode(&scratch);
             if (!IngestMaterialFromUUID(material_decode.Arena(), submesh.MaterialUUID))
                 return VFSResult<uint32_t>::Fail(VFSError::NotFound);
@@ -1547,7 +2210,7 @@ namespace ZEngine::Managers
         // its complete binding; it must never replace or mark that binding stale.
         if (reuse())
             return VFSResult<uint32_t>::Ok(draws);
-        const auto published = PublishMesh(expected, std::move(mesh), std::move(hierarchy), storage.get());
+        const auto published = PublishMesh(expected, std::move(mesh), std::move(hierarchy), storage.get(), reload != nullptr);
         if (published.Succeeded())
         {
             (void) storage.release();

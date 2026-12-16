@@ -984,7 +984,7 @@ TEST_F(AssetImporterPanelTest, MetadataRegistersDependenciesWithoutBindingRuntim
         ASSERT_TRUE(meta.Succeeded());
         EXPECT_EQ(meta.Value().Status, ImportStatus::UpToDate);
         auto* registry = AssetManager::Instance()->Registry;
-        registry->OnScanFileDiscovered(vfs, path, ZEngine::Core::VFS::AssetRegistry::InferTypeFromExtension(path));
+        registry->OnScanFileDiscovered(vfs, path, ZEngine::Core::VFS::AssetRegistry::InferTypeFromExtension(path), hash.Value());
         AssetRecordSnapshot snapshot{};
         ASSERT_TRUE(registry->TryReadRecordByPath(path, &snapshot));
         EXPECT_EQ(snapshot.Record.State, AssetState::Registered);
@@ -1181,6 +1181,7 @@ TEST_F(AssetImporterPanelTest, WrongThreadCannotFinalizeOrCloseAnImport)
 TEST_F(AssetImporterPanelTest, PendingRawDropIsConsumedWithoutBuildingPanelAndKeepsOriginalEpoch)
 {
     using Access = Tetragrama::Panels::AssetImporterPanelTestAccess;
+    ASSERT_TRUE(editor->Session.Initialize(&memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
     ZEngine::Helpers::secure_strcpy(config.PendingImportPath, sizeof(config.PendingImportPath), "/Source/Delayed.OBJ");
     config.PendingImportEpoch = 47;
     editor->AssetImporter     = &importer;
@@ -1191,6 +1192,7 @@ TEST_F(AssetImporterPanelTest, PendingRawDropIsConsumedWithoutBuildingPanelAndKe
     EXPECT_EQ(Access::DropEpoch(importer), 47u);
     EXPECT_FALSE(Access::Idle(importer));
     editor->AssetImporter = nullptr;
+    editor->Session.Shutdown();
 }
 
 TEST_F(AssetImporterPanelTest, DropZoneSelectsSupportedSourceAndShowsOptions)

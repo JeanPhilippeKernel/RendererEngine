@@ -27,8 +27,8 @@ namespace ZEngine::Core::VFS
         uint64_t DirsFound     = 0;
         uint64_t DurationMs    = 0;
         uint64_t MetasCreated  = 0; // .meta generated for the first time
-        uint64_t MetasUpdated  = 0; // .meta existed but source SHA changed
-        uint64_t MetasUpToDate = 0; // .meta existed and SHA matched
+        uint64_t MetasUpdated  = 0; // existing metadata has a different source hash
+        uint64_t MetasUpToDate = 0; // existing metadata has the current source hash
         uint64_t Errors        = 0; // failed directory/asset operations; affected sidecars are preserved
     };
 
@@ -38,20 +38,27 @@ namespace ZEngine::Core::VFS
         static constexpr size_t   SlotArenaReserve      = ZMega(128);
         static constexpr uint32_t MaxScanTasks          = 1024;
 
+        /// Source formats indexed by the project scanner and recovery audit.
+        [[nodiscard]] static bool IsAssetExtension(const VFSPath& path);
+
         VFSScanner();
         ~VFSScanner();
 
-        void Initialize(Core::Memory::ArenaAllocator* page_source);
+        void               Initialize(Core::Memory::ArenaAllocator* page_source);
         // False means background admission is saturated/unavailable. Retry later;
         // the root is never enumerated inline on the caller.
-        bool Scan(IVFSContext* context, VFSPath root, VFSDirectoryCache* cache);
+        bool               Scan(IVFSContext* context, VFSPath root, VFSDirectoryCache* cache);
 
-        void Cancel();
+        void               Cancel();
 
-        bool IsScanning() const;
+        bool               IsScanning() const;
 
-        void SetOnScanComplete(void* context, void (*callback)(void*, ScanStats));
-        void SetAssetRegistry(ZEngine::Core::VFS::AssetRegistry* registry)
+        /// Also covers the completion callback, which can run after scanning
+        /// is reported finished. Direct new Scan calls still need coordination.
+        [[nodiscard]] bool IsQuiescent() const;
+
+        void               SetOnScanComplete(void* context, void (*callback)(void*, ScanStats));
+        void               SetAssetRegistry(ZEngine::Core::VFS::AssetRegistry* registry)
         {
             m_registry = registry;
         }
@@ -87,6 +94,7 @@ namespace ZEngine::Core::VFS
         void (*m_complete_callback)(void*, ScanStats) = nullptr;
 
         PaddedAtomic<bool>                             m_is_scanning{};
+        PaddedAtomic<uint32_t>                         m_completion_callbacks{};
         PaddedAtomic<bool>                             m_cancel_requested{};
         PaddedAtomic<int32_t>                          m_pending_tasks{};
         PaddedAtomic<uint64_t>                         m_files_found{};

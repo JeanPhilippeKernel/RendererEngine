@@ -328,6 +328,36 @@ TEST(RecentScenesTest, ExistingHistoryFormatRoundtripsWithoutLosingScenePaths)
     EXPECT_STREQ(recent.Items[1].Path, "/Project/Scenes/Scene A.zescene");
 }
 
+TEST(RecentScenesTest, ProjectHistoryUsesEngineCacheAndKeepsLegacyEntries)
+{
+    TemporaryProjectConfiguration project = {};
+    const auto                    legacy  = project.Root / ".zengine" / "recent_levels.txt";
+    const auto                    current = project.Root / ".zodiacengine" / "editor" / "recent_levels.txt";
+    std::error_code               error   = {};
+    ASSERT_TRUE(std::filesystem::create_directories(legacy.parent_path(), error));
+    ASSERT_FALSE(error);
+    {
+        std::ofstream output(legacy);
+        ASSERT_TRUE(output.is_open());
+        output << "1700000000\t/Project/Scenes/Old.zescene\n";
+    }
+    Tetragrama::Components::RecentScenes recent = {};
+    recent.LoadProject(project.Root.string());
+    ASSERT_EQ(recent.Count, 1);
+    EXPECT_STREQ(recent.Items[0].Path, "/Project/Scenes/Old.zescene");
+    EXPECT_TRUE(recent.IsProject(project.Root.string()));
+    recent.Push("/Project/Scenes/New.zescene");
+    ASSERT_TRUE(std::filesystem::exists(current));
+    Tetragrama::Components::RecentScenes reloaded = {};
+    reloaded.LoadProject(project.Root.string());
+    ASSERT_EQ(reloaded.Count, 2);
+    EXPECT_STREQ(reloaded.Items[1].Path, "/Project/Scenes/Old.zescene");
+    reloaded.Clear();
+    reloaded.LoadProject(project.Root.string());
+    EXPECT_EQ(reloaded.Count, 0); // An intentionally empty current list wins over legacy.
+    EXPECT_TRUE(std::filesystem::exists(legacy));
+}
+
 TEST(RecentScenesTest, HistoryParsingIsBoundedAndRejectsMalformedRecords)
 {
     using Tetragrama::Components::RecentScenes;

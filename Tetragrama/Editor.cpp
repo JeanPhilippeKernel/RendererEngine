@@ -10,10 +10,14 @@
 #include <ZEngine/Core/CoreEvent.h>
 #include <ZEngine/Core/VFS/Registry/AssetRecord.h>
 #include <ZEngine/ECS/SceneRuntimeCamera.h>
+#include <ZEngine/ECS/Systems/LightSyncSystem.h>
+#include <ZEngine/ECS/Systems/TransformSyncSystem.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Importers/ImportCoordinator.h>
+#include <ZEngine/Input/InputManager.h>
 #include <ZEngine/Managers/AssetManager.h>
+#include <ZEngine/Profiling/Profiling.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUIIcons.h>
@@ -32,6 +36,7 @@ using namespace ZEngine::Core::Containers;
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Helpers;
 using namespace Tetragrama::Layers;
+using PlayAdmissionOutcome = Tetragrama::EditorPlayAdmissionReport::Outcome;
 
 namespace Tetragrama
 {
@@ -429,7 +434,29 @@ namespace Tetragrama
 
     void Editor::OnInitialized()
     {
-        auto* engine = ZEngine::Engine::GetContext();
+        auto* engine             = ZEngine::Engine::GetContext();
+        m_play_catalog_finalized = true;
+        if (engine && !engine->RuntimeSystems.Sealed())
+        {
+            bool registered = true;
+            for (uint32_t i = 0; i < m_configured_play_system_count; ++i)
+            {
+                registered = engine->RuntimeSystems.Register(m_configured_play_systems[i]) && registered;
+            }
+            m_play_catalog_sealed = registered && engine->RuntimeSystems.Seal(m_configured_play_commands);
+            if (!m_play_catalog_sealed)
+            {
+                ZENGINE_CORE_ERROR("[Editor] Could not seal the declared Play system catalog")
+            }
+        }
+        else if (engine)
+        {
+            m_play_catalog_sealed = !m_play_system_configuration_provided || engine->RuntimeSystems.Matches({m_configured_play_systems.data(), m_configured_play_system_count}, m_configured_play_commands);
+            if (!m_play_catalog_sealed)
+            {
+                ZENGINE_CORE_ERROR("[Editor] The sealed Play catalog does not match the configured game systems")
+            }
+        }
         if (!engine || !MeshDrop.Initialize(engine->ImportPipelineArena))
             ZENGINE_CORE_ERROR("[Editor] Could not initialize the bounded mesh-drop workspace")
         auto editor_scene          = ZPushStructCtor<EditorScene>(&EditorArena);
@@ -445,6 +472,8 @@ namespace Tetragrama
         AssetThumbnails = &pm->thumbnails;
         AssetImporter   = &pm->importer;
         ContentBrowser  = &pm->project;
+        Inspector       = &pm->inspector;
+        Hierarchy       = &pm->hierarchy;
         ZUIUILayer->AddComponent(pm);
 
         // Editor shell: menu bar + floating overlays (settings, etc.)
@@ -683,8 +712,390 @@ namespace Tetragrama
         OnEvent(e);
     }
 
+    bool Editor::BeginPlayCapture(ZEngine::EngineContext& engine, ZEngine::ECS::SceneDiagnostics* diagnostics)
+    {
+        if (!Session.OnOwnerThread())
+        {
+            return false;
+        }
+        if (m_play_catalog_finalized && !m_play_catalog_sealed)
+        {
+            ZEngine::ECS::SceneDiagnosticError(diagnostics, "The configured Play system catalog could not be sealed.", ZEngine::ECS::SceneDiagnosticCode::UnsupportedCapability);
+            return false;
+        }
+        auto* assets = ZEngine::Managers::AssetManager::Instance();
+        auto* owner  = static_cast<EditorScene*>(CurrentScene);
+        if (m_play_capture.Status() != EditorPlayCaptureHost::State::Idle || m_closing || m_cooked_runtime_view || m_publishing_scene || m_processing_scene_open || SceneOpenPending() || m_scene_save.Pending || m_scene_save_picker.valid() || m_scene_open_picker.valid() || m_scene_file_input.Command != SceneFileCommand::None || m_new_scene_pending || m_editor_close_pending || SceneChangePromptState().Visible() || (AssetImporter && AssetImporter->HasOutstandingWork()) || !assets || !owner || !engine.SceneSchemas || engine.App != this)
+        {
+            return false;
+        }
+        if (!engine.SceneSchemas->FreezeForWorker(diagnostics))
+        {
+            return false;
+        }
+        const bool opened_phase = !Session.InMutationPhase();
+        if (opened_phase && !Session.BeginMutationPhase())
+        {
+            return false;
+        }
+        auto* const ctx               = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+        const bool  had_interaction   = Session.Active();
+        const auto  suspension_serial = Session.SuspensionSerial();
+        const auto  control_key       = Session.ControlKey();
+        const auto  control_serial    = Session.ControlPointerSerial();
+        const auto  pending_key       = ctx ? ctx->ActiveKey : 0;
+        const auto  pending_serial    = ctx ? ctx->MousePressSerial[0] : 0;
+        const bool  pending_control   = pending_serial && Session.HasPendingControl(pending_key, pending_serial);
+        DiscardSceneSettings();
+        const auto& authored = owner->AuthoredAssetVersions();
+        const auto* first    = authored.Initialized() ? &authored : nullptr;
+        const auto* second   = m_loaded_scene && m_loaded_scene->Instance().SourceAssets().Initialized() ? &m_loaded_scene->Instance().SourceAssets() : nullptr;
+        const bool  started  = m_play_capture.Begin(Session, *owner, engine, *engine.SceneSchemas, engine.SceneDocumentWorkingBytes, first, second, *assets, diagnostics);
+        if (started)
+        {
+            // The worker has not been submitted yet. Publish the restored
+            // authoring pose once, then retain it until the snapshot read ends.
+            ZEngine::ECS::Systems::SyncECSToRenderScene(*engine.Scene, 1.f, *owner);
+            ZEngine::ECS::Systems::SyncECSToLights(*engine.Scene, *owner);
+        }
+        const bool interrupted = Session.SuspensionSerial() != suspension_serial || (had_interaction && !Session.Active()) || (pending_control && !Session.HasPendingControl(pending_key, pending_serial));
+        if (interrupted)
+        {
+            if (CameraController)
+            {
+                CameraController->ResetForInputTransition();
+            }
+            if (Inspector)
+            {
+                Inspector->CancelEditing(ctx, Session);
+            }
+            if (Hierarchy)
+            {
+                Hierarchy->CancelEditing(ctx);
+            }
+            GizmoViewport.RetireCancelledInteraction(Session, ctx);
+            if (ctx)
+            {
+                const bool retired_control = control_key && ctx->ActiveKey == control_key && ctx->MousePressSerial[0] == control_serial;
+                const bool retired_pending = pending_control && ctx->ActiveKey == pending_key && ctx->MousePressSerial[0] == pending_serial;
+                if (retired_control || retired_pending)
+                {
+                    ctx->ActiveKey       = 0;
+                    ctx->MousePressed[0] = false;
+                }
+                ctx->InteractionCapture = {Session.Active(), Session.Active()};
+            }
+            CancelObjectPick();
+            CancelHoverPick();
+        }
+        if (opened_phase)
+        {
+            Session.EndMutationPhase();
+        }
+        return started;
+    }
+
+    bool Editor::ConfigurePlaySystems(std::span<const ZEngine::ECS::SystemFn> systems, uint32_t max_commands) noexcept
+    {
+        if (m_play_catalog_finalized || systems.size() > m_configured_play_systems.size() || max_commands > ZEngine::ECS::WorldCommands::DEFAULT_COMMAND_CAPACITY)
+        {
+            return false;
+        }
+        for (const auto system : systems)
+        {
+            if (!system)
+            {
+                return false;
+            }
+        }
+        std::copy(systems.begin(), systems.end(), m_configured_play_systems.begin());
+        m_configured_play_system_count       = static_cast<uint32_t>(systems.size());
+        m_configured_play_commands           = max_commands;
+        m_play_system_configuration_provided = true;
+        return true;
+    }
+
+    bool Editor::CancelPlayCapture()
+    {
+        if (!Session.OnOwnerThread())
+        {
+            return false;
+        }
+        return m_play_capture.Status() == EditorPlayCaptureHost::State::Recovery ? m_play_capture.RetryRecovery() : m_play_capture.Cancel();
+    }
+
+    void Editor::PumpPlayCapture(const ZEngine::Rendering::Scenes::SceneInitialView& view, ZEngine::ECS::SceneDiagnostics* diagnostics)
+    {
+        ZEngine::Applications::RenderFrameState current  = {};
+        const bool                              captured = m_play_capture.Status() == EditorPlayCaptureHost::State::Returning && CapturePlayReturnFrame(&current);
+        m_play_capture.Pump(view, diagnostics, captured ? &current : nullptr);
+    }
+
+    bool Editor::CapturePlayReturnFrame(ZEngine::Applications::RenderFrameState* frame) const
+    {
+        if (!frame || !Session.OnOwnerThread() || !CaptureRenderView(*frame))
+        {
+            return false;
+        }
+        frame->ShowGrid      = Session.GizmoSettings().ShowGrid;
+        frame->GridLabelFont = CaptureGridLabelFont();
+        frame->RenderOverlay = EnableRenderOverlay;
+        frame->FramebufferW  = CurrentWindow ? CurrentWindow->GetWidth() : 0;
+        frame->FramebufferH  = CurrentWindow ? CurrentWindow->GetHeight() : 0;
+        return true;
+    }
+
+    bool Editor::ReservePlayReturnFrameSlot()
+    {
+        ZEngine::Applications::RenderFrameState frame = {};
+        if (!CapturePlayReturnFrame(&frame))
+        {
+            return false;
+        }
+        return m_play_capture.ReserveReturnFrameSlot(frame);
+    }
+
+    bool Editor::ReservePlayReturnResourceSlot()
+    {
+        return Session.OnOwnerThread() && m_play_capture.ReserveReturnResourceSlot();
+    }
+
+    bool Editor::BeginPlayReturnResources(const ZEngine::Rendering::Scenes::SceneInitialView& view)
+    {
+        return Session.OnOwnerThread() && m_play_capture.BeginReturnResources(view);
+    }
+
+    bool Editor::PreparePlayRuntimeServices(std::span<const ZEngine::ECS::SystemFn> systems, uint32_t max_commands)
+    {
+        return Session.OnOwnerThread() && m_play_capture.PrepareRuntimeServices(systems, max_commands);
+    }
+
+    bool Editor::PrepareRegisteredPlayRuntimeServices()
+    {
+        return Session.OnOwnerThread() && m_play_capture.PrepareRegisteredRuntimeServices();
+    }
+
+    bool Editor::ReservePlayRuntimeFrameSlot()
+    {
+        if (!Session.OnOwnerThread())
+        {
+            return false;
+        }
+        ZEngine::Applications::RenderFrameState frame = {};
+        if (!CaptureRenderView(frame))
+        {
+            return false;
+        }
+        return m_play_capture.ReserveRuntimeFrameSlot(frame);
+    }
+
+    bool Editor::InspectPlayAdmission(EditorPlayAdmissionReport* output, ZEngine::ECS::SceneDiagnostics* diagnostics)
+    {
+        if (!Session.OnOwnerThread())
+        {
+            return false;
+        }
+        ZEngine::Applications::RenderFrameState view     = {};
+        const bool                              captured = CapturePlayReturnFrame(&view);
+        return m_play_capture.InspectAdmission(output, diagnostics, captured ? &view : nullptr);
+    }
+
+    bool Editor::TryEnterPlay(EditorPlayAdmissionReport* output, ZEngine::ECS::SceneDiagnostics* diagnostics)
+    {
+        if (!InspectPlayAdmission(output, diagnostics))
+        {
+            return false;
+        }
+        if (output->CanActivate())
+        {
+            ZEngine::Applications::RenderFrameState frame = {};
+            return CapturePlayReturnFrame(&frame) && m_play_capture.Enter(frame, output, diagnostics);
+        }
+        switch (output->Result)
+        {
+            case PlayAdmissionOutcome::NotPrepared:
+                ZEngine::ECS::SceneDiagnosticError(diagnostics, "Play resources are not prepared.", ZEngine::ECS::SceneDiagnosticCode::InvalidArgument);
+                break;
+            case PlayAdmissionOutcome::Invalidated:
+                ZEngine::ECS::SceneDiagnosticError(diagnostics, "The retained authoring or runtime candidate changed.", ZEngine::ECS::SceneDiagnosticCode::InvalidData);
+                break;
+            case PlayAdmissionOutcome::PendingCommands:
+                ZEngine::ECS::SceneDiagnosticError(diagnostics, "Authoring world commands must be quiescent and error-free before Play.", ZEngine::ECS::SceneDiagnosticCode::InvalidData);
+                break;
+            case PlayAdmissionOutcome::UnsupportedServices:
+                if (output->UnsupportedServices & PlayBit(PlayService::MaterialOverrides))
+                {
+                    ZEngine::ECS::SceneDiagnosticError(diagnostics, PLAY_MATERIAL_OVERRIDE_UNSUPPORTED, ZEngine::ECS::SceneDiagnosticCode::UnsupportedCapability);
+                }
+                else
+                {
+                    ZEngine::ECS::SceneDiagnosticError(diagnostics, "Required world-scoped Play services are unavailable.", ZEngine::ECS::SceneDiagnosticCode::UnsupportedCapability);
+                }
+                break;
+            case PlayAdmissionOutcome::MissingCapacity:
+                ZEngine::ECS::SceneDiagnosticError(diagnostics, "Required Play transition capabilities or capacity are unavailable.", ZEngine::ECS::SceneDiagnosticCode::AllocationFailed);
+                break;
+            case PlayAdmissionOutcome::Ready:
+            case PlayAdmissionOutcome::Busy:
+                break;
+        }
+        return false;
+    }
+
+    void Editor::SetPlayError(const ZEngine::ECS::SceneDiagnostics& diagnostics, const char* fallback)
+    {
+        const char* message = diagnostics.Count ? diagnostics.Entries[0].Message : fallback;
+        ZEngine::Helpers::secure_strncpy(m_play_error.data(), m_play_error.size(), message, m_play_error.size() - 1);
+        ZENGINE_CORE_WARN("[Editor] {}", m_play_error.data())
+    }
+
+    bool Editor::RequestPlay()
+    {
+        ZENGINE_PROFILE_SCOPE("SceneLoad.Play.Main.RequestPlay");
+        if (!Session.OnOwnerThread() || m_closing)
+        {
+            return false;
+        }
+        if (m_play_capture.Status() == EditorPlayCaptureHost::State::Playing)
+        {
+            return m_play_capture.ResumeRuntime();
+        }
+        if (m_play_capture.Status() == EditorPlayCaptureHost::State::Failed && !CancelPlayCapture())
+        {
+            return false;
+        }
+        auto*                          engine      = ZEngine::Engine::GetContext();
+        ZEngine::ECS::SceneDiagnostics diagnostics = {};
+        m_play_error[0]                            = '\0';
+        m_play_external_conflict_reported          = false;
+        m_play_watch_overflow_reported             = false;
+        m_play_service_failure_reported            = false;
+        if (!engine || !BeginPlayCapture(*engine, &diagnostics))
+        {
+            SetPlayError(diagnostics, "Play could not start in the current editor state.");
+            return false;
+        }
+        m_play_requested = true;
+        return true;
+    }
+
+    bool Editor::RequestPause()
+    {
+        return Session.OnOwnerThread() && m_play_capture.PauseRuntime();
+    }
+
+    EditorScene* Editor::AuthoringScene() const noexcept
+    {
+        if (auto* retained = m_play_capture.RetainedAuthoring())
+        {
+            return retained;
+        }
+        return static_cast<EditorScene*>(CurrentScene);
+    }
+
+    bool Editor::RequestStep()
+    {
+        return Session.OnOwnerThread() && m_play_capture.StepRuntime();
+    }
+
+    bool Editor::RequestStop()
+    {
+        ZENGINE_PROFILE_SCOPE("SceneLoad.Play.Main.RequestStop");
+        if (!Session.OnOwnerThread())
+        {
+            return false;
+        }
+        if (m_play_requested)
+        {
+            m_play_requested = false;
+            return CancelPlayCapture();
+        }
+        if (m_play_capture.Status() == EditorPlayCaptureHost::State::Recovery || m_play_capture.Status() == EditorPlayCaptureHost::State::Failed)
+        {
+            return CancelPlayCapture();
+        }
+        ZEngine::Applications::RenderFrameState frame = {};
+        (void) CapturePlayReturnFrame(&frame);
+        const bool accepted = m_play_capture.StopRuntime(frame);
+        if (accepted && CameraController)
+        {
+            CameraController->ResetForInputTransition();
+        }
+        return accepted;
+    }
+
     void Editor::OnUpdate(float dt)
     {
+        if (m_play_capture.Status() != EditorPlayCaptureHost::State::Idle)
+        {
+            ZENGINE_PROFILE_SCOPE("SceneLoad.Play.Main.Transition");
+            ZEngine::Applications::RenderFrameState      frame = {};
+            ZEngine::Rendering::Scenes::SceneInitialView view  = {};
+            if (CaptureRenderView(frame) && frame.RenderTargetW && frame.RenderTargetH)
+            {
+                view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, Session.GizmoSettings().ShowGrid, true, CaptureGridLabelFont()};
+            }
+            ZEngine::ECS::SceneDiagnostics diagnostics     = {};
+            const bool                     was_runtime     = m_play_capture.RuntimeActive() || m_play_capture.Status() == EditorPlayCaptureHost::State::Retiring;
+            const bool                     pending_changes = was_runtime && m_play_capture.ExternalChangesPending();
+            const bool                     lost_changes    = was_runtime && m_play_capture.ExternalChangesLost();
+            PumpPlayCapture(view, &diagnostics);
+            if (m_play_capture.Status() == EditorPlayCaptureHost::State::Playing && !m_play_capture.RuntimeHealthy() && !m_play_service_failure_reported)
+            {
+                m_play_service_failure_reported = true;
+                (void) m_play_capture.PauseRuntime();
+                SetPlayError(diagnostics, "A runtime service became unavailable. Simulation stopped; use Stop to return to Edit.");
+            }
+            if ((lost_changes || (m_play_capture.RuntimeActive() && m_play_capture.ExternalChangesLost())) && !m_play_watch_overflow_reported)
+            {
+                m_play_watch_overflow_reported    = true;
+                m_play_external_conflict_reported = true;
+                SetPlayError(diagnostics, PLAY_WATCH_LOSS_MESSAGE);
+            }
+            else if ((pending_changes || (m_play_capture.RuntimeActive() && m_play_capture.ExternalChangesPending())) && !m_play_external_conflict_reported)
+            {
+                m_play_external_conflict_reported = true;
+                SetPlayError(diagnostics, "Project files changed during Play; their updates will be applied after Stop.");
+            }
+            if (m_play_requested)
+            {
+                ZEngine::Applications::RenderFrameState current  = {};
+                EditorPlayAdmissionReport               report   = {};
+                const bool                              captured = CapturePlayReturnFrame(&current);
+                const auto                              progress = captured ? m_play_capture.PrepareEntry(current, &report, &diagnostics) : EditorPlayCaptureHost::EntryResult::Waiting;
+                if (progress == EditorPlayCaptureHost::EntryResult::Ready)
+                {
+                    if (m_play_capture.Enter(current, &report, &diagnostics))
+                    {
+                        m_play_requested = false;
+                    }
+                    else if (report.Result != EditorPlayAdmissionReport::Outcome::Busy)
+                    {
+                        m_play_requested = false;
+                        SetPlayError(diagnostics, "Play activation was invalidated; retry Play.");
+                        (void) CancelPlayCapture();
+                    }
+                }
+                else if (progress == EditorPlayCaptureHost::EntryResult::Rejected)
+                {
+                    m_play_requested = false;
+                    SetPlayError(diagnostics, "Play requires unavailable services or transition capabilities.");
+                    (void) CancelPlayCapture();
+                }
+            }
+            else if (diagnostics.HasErrors())
+            {
+                SetPlayError(diagnostics, "The Play transition failed.");
+            }
+        }
+        if (m_close_after_play && !Session.AuthoringSuspended() && !m_closing)
+        {
+            m_close_after_play = false;
+            if (OnCloseRequested())
+            {
+                ZEngine::Engine::RequestClose();
+            }
+        }
         if (m_source_capture && !m_source_capture_import.is_nil() && !m_source_capture_scene_queued)
         {
             auto* assets = ZEngine::Managers::AssetManager::Instance();
@@ -987,6 +1398,7 @@ namespace Tetragrama
         PollSceneOpenDialog();
         if (AssetImporter)
         {
+            ZENGINE_PROFILE_SCOPE("SceneLoad.Main.ImportPanelPoll");
             AssetImporter->Poll(eng);
         }
         UpdateSessionInput(ctx, focused, eng);
@@ -1001,8 +1413,23 @@ namespace Tetragrama
         if (CameraController)
         {
             const auto capture = ZEngine::UI::ZUIGetInputCapture(ctx);
-            CameraController->SetInputCapture(capture.Pointer, capture.Keyboard);
+            const bool runtime = m_play_capture.RuntimeActive();
+            CameraController->SetInputCapture(capture.Pointer || runtime, capture.Keyboard || runtime);
         }
+    }
+
+    void Editor::OnSimulationInput(ZEngine::EngineContext& engine)
+    {
+        if (!engine.InputManager)
+        {
+            m_play_capture.RouteRuntimeInput(ZEngine::Input::InputFrame{}, false);
+            return;
+        }
+        const auto* ctx     = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+        const auto  capture = ZEngine::UI::ZUIGetInputCapture(ctx);
+        uint32_t    x = 0, y = 0;
+        const bool  viewport = ctx && ctx->ViewportInputKey && ctx->HotKey == ctx->ViewportInputKey && GizmoViewport.ToRenderPixel(ctx->MousePos, 1, 1, x, y) && !capture.Pointer && !capture.Keyboard && !ctx->TextInputActive && !ctx->DragSourceKey;
+        m_play_capture.RouteRuntimeInput(engine.InputManager->GetCurrentFrame(), viewport && engine.InputManager->IsWindowFocused() && !m_focus_lost_pending);
     }
 
     void Editor::UpdateSessionInput(ZEngine::UI::ZUIContext* ctx, bool focused, ZEngine::EngineContext* engine)
@@ -1188,7 +1615,7 @@ namespace Tetragrama
             return false;
         }
         const auto* owner = static_cast<const EditorScene*>(CurrentScene);
-        return Session.OnOwnerThread() && Session.Ready() && owner && owner->Session == &Session && !m_closing && !m_focus_lost_pending && !m_new_scene_pending && !m_editor_close_pending && !m_scene_save.Pending && !m_scene_save_picker.valid() && !m_scene_open_picker.valid() && !SceneOpenPending() && !SceneChangePromptState().Visible();
+        return Session.OnOwnerThread() && Session.Ready() && !Session.AuthoringSuspended() && owner && owner->Session == &Session && !m_closing && !m_focus_lost_pending && !m_new_scene_pending && !m_editor_close_pending && !m_scene_save.Pending && !m_scene_save_picker.valid() && !m_scene_open_picker.valid() && !SceneOpenPending() && !SceneChangePromptState().Visible();
     }
 
     void Editor::QueueSceneFileShortcut(const ZEngine::UI::ZUIContext* ctx, int keycode)
@@ -1212,6 +1639,10 @@ namespace Tetragrama
         }
         const auto drag = command == SceneFileCommand::Open && ctx->MouseDown[0] ? SceneFileDragOwner(ctx) : SceneFileDrag::None;
         if (command == SceneFileCommand::None || !CanUseSceneFileShortcut(ctx, drag))
+        {
+            return;
+        }
+        if ((command == SceneFileCommand::New || command == SceneFileCommand::Open) && m_play_capture.BlocksSceneReplacement())
         {
             return;
         }
@@ -1398,6 +1829,7 @@ namespace Tetragrama
             ZENGINE_VALIDATE_ASSERT(restored, "Cooked test staging limit could not be restored during shutdown")
             m_cooked_staging_limit_active = false;
         }
+        (void) CancelPlayCapture();
         DiscardSceneSettings();
         if (ContentBrowser)
             ContentBrowser->CloseListings();
@@ -1416,9 +1848,15 @@ namespace Tetragrama
         m_new_scene_pending    = false;
         m_editor_close_pending = false;
         m_scene_change.Reset();
-        Session.Shutdown(); // ECS targets are still alive; restore before device/scene teardown.
+        // Runtime shutdown needs the suspended session until the render and
+        // worker owners have joined and the retained world is rebound.
+        const bool runtime_active = m_play_capture.RuntimeActive();
+        if (!runtime_active)
+        {
+            Session.Shutdown(); // ECS targets are still alive.
+        }
         GizmoViewport.Unbind();
-        if (CurrentScene)
+        if (CurrentScene && !runtime_active)
         {
             static_cast<EditorScene*>(CurrentScene)->Session = nullptr;
         }
@@ -1467,12 +1905,27 @@ namespace Tetragrama
                 ZENGINE_CORE_INFO("[CookedRuntimeCamera] capture_position={} {} {}", state.Camera.Position.x, state.Camera.Position.y, state.Camera.Position.z)
             state.SceneCapture = {this, &Editor::BeginCookedCapture, &Editor::CompleteCookedCapture, &Editor::CancelCookedCapture};
         }
-        state.SceneResources = m_loaded_scene ? m_loaded_scene->InitialRenderResources() : ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationId{};
+        if (m_play_capture.Status() != EditorPlayCaptureHost::State::Idle)
+        {
+            ZENGINE_PROFILE_SCOPE("SceneLoad.Play.Main.ActiveResources");
+            state.SceneResources = m_play_capture.ActiveSceneResources();
+        }
+        else
+        {
+            state.SceneResources = {};
+        }
+        if (!state.SceneResources && !m_play_capture.RuntimeActive())
+        {
+            state.SceneResources = m_loaded_scene ? m_loaded_scene->InitialRenderResources() : ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationId{};
+        }
         UpdateCameraRevision(state.Camera);
         m_render_target_revision = state.ResizeSequence;
-        if (m_cooked_runtime_view)
+        if (m_cooked_runtime_view || m_play_capture.RuntimeActive())
         {
-            state.ShowGrid = false;
+            state.ShowGrid         = false;
+            state.SelectionOutline = {};
+            state.ObjectPick       = {};
+            state.HoverPick        = {};
             state.Gizmo.Reset();
             return;
         }
@@ -1489,6 +1942,19 @@ namespace Tetragrama
         else
         {
             GizmoViewport.BuildRender(Session, state.Camera, RenderPipeline ? RenderPipeline->ZUICtx : nullptr, m_gizmo_focused, state.RenderTargetW, state.RenderTargetH, state.Gizmo);
+        }
+    }
+
+    void Editor::PrepareScenePublication(ZEngine::Applications::RenderFrameState& state)
+    {
+        if (m_play_capture.Status() != EditorPlayCaptureHost::State::Idle)
+        {
+            ZENGINE_PROFILE_SCOPE("SceneLoad.Play.Main.TagFrame");
+            m_play_capture.TagAuthoringFrame(state);
+        }
+        else
+        {
+            state.AuthoringMaterialCapture = 0;
         }
     }
 
@@ -1707,7 +2173,7 @@ namespace Tetragrama
             return false;
         }
         auto* scene = static_cast<EditorScene*>(CurrentScene);
-        if (m_closing || !scene || scene->Session != &Session || !Session.Ready() || m_new_scene_pending || m_editor_close_pending || SceneChangePromptState().Visible())
+        if (m_closing || m_play_capture.BlocksSceneReplacement() || !scene || scene->Session != &Session || !Session.Ready() || Session.AuthoringSuspended() || m_new_scene_pending || m_editor_close_pending || SceneChangePromptState().Visible())
         {
             return false;
         }

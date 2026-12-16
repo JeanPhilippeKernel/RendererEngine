@@ -66,7 +66,13 @@ namespace ZEngine::Rendering::Renderers
     /// End, including the interval between readiness, activation and recording.
     struct IScenePipelinePreparation
     {
-        virtual ~IScenePipelinePreparation()                                                                                                                                                         = default;
+        virtual ~IScenePipelinePreparation() = default;
+        /// Select a render-owner preparation bank between frames. The default
+        /// supports only the legacy bank; implementations may support two.
+        virtual bool SelectScenePipelinePreparationBank(uint32_t bank)
+        {
+            return bank == 0;
+        }
         virtual bool                            BeginScenePipelinePreparation(RGScenePipelineUsage usage)                                                                                            = 0;
         virtual RGScenePipelinePreparationState PollScenePipelinePreparation(uint32_t max_variants = 1)                                                                                              = 0;
         virtual void                            EndScenePipelinePreparation()                                                                                                                        = 0;

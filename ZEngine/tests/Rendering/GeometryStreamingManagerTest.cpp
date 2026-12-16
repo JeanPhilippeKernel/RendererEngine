@@ -22,11 +22,18 @@
 
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Rendering;
+using FrameCapture            = ZEngine::Rendering::Scenes::AuthoringFrameMaterialCapture;
+using RetainedMaterialBinding = ZEngine::Rendering::Meshes::RetainedMaterialBinding;
+using RefreshState            = ZEngine::Applications::AppRenderPipeline::ReturnViewRefreshState;
 
 // Test-only helper — friend-declared in RenderResourceManager to allow direct
 // slot state manipulation without requiring a live Vulkan device.
 struct RRMTestHelper
 {
+    static void PumpReturnViewRefresh(ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        pipeline.PumpReturnViewRefresh();
+    }
     static bool AcquireSkyFrame(ZEngine::Rendering::Renderers::GraphicRenderer& renderer)
     {
         renderer.m_sky_frame_acquired = renderer.m_sky_environment.AcquireForFrame() != nullptr;
@@ -57,8 +64,8 @@ struct RRMTestHelper
 
     static void ReleaseSkyAfterIdle(ZEngine::Rendering::Renderers::GraphicRenderer& renderer)
     {
+        renderer.ReleaseSceneResourceBindingsAfterReadersJoined();
         renderer.m_sky_environment.Shutdown();
-        renderer.ReleaseSceneEnvironmentPreparation();
         renderer.Device = nullptr;
     }
 
@@ -133,6 +140,11 @@ struct RRMTestHelper
     static RenderResourceManager::StreamingState GetState(const RenderResourceManager& rrm, uint32_t idx)
     {
         return rrm.m_mesh_slots[idx].Data.State;
+    }
+
+    static void SetSourceCpuVersion(RenderResourceManager& rrm, uint32_t idx, uint64_t version)
+    {
+        rrm.m_mesh_slots[idx].Data.SourceCpuVersion = version;
     }
 
     static bool GetReferenced(const RenderResourceManager& rrm, uint32_t idx)
@@ -316,6 +328,36 @@ struct RRMTestHelper
     {
         rrm.m_registry = registry;
         rrm.m_streaming_mgr.Initialize(nullptr, &rrm);
+    }
+
+    static void RegisterStaleCallback(RenderResourceManager& rrm, ZEngine::Core::VFS::AssetRegistry& registry)
+    {
+        registry.SetOnStaleCallback(&rrm, &RenderResourceManager::OnAssetStale);
+    }
+
+    static void RegisterReadyCallback(RenderResourceManager& rrm, ZEngine::Core::VFS::AssetRegistry& registry)
+    {
+        registry.SetOnReadyCallback(&rrm, &RenderResourceManager::OnAssetReady);
+    }
+
+    static void DeliverReady(RenderResourceManager& rrm, const uuids::uuid& id, ZEngine::Managers::AssetHandle handle)
+    {
+        RenderResourceManager::OnAssetReady(&rrm, id, handle);
+    }
+
+    static void DeliverStale(RenderResourceManager& rrm, const uuids::uuid& id)
+    {
+        RenderResourceManager::OnAssetStale(&rrm, id);
+    }
+
+    static uint32_t PendingUploads(const RenderResourceManager& rrm)
+    {
+        return rrm.m_pending_count;
+    }
+
+    static uint32_t PendingSwaps(const RenderResourceManager& rrm)
+    {
+        return rrm.m_pending_swap_count;
     }
 
     static bool LoadFailed(const RenderResourceManager& rrm, uint32_t index)
@@ -580,6 +622,542 @@ protected:
         return result;
     }
 };
+
+TEST_F(SceneResourceBundleTest, ExpectedCpuMeshVersionRejectsAStaleGpuGeometryVersion)
+{
+    Material(100);
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto& resources = Fixture->rrm;
+    RRMTestHelper::SetSourceCpuVersion(resources, 0, 11);
+    const std::array                meshes   = {MeshUUID(1)};
+    std::array<uint64_t, 1>         expected = {11};
+    RRM::SceneResourcePreparationId id       = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, expected));
+    expected[0] = 99;
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    RRM::MeshGeometrySnapshot geometry = {};
+    ASSERT_TRUE(resources.GetPreparedSceneGeometry(id, MeshUUID(1), &geometry));
+    EXPECT_EQ(geometry.SourceCpuVersion, 11u);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+    RRMTestHelper::SetSourceCpuVersion(resources, 0, 22);
+    expected[0] = 11;
+    id          = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 2}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, expected));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::Failed);
+    EXPECT_EQ(Poll(id).Error, RRM::SceneResourcePreparationError::CpuAssetVersionMismatch);
+    EXPECT_EQ(RRMTestHelper::PinnedVersions(resources), 0u);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, ReservedPreparationSlotSurvivesPressureAndTransfersOnlyOnAdmission)
+{
+    auto&                           resources = Fixture->rrm;
+    RRM::SceneResourcePreparationId first     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, {}, &first, RRM::ScenePreparationContent::MeshMaterials));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(first).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    RRM::ScenePreparationSlotReservation reservation = {};
+    ASSERT_TRUE(resources.TryReserveScenePreparationSlot(&reservation));
+    RRM::ScenePreparationSlotReservation moved = std::move(reservation);
+    EXPECT_FALSE(reservation);
+    RRM::SceneResourcePreparationId second = {};
+    EXPECT_FALSE(resources.PrepareSceneResources({1, 2}, 1, {}, &second, RRM::ScenePreparationContent::MeshMaterials));
+    EXPECT_FALSE(second);
+    EXPECT_FALSE(resources.PrepareSceneResources({}, 1, {}, &second, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, {}, false, false, &moved));
+    EXPECT_TRUE(moved);
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 2}, 1, {}, &second, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, {}, false, false, &moved));
+    EXPECT_FALSE(moved);
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(second).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(first));
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(second));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, ExpectedMaterialBindingRejectsChangedGpuValues)
+{
+    Material(100);
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto*                              assets = Assets::Instance();
+    ZEngine::Managers::AssetCacheLease lease  = {};
+    ASSERT_TRUE(lease.Initialize(&Memory.MainArena));
+    const auto slot = *assets->UUIDToMaterialSlot.find(MeshUUID(100));
+    ASSERT_TRUE(lease.Retain(ZEngine::Managers::AssetCacheLease::SlotsPerType + slot, assets->MaterialCacheAllocations[slot]));
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected = {};
+    ASSERT_TRUE(assets->TryGetRetainedMaterialBinding(MeshUUID(100), lease, &expected));
+    const std::array                meshes    = {MeshUUID(1)};
+    auto&                           resources = Fixture->rrm;
+    RRM::SceneResourcePreparationId id        = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1)));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+    {
+        std::lock_guard lock(assets->IngestMutex);
+        assets->GPUMeshMaterials[slot].AlbedoColor.x += 1.f;
+    }
+    id = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 2}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1)));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::Failed);
+    EXPECT_EQ(Poll(id).Error, RRM::SceneResourcePreparationError::CpuAssetVersionMismatch);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, EmptyExpectedMaterialSetRejectsUnexpectedMaterial)
+{
+    Material(100);
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    const std::array                meshes    = {MeshUUID(1)};
+    auto&                           resources = Fixture->rrm;
+    RRM::SceneResourcePreparationId id        = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, {}, true, true));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::Preparing);
+    ASSERT_TRUE(resources.FinishCapturedSceneMaterials(id));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::Failed);
+    EXPECT_EQ(Poll(id).Error, RRM::SceneResourcePreparationError::RequiredMaterialBinding);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, CapturedAuthoringMaterialSurvivesTextureReplacementUntilSceneRetires)
+{
+    Material(100);
+    const auto original = Texture();
+    const auto identity = MeshUUID(200);
+    auto*      assets   = Assets::Instance();
+    assets->UUIDToTextureHandle.insert(identity, original);
+    Binding(100, 0, identity, static_cast<uint32_t>(original.Index));
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto&                                               resources = Fixture->rrm;
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected  = {.UUID = MeshUUID(100)};
+    {
+        const auto source = resources.PinMaterialVersion(expected.UUID, RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(source);
+        expected.CpuVersion                                                       = source.Get()->SourceCpuVersion;
+        const std::array<ZEngine::Rendering::Textures::TextureHandle, 5> textures = {original, {}, {}, {}, {}};
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(source.Get()->Material, textures, &expected.Fingerprint));
+    }
+    uint32_t                     frame_index    = 0;
+    RRM::MaterialVersionSnapshot frame_material = {};
+    ASSERT_TRUE(resources.GetFrameMaterialVersion(expected.UUID, &frame_index, &frame_material));
+    RRM::MaterialVersionPin captured = {};
+    RRM::MaterialVersionPin frozen   = {};
+    EXPECT_FALSE(resources.CaptureQuiescedMaterialVersion(expected, &frozen));
+    RRM::TextureWriterPause pause = {};
+    ASSERT_TRUE(resources.TryPauseTextureWriters(&pause));
+    ASSERT_TRUE(resources.CaptureQuiescedMaterialVersion(expected, &frozen));
+    pause.Reset();
+    ASSERT_TRUE(resources.CaptureRetainedFrameMaterialVersion(frame_index, expected, frozen, &captured));
+    const auto version = captured.GetTexture(0)->Version;
+    EXPECT_FALSE(resources.BeginTextureVersionWrite(original));
+    const std::array                meshes = {MeshUUID(1)};
+    RRM::SceneResourcePreparationId id     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1), true, true));
+    EXPECT_FALSE(resources.FinishCapturedSceneMaterials(id));
+    RRM::MaterialVersionPin current = {};
+    ASSERT_TRUE(resources.CaptureRetainedMaterialVersion(expected, &current));
+    EXPECT_FALSE(resources.AppendCapturedSceneMaterial(id, expected, current));
+    current.Reset();
+    auto wrong = expected;
+    ++wrong.CpuVersion;
+    EXPECT_FALSE(resources.AppendCapturedSceneMaterial(id, wrong, captured));
+    const auto replacement = Texture();
+    assets->UUIDToTextureHandle.insert(identity, replacement);
+    Binding(100, 0, identity, static_cast<uint32_t>(replacement.Index));
+    EXPECT_FALSE(resources.CaptureRetainedMaterialVersion(expected, &captured)); // Existing output is never overwritten.
+    RRM::MaterialVersionPin changed = {};
+    EXPECT_FALSE(resources.CaptureRetainedMaterialVersion(expected, &changed));
+    ASSERT_TRUE(resources.CaptureRetainedFrameMaterialVersion(frame_index, expected, frozen, &changed));
+    changed.Reset();
+    ASSERT_TRUE(resources.AppendCapturedSceneMaterial(id, expected, captured));
+    EXPECT_FALSE(resources.AppendCapturedSceneMaterial(id, expected, captured));
+    ASSERT_TRUE(resources.FinishCapturedSceneMaterials(id));
+    captured.Reset();
+    frozen.Reset();
+    EXPECT_FALSE(resources.BeginTextureVersionWrite(original));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    RRM::MaterialVersionSnapshot material = {};
+    ASSERT_TRUE(resources.GetPreparedSceneMaterial(id, MeshUUID(100), &material));
+    EXPECT_EQ(material.Material.AlbedoMap, original.Index);
+    const auto exact = resources.PinTextureVersion(original);
+    ASSERT_TRUE(exact);
+    EXPECT_EQ(exact.Get()->Version, version);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, CancellingMaterialCaptureCollectionReleasesItsPins)
+{
+    Material(100);
+    const auto original = Texture();
+    const auto identity = MeshUUID(200);
+    auto*      assets   = Assets::Instance();
+    assets->UUIDToTextureHandle.insert(identity, original);
+    Binding(100, 0, identity, static_cast<uint32_t>(original.Index));
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto&                                               resources = Fixture->rrm;
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected  = {.UUID = MeshUUID(100)};
+    {
+        auto source = resources.PinMaterialVersion(expected.UUID, RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(source);
+        expected.CpuVersion                                                       = source.Get()->SourceCpuVersion;
+        const std::array<ZEngine::Rendering::Textures::TextureHandle, 5> textures = {original, {}, {}, {}, {}};
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(source.Get()->Material, textures, &expected.Fingerprint));
+    }
+    uint32_t                     frame_index    = 0;
+    RRM::MaterialVersionSnapshot frame_material = {};
+    ASSERT_TRUE(resources.GetFrameMaterialVersion(expected.UUID, &frame_index, &frame_material));
+    RRM::MaterialVersionPin captured = {};
+    RRM::MaterialVersionPin frozen   = {};
+    RRM::TextureWriterPause pause    = {};
+    ASSERT_TRUE(resources.TryPauseTextureWriters(&pause));
+    ASSERT_TRUE(resources.CaptureQuiescedMaterialVersion(expected, &frozen));
+    pause.Reset();
+    ASSERT_TRUE(resources.CaptureRetainedFrameMaterialVersion(frame_index, expected, frozen, &captured));
+    RRMTestHelper::ReleaseFrameResourcesAfterIdle(resources);
+    const std::array                meshes = {MeshUUID(1)};
+    RRM::SceneResourcePreparationId id     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1), true, true));
+    ASSERT_TRUE(resources.AppendCapturedSceneMaterial(id, expected, captured));
+    captured.Reset();
+    frozen.Reset();
+    EXPECT_FALSE(resources.BeginTextureVersionWrite(original));
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+    EXPECT_EQ(RRMTestHelper::TextureReferences(resources), 0u);
+    EXPECT_TRUE(resources.BeginTextureVersionWrite(original));
+    EXPECT_FALSE(resources.AppendCapturedSceneMaterial(id, expected, captured));
+}
+
+TEST_F(SceneResourceBundleTest, AuthoringFrameCaptureRetriesIncompleteAndRejectedFramesBeforeTransfer)
+{
+    Material(100);
+    const auto texture  = Texture();
+    const auto identity = MeshUUID(200);
+    auto*      assets   = Assets::Instance();
+    assets->UUIDToTextureHandle.insert(identity, texture);
+    Binding(100, 0, identity, static_cast<uint32_t>(texture.Index));
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto&                                               resources = Fixture->rrm;
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected  = {.UUID = MeshUUID(100)};
+    {
+        const auto pin = resources.PinMaterialVersion(expected.UUID, RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(pin);
+        expected.CpuVersion                                                       = pin.Get()->SourceCpuVersion;
+        const std::array<ZEngine::Rendering::Textures::TextureHandle, 5> textures = {texture, {}, {}, {}, {}};
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(pin.Get()->Material, textures, &expected.Fingerprint));
+    }
+    const std::array                meshes = {MeshUUID(1)};
+    RRM::SceneResourcePreparationId id     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1), true, true));
+    auto     capture = std::unique_ptr<FrameCapture>(new (std::nothrow) FrameCapture{});
+    uint64_t ticket  = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, std::span(&expected, 1), &ticket));
+    EXPECT_FALSE(capture->Start(ticket + 1, 7));
+    EXPECT_FALSE(capture->Start(ticket, 8));
+    RRM::TextureWriteScope writer = {};
+    ASSERT_TRUE(resources.TryBeginTextureWrite(&writer));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    writer.Reset();
+    ASSERT_TRUE(capture->Start(ticket, 7));
+    ASSERT_TRUE(resources.TryBeginTextureWrite(&writer)); // Unrelated writes can resume after the pins are frozen.
+    EXPECT_FALSE(resources.BeginTextureVersionWrite(texture));
+    writer.Reset();
+    EXPECT_FALSE(capture->EndRecording(false));
+    FrameCapture::Outcome outcome = {};
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Pending);
+    uint32_t                     index    = 0;
+    RRM::MaterialVersionSnapshot material = {};
+    ASSERT_TRUE(resources.GetFrameMaterialVersion(expected.UUID, &index, &material));
+    ASSERT_TRUE(capture->Start(ticket, 7));
+    capture->Observe(expected.UUID, index);
+    capture->Observe(expected.UUID, index); // Shared materials are captured once.
+    ASSERT_TRUE(capture->EndRecording(true));
+    EXPECT_FALSE(capture->Acknowledge(ticket));
+    capture->SubmissionCancelled();
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Pending);
+    ASSERT_TRUE(capture->Start(ticket, 7));
+    capture->Observe(expected.UUID, index);
+    ASSERT_TRUE(capture->EndRecording(true));
+    capture->SubmissionAccepted();
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Captured);
+    ASSERT_TRUE(capture->Acknowledge(ticket));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    RRMTestHelper::TickPreparation(resources);
+    EXPECT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, AuthoringCaptureSlicesPinningTransferAndCancellation)
+{
+    constexpr uint32_t count    = 65;
+    const auto         texture  = Texture();
+    const auto         identity = MeshUUID(200);
+    Assets::Instance()->UUIDToTextureHandle.insert(identity, texture);
+    std::array<uuids::uuid, count>             materials = {};
+    std::array<RetainedMaterialBinding, count> expected  = {};
+    auto&                                      resources = Fixture->rrm;
+    for (uint32_t index = 0; index < count; ++index)
+    {
+        const auto id = 100 + index;
+        Material(id);
+        this->Binding(id, 0, identity, static_cast<uint32_t>(texture.Index));
+        materials[index]     = MeshUUID(id);
+        expected[index].UUID = materials[index];
+        const auto pin       = resources.PinMaterialVersion(materials[index], RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(pin);
+        expected[index].CpuVersion                                                = pin.Get()->SourceCpuVersion;
+        const std::array<ZEngine::Rendering::Textures::TextureHandle, 5> textures = {texture, {}, {}, {}, {}};
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(pin.Get()->Material, textures, &expected[index].Fingerprint));
+    }
+    Mesh(0, 1, materials, true);
+    const std::array                meshes = {MeshUUID(1)};
+    RRM::SceneResourcePreparationId id     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, expected, true, true));
+    auto capture = std::unique_ptr<FrameCapture>(new (std::nothrow) FrameCapture{});
+    ASSERT_TRUE(capture);
+    uint64_t ticket = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, expected, &ticket));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    ASSERT_TRUE(capture->Cancel(ticket));
+    FrameCapture::Outcome outcome = {};
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Cancelled);
+    ASSERT_TRUE(capture->Acknowledge(ticket));
+    EXPECT_EQ(RRMTestHelper::TextureReferences(resources), 0u);
+
+    ticket = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, expected, &ticket));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    ASSERT_TRUE(capture->Start(ticket, 7));
+    EXPECT_FALSE(resources.BeginTextureVersionWrite(texture));
+    for (const auto& material : materials)
+    {
+        uint32_t                     frame_index = 0;
+        RRM::MaterialVersionSnapshot snapshot    = {};
+        ASSERT_TRUE(resources.GetFrameMaterialVersion(material, &frame_index, &snapshot));
+        capture->Observe(material, frame_index);
+    }
+    ASSERT_TRUE(capture->EndRecording(true));
+    capture->SubmissionAccepted();
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Pending);
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Pending);
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Captured);
+    ASSERT_TRUE(capture->Acknowledge(ticket));
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, AuthoringFrameCaptureRejectsUntrackedGpuWrites)
+{
+    Material(100);
+    const auto texture  = Texture();
+    const auto identity = MeshUUID(200);
+    auto*      assets   = Assets::Instance();
+    assets->UUIDToTextureHandle.insert(identity, texture);
+    Binding(100, 0, identity, static_cast<uint32_t>(texture.Index));
+    auto&                                               resources = Fixture->rrm;
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected  = {.UUID = MeshUUID(100)};
+    {
+        const auto pin = resources.PinMaterialVersion(expected.UUID, RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(pin);
+        expected.CpuVersion                                                       = pin.Get()->SourceCpuVersion;
+        const std::array<ZEngine::Rendering::Textures::TextureHandle, 5> textures = {texture, {}, {}, {}, {}};
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(pin.Get()->Material, textures, &expected.Fingerprint));
+    }
+    RRM::TextureWriteScope writer = {};
+    ASSERT_TRUE(resources.TryBeginTextureWrite(&writer));
+    resources.MarkUntrackedTextureWrite(texture);
+    writer.Reset();
+    auto                                  capture = std::unique_ptr<FrameCapture>(new (std::nothrow) FrameCapture{});
+    const RRM::SceneResourcePreparationId target  = {
+        {1, 1},
+        1, 0
+    };
+    uint64_t ticket = 0;
+    ASSERT_TRUE(capture->Begin(resources, target, 7, std::span(&expected, 1), &ticket));
+    EXPECT_FALSE(capture->Start(ticket, 7));
+    FrameCapture::Outcome outcome = {};
+    ASSERT_TRUE(capture->Poll(ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Failed);
+    EXPECT_EQ(RRMTestHelper::TextureReferences(resources), 0u);
+    EXPECT_TRUE(resources.TryBeginTextureWrite(&writer));
+    writer.Reset();
+    ASSERT_TRUE(capture->Acknowledge(ticket));
+}
+
+TEST_F(SceneResourceBundleTest, WriterPauseWaitsForActiveScopesAndBlocksDeviceWrites)
+{
+    auto&                  resources = Fixture->rrm;
+    const auto             texture   = Texture();
+    RRM::TextureWriteScope writer    = {};
+    ASSERT_TRUE(resources.TryBeginTextureWrite(&writer));
+    RRM::TextureWriterPause pause = {};
+    EXPECT_FALSE(resources.TryPauseTextureWriters(&pause));
+    RRM::TextureWriteScope moved = std::move(writer);
+    EXPECT_FALSE(resources.TryPauseTextureWriters(&pause));
+    moved.Reset();
+    ASSERT_TRUE(resources.TryPauseTextureWriters(&pause));
+    EXPECT_FALSE(resources.TryBeginTextureWrite(&writer));
+    EXPECT_FALSE(resources.BeginTextureVersionWrite(texture));
+    EXPECT_FALSE(Device->ReconstructTexture(texture, {}));
+    uint32_t       offset = 0;
+    const uint32_t pixel  = 0;
+    EXPECT_FALSE(Device->WriteTextureData(nullptr, texture, &pixel, &offset));
+    EXPECT_EQ(offset, UINT32_MAX);
+    RRM::TextureWriterPause transferred = std::move(pause);
+    EXPECT_FALSE(resources.TryBeginTextureWrite(&writer));
+    transferred.Reset();
+    EXPECT_TRUE(resources.TryBeginTextureWrite(&writer));
+    writer.Reset();
+}
+
+TEST_F(SceneResourceBundleTest, AuthoringFrameCaptureCancellationAndMissingMaterialsFailClosed)
+{
+    Material(100);
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto&                                               resources = Fixture->rrm;
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected  = {.UUID = MeshUUID(100)};
+    {
+        const auto pin = resources.PinMaterialVersion(expected.UUID, RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(pin);
+        expected.CpuVersion = pin.Get()->SourceCpuVersion;
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(pin.Get()->Material, {}, &expected.Fingerprint));
+    }
+    const std::array                meshes = {MeshUUID(1)};
+    RRM::SceneResourcePreparationId id     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1), true, true));
+    auto     capture = std::unique_ptr<FrameCapture>(new (std::nothrow) FrameCapture{});
+    uint64_t first   = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, std::span(&expected, 1), &first));
+    ASSERT_TRUE(capture->Cancel(first));
+    FrameCapture::Outcome outcome = {};
+    ASSERT_TRUE(capture->Poll(first, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Cancelled);
+    ASSERT_TRUE(capture->Acknowledge(first));
+    uint64_t second = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, std::span(&expected, 1), &second));
+    EXPECT_NE(first, second);
+    EXPECT_FALSE(capture->Start(first, 7));
+    ASSERT_TRUE(capture->Start(second, 7));
+    EXPECT_FALSE(capture->EndRecording(true)); // A complete frame omitted a required material.
+    ASSERT_TRUE(capture->Poll(second, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Failed);
+    ASSERT_TRUE(capture->Acknowledge(second));
+    uint64_t third = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, std::span(&expected, 1), &third));
+    uint32_t                     index    = 0;
+    RRM::MaterialVersionSnapshot material = {};
+    ASSERT_TRUE(resources.GetFrameMaterialVersion(expected.UUID, &index, &material));
+    ASSERT_TRUE(capture->Start(third, 7));
+    capture->Observe(expected.UUID, index);
+    ASSERT_TRUE(capture->EndRecording(true));
+    ASSERT_TRUE(capture->Cancel(third));
+    EXPECT_FALSE(capture->Acknowledge(third));
+    capture->SubmissionAccepted();
+    ASSERT_TRUE(capture->Poll(third, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Cancelled);
+    ASSERT_TRUE(capture->Acknowledge(third));
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneResourceBundleTest, AuthoringFrameRetryAndCancellationCannotReuseAnOldTicket)
+{
+    auto                                  capture = std::unique_ptr<FrameCapture>(new (std::nothrow) FrameCapture{});
+    const RRM::SceneResourcePreparationId target  = {
+        {1, 1},
+        1, 0
+    };
+    for (uint32_t iteration = 0; iteration < 100; ++iteration)
+    {
+        uint64_t ticket = 0;
+        ASSERT_TRUE(capture->Begin(Fixture->rrm, target, 7, {}, &ticket));
+        std::atomic<bool> start = false;
+        std::thread       render([&] {
+            while (!start.load(std::memory_order_acquire))
+            {
+                std::this_thread::yield();
+            }
+            if (capture->Start(ticket, 7))
+            {
+                EXPECT_FALSE(capture->EndRecording(false));
+            }
+        });
+        start.store(true, std::memory_order_release);
+        const bool cancelled = capture->Cancel(ticket);
+        render.join();
+        ASSERT_TRUE(cancelled);
+        FrameCapture::Outcome outcome = {};
+        ASSERT_TRUE(capture->Poll(ticket, &outcome));
+        ASSERT_EQ(outcome, FrameCapture::Outcome::Cancelled);
+        ASSERT_TRUE(capture->Acknowledge(ticket));
+        EXPECT_FALSE(capture->Start(ticket, 7));
+    }
+}
+
+TEST_F(SceneResourceBundleTest, ExpectedMaterialBindingRejectsRecycledTextureHandle)
+{
+    Material(100);
+    auto       original = Texture();
+    const auto identity = MeshUUID(200);
+    auto*      assets   = Assets::Instance();
+    assets->UUIDToTextureHandle.insert(identity, original);
+    Binding(100, 0, identity, static_cast<uint32_t>(original.Index));
+    Mesh(0, 1, std::array{MeshUUID(100)}, true);
+    auto&                                               resources = Fixture->rrm;
+    ZEngine::Rendering::Meshes::RetainedMaterialBinding expected  = {.UUID = MeshUUID(100)};
+    {
+        const auto pin = resources.PinMaterialVersion(expected.UUID, RRM::MaterialVersionPolicy::RequiredSceneBindings);
+        ASSERT_TRUE(pin);
+        expected.CpuVersion                                                       = pin.Get()->SourceCpuVersion;
+        const std::array<ZEngine::Rendering::Textures::TextureHandle, 5> textures = {original, {}, {}, {}, {}};
+        ASSERT_TRUE(ZEngine::Rendering::Meshes::FingerprintMaterialBinding(pin.Get()->Material, textures, &expected.Fingerprint));
+    }
+    ASSERT_NE(expected.CpuVersion, 0u);
+    const std::array                meshes = {MeshUUID(1)};
+    RRM::SceneResourcePreparationId id     = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 1}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1)));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(RRMTestHelper::TextureReferences(resources), 0u);
+    const auto old = original;
+    Device->GlobalTextures.Remove(original);
+    const auto replacement = Texture();
+    ASSERT_EQ(replacement.Index, old.Index);
+    ASSERT_NE(replacement.Generation, old.Generation);
+    assets->UUIDToTextureHandle.insert(identity, replacement);
+    id = {};
+    ASSERT_TRUE(resources.PrepareSceneResources({1, 2}, 1, meshes, &id, RRM::ScenePreparationContent::MeshMaterials, nullptr, nullptr, false, nullptr, {}, std::span(&expected, 1)));
+    RRMTestHelper::TickPreparation(resources);
+    ASSERT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::Failed);
+    EXPECT_EQ(Poll(id).Error, RRM::SceneResourcePreparationError::CpuAssetVersionMismatch);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));
+    RRMTestHelper::TickPreparation(resources);
+}
 
 TEST_F(SceneResourceBundleTest, InitialFrameCopiesSceneInputAndExpandsOnlyRetainedResourceVersions)
 {
@@ -1120,6 +1698,249 @@ TEST_F(SceneEnvironmentHandoffTest, EnvironmentReadinessGatesMailboxAdmissionAnd
     RRMTestHelper::TickPreparation(Fixture->rrm);
     RRM::SceneResourcePreparationResult stale = {};
     EXPECT_FALSE(Fixture->rrm.PollSceneResourcePreparation(id, &stale));
+}
+
+TEST_F(SceneEnvironmentHandoffTest, SharedReturnEnvironmentRequiresExactPreparedSourceAndGeneration)
+{
+    auto&                            resources    = Fixture->rrm;
+    const auto                       source_input = Sphere();
+    const auto                       source       = Queue(source_input);
+    RRM::SceneEnvironmentPreparation work         = {};
+    auto                             source_owner = resources.ClaimSceneEnvironmentPreparation(&work);
+    ASSERT_TRUE(source_owner);
+    ASSERT_TRUE(resources.CompleteSceneEnvironmentPreparation(source, true));
+    RRM::ScenePreparationSlotReservation slot = {};
+    ASSERT_TRUE(resources.TryReserveScenePreparationSlot(&slot));
+    auto input                               = source_input;
+    input.SharedSource                       = source;
+    const auto                      prepare  = [&](const RRM::SceneEnvironmentInput& value, uint64_t generation, RRM::SceneResourcePreparationId* output) { return resources.PrepareSceneResources({2, 1}, generation, {}, output, RRM::ScenePreparationContent::MeshMaterials, &value, nullptr, false, nullptr, {}, {}, false, false, &slot); };
+    RRM::SceneResourcePreparationId result   = {};
+    auto                            changed  = input;
+    changed.Sky.EnvironmentIntensity        += 1.f;
+    EXPECT_FALSE(prepare(changed, 2, &result));
+    EXPECT_TRUE(slot);
+    EXPECT_FALSE(prepare(input, 3, &result));
+    EXPECT_TRUE(slot);
+    changed = input;
+    ++changed.SharedSource.Serial;
+    EXPECT_FALSE(prepare(changed, 2, &result));
+    EXPECT_TRUE(slot);
+    ASSERT_TRUE(prepare(input, 2, &result));
+    EXPECT_FALSE(slot);
+    RRMTestHelper::TickPreparation(resources);
+    EXPECT_FALSE(resources.ClaimSceneEnvironmentPreparation(&work));
+    EXPECT_FALSE(resources.ClaimSharedSceneEnvironmentPreparation({}, &work));
+    auto return_owner = resources.ClaimSharedSceneEnvironmentPreparation(source, &work);
+    ASSERT_TRUE(return_owner);
+    EXPECT_EQ(work.Id, result);
+    EXPECT_EQ(work.Input.SharedSource, source);
+    ASSERT_TRUE(resources.CompleteSceneEnvironmentPreparation(result, true));
+    EXPECT_EQ(Result(result).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(result));
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(source));
+    return_owner.Reset();
+    source_owner.Reset();
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneEnvironmentHandoffTest, SharedReturnCannotClaimAReleasedSource)
+{
+    auto&                            resources    = Fixture->rrm;
+    const auto                       source       = Queue(Sphere());
+    RRM::SceneEnvironmentPreparation work         = {};
+    auto                             source_owner = resources.ClaimSceneEnvironmentPreparation(&work);
+    ASSERT_TRUE(source_owner);
+    ASSERT_TRUE(resources.CompleteSceneEnvironmentPreparation(source, true));
+    auto input         = Sphere();
+    input.SharedSource = source;
+    const auto child   = Queue(input, 2, 2);
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(source));
+    EXPECT_FALSE(resources.ClaimSharedSceneEnvironmentPreparation(source, &work));
+    EXPECT_FALSE(resources.ClaimSceneEnvironmentPreparation(&work));
+    ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(child));
+    source_owner.Reset();
+    RRMTestHelper::TickPreparation(resources);
+}
+
+TEST_F(SceneEnvironmentHandoffTest, SharedReturnPreparesIndependentlyAndCancellationPreservesPrimary)
+{
+    PipelineHost.MultipleBanks          = true;
+    RRM::SceneInitialFrameInput initial = {};
+    const auto                  input   = Sphere();
+    const auto                  source  = Queue(input, 1, 1, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    ASSERT_EQ(Result(source).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    auto shared                  = input;
+    shared.SharedSource          = source;
+    const auto child             = Queue(shared, 2, 2, &initial);
+    PipelineHost.DescriptorState = ZEngine::Rendering::Renderers::RGScenePipelinePreparationState::Preparing;
+    Renderer->PollSceneEnvironmentPreparations();
+    EXPECT_EQ(Result(child).State, RRM::SceneResourcePreparationState::Preparing);
+    EXPECT_EQ(PipelineHost.SelectedBank, 0u);
+    EXPECT_TRUE(PipelineHost.BankActive[0]);
+    EXPECT_TRUE(PipelineHost.BankActive[1]);
+    PipelineHost.DescriptorState = ZEngine::Rendering::Renderers::RGScenePipelinePreparationState::Ready;
+    Renderer->PollSceneEnvironmentPreparations();
+    EXPECT_EQ(Result(child).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    EXPECT_EQ(Result(source).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    EXPECT_TRUE(PipelineHost.EnvironmentSourcesValid);
+    auto return_frame = Fixture->rrm.AcquireSceneResourceLease(child, 3);
+    ASSERT_TRUE(return_frame);
+    return_frame.Reset();
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(child));
+    Renderer->PollSceneEnvironmentPreparations();
+    EXPECT_FALSE(PipelineHost.BankActive[1]);
+    EXPECT_TRUE(PipelineHost.Active);
+    EXPECT_EQ(Result(source).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    auto source_frame = Fixture->rrm.AcquireSceneResourceLease(source, 2);
+    ASSERT_TRUE(source_frame);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 2, source));
+    RRMTestHelper::FinishSkyFrame(*Renderer, true);
+    source_frame.Reset();
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(source));
+    RRMTestHelper::TickPreparation(Fixture->rrm);
+}
+
+TEST_F(SceneEnvironmentHandoffTest, SharedReturnRestoresRetainedSkyAfterRuntimeChanges)
+{
+    PipelineHost.MultipleBanks          = true;
+    RRM::SceneInitialFrameInput initial = {};
+    const auto                  input   = Sphere(2.f);
+    const auto                  source  = Queue(input, 1, 1, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    ASSERT_EQ(Result(source).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    auto shared         = input;
+    shared.SharedSource = source;
+    const auto child    = Queue(shared, 2, 2, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    ASSERT_EQ(Result(child).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    EXPECT_FALSE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 2, source));
+    auto source_frame = Fixture->rrm.AcquireSceneResourceLease(source, 2);
+    auto return_frame = Fixture->rrm.AcquireSceneResourceLease(child, 3);
+    ASSERT_TRUE(source_frame);
+    ASSERT_TRUE(return_frame);
+    EXPECT_FALSE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 3, child));
+    ASSERT_TRUE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 2, source));
+    EXPECT_FALSE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 3, child));
+    RRMTestHelper::FinishSkyFrame(*Renderer, true);
+    const auto runtime = Sphere(7.f, 3);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(runtime.Sky, {}, runtime.SkyRevision, 2));
+    EXPECT_EQ(RRMTestHelper::Sky(*Renderer).GetPresentationConfig(), runtime.Sky);
+    EXPECT_FALSE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 2, child));
+    return_frame.Reset();
+    EXPECT_FALSE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 3, child));
+    EXPECT_EQ(PipelineHost.SelectedBank, 0u);
+    return_frame = Fixture->rrm.AcquireSceneResourceLease(child, 3);
+    ASSERT_TRUE(return_frame);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 3, child));
+    EXPECT_EQ(RRMTestHelper::Sky(*Renderer).GetPresentationConfig(), input.Sky);
+    EXPECT_EQ(PipelineHost.SelectedBank, 1u);
+    RRMTestHelper::FinishSkyFrame(*Renderer, true);
+    EXPECT_EQ(PipelineHost.SelectedBank, 0u);
+    source_frame.Reset();
+    return_frame.Reset();
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(source));
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(child));
+    RRMTestHelper::TickPreparation(Fixture->rrm);
+}
+
+TEST_F(SceneEnvironmentHandoffTest, SharedReturnRebuildsViewAfterRuntimeActivation)
+{
+    PipelineHost.MultipleBanks          = true;
+    RRM::SceneInitialFrameInput initial = {};
+    const auto                  input   = Sphere(2.f);
+    const auto                  source  = Queue(input, 1, 1, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    auto shared         = input;
+    shared.SharedSource = source;
+    const auto child    = Queue(shared, 2, 2, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    ASSERT_EQ(Result(child).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    auto source_frame = Fixture->rrm.AcquireSceneResourceLease(source, 2);
+    auto return_frame = Fixture->rrm.AcquireSceneResourceLease(child, 3);
+    ASSERT_TRUE(source_frame);
+    ASSERT_TRUE(return_frame);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 2, source));
+    RRMTestHelper::FinishSkyFrame(*Renderer, true);
+    ZEngine::Rendering::Scenes::SceneInitialView view = {};
+    view.Captured                                     = true;
+    view.Width                                        = 800;
+    view.Height                                       = 600;
+    view.ResizeSequence                               = 4;
+    auto pipeline                                     = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    pipeline->Device                                  = Device.get();
+    pipeline->SceneRenderer                           = Renderer.get();
+    ASSERT_TRUE(pipeline->BeginReturnViewRefresh(child, view));
+    EXPECT_FALSE(pipeline->BeginReturnViewRefresh(child, view));
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Queued);
+    return_frame.Reset();
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Preparing);
+    EXPECT_EQ(Result(child).State, RRM::SceneResourcePreparationState::Preparing);
+    EXPECT_FALSE(Fixture->rrm.AcquireSceneResourceLease(child, 3));
+    RRMTestHelper::TickPreparation(Fixture->rrm);
+    Renderer->PollSceneEnvironmentPreparations();
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Ready);
+    ASSERT_TRUE(pipeline->AcknowledgeReturnViewRefresh());
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Idle);
+    ASSERT_EQ(Result(child).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ZEngine::Rendering::Scenes::PreparedSceneFrame prepared = {};
+    ASSERT_TRUE(Fixture->rrm.GetPreparedSceneFrame(child, &prepared));
+    EXPECT_EQ(prepared.View.Width, 800u);
+    EXPECT_EQ(prepared.View.ResizeSequence, 4u);
+    view.Width = 1024;
+    ++view.ResizeSequence;
+    PipelineHost.DescriptorState = ZEngine::Rendering::Renderers::RGScenePipelinePreparationState::Failed;
+    ASSERT_TRUE(pipeline->BeginReturnViewRefresh(child, view));
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    RRMTestHelper::TickPreparation(Fixture->rrm);
+    Renderer->PollSceneEnvironmentPreparations();
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Failed);
+    ASSERT_TRUE(pipeline->AcknowledgeReturnViewRefresh());
+    PipelineHost.DescriptorState = ZEngine::Rendering::Renderers::RGScenePipelinePreparationState::Ready;
+    ASSERT_TRUE(pipeline->BeginReturnViewRefresh(child, view));
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Preparing);
+    RRMTestHelper::TickPreparation(Fixture->rrm);
+    Renderer->PollSceneEnvironmentPreparations();
+    RRMTestHelper::PumpReturnViewRefresh(*pipeline);
+    EXPECT_EQ(pipeline->PollReturnViewRefresh(), RefreshState::Ready);
+    ASSERT_TRUE(pipeline->AcknowledgeReturnViewRefresh());
+    ASSERT_TRUE(Fixture->rrm.GetPreparedSceneFrame(child, &prepared));
+    EXPECT_EQ(prepared.View.Width, 1024u);
+    return_frame = Fixture->rrm.AcquireSceneResourceLease(child, 3);
+    ASSERT_TRUE(return_frame);
+    ASSERT_TRUE(Renderer->ApplySkyConfig(input.Sky, {}, input.SkyRevision, 3, child));
+    RRMTestHelper::FinishSkyFrame(*Renderer, true);
+    source_frame.Reset();
+    return_frame.Reset();
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(source));
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(child));
+    RRMTestHelper::TickPreparation(Fixture->rrm);
+}
+
+TEST_F(SceneEnvironmentHandoffTest, SharedReturnLosesReadinessWhenItsUnactivatedSourceIsReleased)
+{
+    PipelineHost.MultipleBanks          = true;
+    RRM::SceneInitialFrameInput initial = {};
+    const auto                  input   = Sphere();
+    const auto                  source  = Queue(input, 1, 1, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    ASSERT_EQ(Result(source).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    auto shared         = input;
+    shared.SharedSource = source;
+    const auto child    = Queue(shared, 2, 2, &initial);
+    Renderer->PollSceneEnvironmentPreparations();
+    ASSERT_EQ(Result(child).State, RRM::SceneResourcePreparationState::ResourcesRetained);
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(source));
+    Renderer->PollSceneEnvironmentPreparations();
+    EXPECT_EQ(Result(child).State, RRM::SceneResourcePreparationState::Failed);
+    EXPECT_FALSE(Fixture->rrm.AcquireSceneResourceLease(child, 3));
+    ASSERT_TRUE(Fixture->rrm.ReleaseSceneResourcePreparation(child));
+    RRMTestHelper::TickPreparation(Fixture->rrm);
 }
 
 TEST_F(SceneEnvironmentHandoffTest, PreparedEnvironmentCannotPublishBeforeRequiredPipelines)
@@ -1882,6 +2703,119 @@ TEST_F(SceneResourceBundleTest, ResidencyQueueSaturationIsRetryableBackpressure)
     RRMTestHelper::TickPreparation(Fixture->rrm);
     EXPECT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::Preparing);
     EXPECT_EQ(RRMTestHelper::GetState(Fixture->rrm, 0), RRM::StreamingState::Pending);
+}
+
+TEST_F(SceneResourceBundleTest, MeshReplacementIsQueuedOnlyAfterReadyAndReportsCapacityFailure)
+{
+    ZEngine::Core::VFS::AssetRegistry registry = {};
+    registry.Initialize(&Memory.MainArena);
+    ZEngine::Core::VFS::MetaFileData meta = {};
+    meta.AssetUUID                        = MeshUUID(1);
+    ASSERT_TRUE(registry.RegisterLoaded(meta.AssetUUID, ZEngine::Managers::AssetType::MESH, {}, meta, 0).IsOk());
+    RRMTestHelper::SetRegistry(Fixture->rrm, &registry);
+    RRMTestHelper::RegisterStaleCallback(Fixture->rrm, registry);
+    RRMTestHelper::RegisterReadyCallback(Fixture->rrm, registry);
+    RRMTestHelper::RegisterMesh(Fixture->rrm, meta.AssetUUID, {1024, 1});
+    for (uint32_t index = 0; index < 1024; ++index)
+    {
+        ASSERT_TRUE(Fixture->rrm.ScheduleSwap({index, 1}, index));
+    }
+    ZEngine::Core::VFS::AssetRecordSnapshot snapshot = {};
+    ASSERT_TRUE(registry.TryReadRecord(meta.AssetUUID, &snapshot));
+    registry.MarkWatchRecoveryRequired();
+    ZEngine::Core::VFS::AssetRegistry::Recovery recovery = {};
+    ASSERT_TRUE(registry.TryBeginRecovery(registry.WatchRecoveryGeneration(), &recovery));
+    ASSERT_TRUE(recovery.TryMarkStale(snapshot));
+    ASSERT_TRUE(registry.TryReadRecord(meta.AssetUUID, &snapshot));
+    EXPECT_TRUE(recovery.TryPublishStale(snapshot));
+    EXPECT_TRUE(recovery.IsCurrent());
+    const auto generation = registry.WatchRecoveryGeneration();
+    recovery.Reset();
+    ASSERT_TRUE(registry.SetState(meta.AssetUUID, ZEngine::Core::VFS::AssetState::Loaded));
+    EXPECT_GT(registry.WatchRecoveryGeneration(), generation);
+    EXPECT_TRUE(registry.WatchRecoveryRequired());
+}
+
+TEST_F(SceneResourceBundleTest, StaleMeshDoesNotQueueOldCpuData)
+{
+    ZEngine::Core::VFS::AssetRegistry registry = {};
+    registry.Initialize(&Memory.MainArena);
+    ZEngine::Core::VFS::MetaFileData meta = {};
+    meta.AssetUUID                        = MeshUUID(1);
+    ASSERT_TRUE(registry.RegisterLoaded(meta.AssetUUID, ZEngine::Managers::AssetType::MESH, {}, meta, 0).IsOk());
+    RRMTestHelper::SetRegistry(Fixture->rrm, &registry);
+    RRMTestHelper::RegisterStaleCallback(Fixture->rrm, registry);
+    RRMTestHelper::RegisterReadyCallback(Fixture->rrm, registry);
+    RRMTestHelper::RegisterMesh(Fixture->rrm, meta.AssetUUID, {0, 1});
+
+    registry.MarkStale(meta.AssetUUID);
+    EXPECT_EQ(RRMTestHelper::PendingSwaps(Fixture->rrm), 0u);
+    ASSERT_TRUE(registry.SetState(meta.AssetUUID, ZEngine::Core::VFS::AssetState::Loaded));
+    EXPECT_EQ(RRMTestHelper::PendingSwaps(Fixture->rrm), 1u);
+    ASSERT_TRUE(registry.SetState(meta.AssetUUID, ZEngine::Core::VFS::AssetState::Loaded));
+    EXPECT_EQ(RRMTestHelper::PendingSwaps(Fixture->rrm), 1u);
+    EXPECT_FALSE(registry.WatchRecoveryRequired());
+}
+
+TEST_F(SceneResourceBundleTest, RecoveryMeshUploadRequiresTheExactStagedCpuVersion)
+{
+    auto*                                  assets    = Assets::Instance();
+    auto&                                  registry  = *assets->Registry;
+    ZEngine::Importers::AssetMesh          mesh      = {};
+    ZEngine::Importers::AssetNodeHierarchy hierarchy = {};
+    mesh.MeshUUID                                    = MeshUUID(1);
+    mesh.Vertices.init(&Memory.MainArena, 8, 8);
+    hierarchy.MeshUUID          = mesh.MeshUUID;
+    hierarchy.NodeHierarchyUUID = MeshUUID(2);
+    ASSERT_TRUE(Assets::IngestMesh(std::move(mesh), std::move(hierarchy)));
+    auto pin = assets->PinMeshPayload(MeshUUID(1));
+    ASSERT_TRUE(pin);
+    ASSERT_NE(pin.Version(), 0u);
+    RRMTestHelper::SetRegistry(Fixture->rrm, &registry);
+    ZEngine::Core::VFS::AssetRecordSnapshot expected = {};
+    ASSERT_TRUE(registry.TryReadRecord(MeshUUID(1), &expected));
+    EXPECT_FALSE(Fixture->rrm.ScheduleRecoveryMeshUpload(expected, pin.Version()));
+    registry.MarkStale(MeshUUID(1));
+    ASSERT_TRUE(registry.TryReadRecord(MeshUUID(1), &expected));
+    EXPECT_FALSE(Fixture->rrm.ScheduleRecoveryMeshUpload(expected, 0));
+    EXPECT_FALSE(Fixture->rrm.ScheduleRecoveryMeshUpload(expected, pin.Version() + 1));
+    ASSERT_TRUE(Fixture->rrm.ScheduleRecoveryMeshUpload(expected, pin.Version()));
+    EXPECT_EQ(RRMTestHelper::PendingUploads(Fixture->rrm), 1u);
+    EXPECT_TRUE(Fixture->rrm.ScheduleRecoveryMeshUpload(expected, pin.Version()));
+    EXPECT_EQ(RRMTestHelper::PendingUploads(Fixture->rrm), 1u);
+    ASSERT_TRUE(registry.TryReadRecord(MeshUUID(1), &expected));
+    EXPECT_EQ(expected.Record.State, ZEngine::Core::VFS::AssetState::Stale);
+}
+
+TEST_F(SceneResourceBundleTest, ReadyCallbackRejectsStaleSlotsAndSkipsScannerPlaceholders)
+{
+    ZEngine::Core::VFS::AssetRegistry registry = {};
+    registry.Initialize(&Memory.MainArena);
+    ZEngine::Core::VFS::MetaFileData meta = {};
+    meta.AssetUUID                        = MeshUUID(1);
+    ASSERT_TRUE(registry.Register(meta.AssetUUID, ZEngine::Managers::AssetType::MESH, {}, meta).IsOk());
+    RRMTestHelper::SetRegistry(Fixture->rrm, &registry);
+    RRMTestHelper::RegisterReadyCallback(Fixture->rrm, registry);
+    ASSERT_TRUE(registry.SetState(meta.AssetUUID, ZEngine::Core::VFS::AssetState::Loaded));
+    EXPECT_EQ(RRMTestHelper::PendingUploads(Fixture->rrm), 0u);
+    EXPECT_FALSE(registry.WatchRecoveryRequired());
+
+    ASSERT_TRUE(registry.RegisterLoaded(meta.AssetUUID, ZEngine::Managers::AssetType::MESH, {}, meta, 3).IsOk());
+    ASSERT_TRUE(registry.SetState(meta.AssetUUID, ZEngine::Core::VFS::AssetState::Loaded));
+    EXPECT_EQ(RRMTestHelper::PendingUploads(Fixture->rrm), 1u);
+    RRMTestHelper::DeliverReady(Fixture->rrm, meta.AssetUUID, 4);
+    EXPECT_EQ(RRMTestHelper::PendingUploads(Fixture->rrm), 1u);
+    EXPECT_TRUE(registry.WatchRecoveryRequired());
+}
+
+TEST_F(SceneResourceBundleTest, StaleCallbackReportsMissingRegisteredMesh)
+{
+    ZEngine::Core::VFS::AssetRegistry registry = {};
+    registry.Initialize(&Memory.MainArena);
+    RRMTestHelper::SetRegistry(Fixture->rrm, &registry);
+    RRMTestHelper::RegisterMesh(Fixture->rrm, MeshUUID(1), {0, 1});
+    RRMTestHelper::DeliverStale(Fixture->rrm, MeshUUID(1));
+    EXPECT_TRUE(registry.WatchRecoveryRequired());
 }
 
 TEST_F(SceneResourceBundleTest, CachedResidencyRegistrationCapacityFailsWithoutAllocatingAnExtraSlot)

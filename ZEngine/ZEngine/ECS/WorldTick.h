@@ -52,6 +52,10 @@ namespace ZEngine::ECS
         {
             return static_cast<uint32_t>(m_nodes.size());
         }
+        [[nodiscard]] const Core::Memory::ArenaAllocator* Arena() const noexcept
+        {
+            return m_arena;
+        }
         uint32_t WaveCount() const
         {
             return static_cast<uint32_t>(m_waves.size());

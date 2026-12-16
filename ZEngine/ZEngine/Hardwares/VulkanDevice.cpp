@@ -2926,7 +2926,7 @@ namespace ZEngine::Hardwares
         info.usage = Specification.ImageUsage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        const auto domain = Specification.IsCookedAsset ? Core::Memory::GpuMemoryDomain::DeviceTexture : (info.usage & (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) ? Core::Memory::GpuMemoryDomain::RenderTarget : Core::Memory::GpuMemoryDomain::DeviceTexture;
+        const auto domain = Specification.IsAsset ? Core::Memory::GpuMemoryDomain::DeviceTexture : (info.usage & (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) ? Core::Memory::GpuMemoryDomain::RenderTarget : Core::Memory::GpuMemoryDomain::DeviceTexture;
         auto image = device->GpuMem.TryAllocateImage(info, domain, device->LogicalDevice, Specification.ImageAspectFlag, Specifications::ImageViewTypeMap[VALUE_FROM_SPEC_MAP(image_view_type)], Specification.LayerCount, DebugName, &result);
         if (status)
         {
@@ -3169,7 +3169,7 @@ namespace ZEngine::Hardwares
         buffer_res->Specification            = {.Width = spec.Width, .Height = spec.Height, .Depth = spec.Depth, .ImageViewTypeValue = spec.Is3D ? Specifications::ImageViewType::TYPE_3D : spec.IsCubemap ? Specifications::ImageViewType::TYPE_CUBE : Specifications::ImageViewType::TYPE_2D, .BufferUsageType = spec.Is3D ? Specifications::ImageBufferUsageType::SINGLE_3D_IMAGE : spec.IsCubemap ? Specifications::ImageBufferUsageType::CUBEMAP : Specifications::ImageBufferUsageType::SINGLE_2D_IMAGE, .ImageFormat = image_format, .ImageAspectFlag = VkImageAspectFlagBits(image_aspect), .MipLevelCount = spec.MipLevelCount, .LayerCount = spec.LayerCount};
         buffer_res->Specification.ImageUsage = VkImageUsageFlagBits(image_usage_attachment | transfert_dst_bit | transfert_src_bit | sampled_bit | storage_bit);
         buffer_res->Specification.IsAliasable = spec.IsAliasable;
-        buffer_res->Specification.IsCookedAsset = spec.IsCookedAsset;
+        buffer_res->Specification.IsAsset = spec.IsAsset;
     }
 
     Rendering::Textures::TextureHandle VulkanDevice::CreateTexture(const Rendering::Specifications::TextureSpecification& spec, cstring debug_name, uint32_t reserved_slots)
@@ -3285,6 +3285,11 @@ namespace ZEngine::Hardwares
 
     bool VulkanDevice::ReconstructTexture(const Rendering::Textures::TextureHandle& handle, const Rendering::Specifications::TextureSpecification& spec)
     {
+        Rendering::RenderResourceManager::TextureWriteScope write = {};
+        if (RRM && !static_cast<Rendering::RenderResourceManager*>(RRM)->TryBeginTextureWrite(&write))
+        {
+            return false;
+        }
         std::unique_lock l(Mutex);
 
         if (RRM && !static_cast<Rendering::RenderResourceManager*>(RRM)->BeginTextureVersionWrite(handle))
@@ -3315,6 +3320,11 @@ namespace ZEngine::Hardwares
 
     bool VulkanDevice::ReconstructAliasingTexture(const Rendering::Textures::TextureHandle& handle, const Rendering::Specifications::TextureSpecification& spec, const Rendering::Textures::TextureHandle& source)
     {
+        Rendering::RenderResourceManager::TextureWriteScope write = {};
+        if (RRM && !static_cast<Rendering::RenderResourceManager*>(RRM)->TryBeginTextureWrite(&write))
+        {
+            return false;
+        }
         std::unique_lock lock(Mutex);
 
         if (RRM && !static_cast<Rendering::RenderResourceManager*>(RRM)->BeginTextureVersionWrite(handle))
@@ -3485,6 +3495,11 @@ namespace ZEngine::Hardwares
         {
             *out_ring_offset = std::numeric_limits<uint32_t>::max();
         }
+        Rendering::RenderResourceManager::TextureWriteScope write = {};
+        if (RRM && !static_cast<Rendering::RenderResourceManager*>(RRM)->TryBeginTextureWrite(&write))
+        {
+            return {};
+        }
 
         if (!handle.Valid() || !data || !command_buf)
         {
@@ -3497,6 +3512,10 @@ namespace ZEngine::Hardwares
             return {};
         }
 
+        if (RRM)
+        {
+            static_cast<Rendering::RenderResourceManager*>(RRM)->MarkUntrackedTextureWrite(handle);
+        }
         return WriteTextureDataAfterAdmission(command_buf, handle, data, out_ring_offset, use_staging_ring, data_size);
     }
 

@@ -59,7 +59,7 @@ namespace ZEngine::Rendering::Textures
                 spec.MipLevelCount                          = header->MipCount;
                 spec.Format                                 = Specifications::ImageFormat::R32G32B32A32_SFLOAT;
                 spec.IsCubemap                              = true;
-                spec.IsCookedAsset                          = true;
+                spec.IsAsset                                = true;
                 spec.IsUsageStorage                         = true;
                 spec.IsUsageTransferSource                  = m_transfer_source;
                 m_target                                    = m_device->TryCreateTexture(spec, "cooked-scene-environment");

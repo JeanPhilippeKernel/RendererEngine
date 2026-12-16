@@ -1,0 +1,1090 @@
+#include <GLFW/glfw3.h>
+#include <Tetragrama/Editor.h>
+#include <ZEngine/ECS/Components/TransformComponent.h>
+#include <ZEngine/ECS/Components/UUIDComponent.h>
+#include <ZEngine/Engine.h>
+#include <ZEngine/Hardwares/DeviceSwapchain.h>
+#include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Helpers/ThreadPool.h>
+#include <ZEngine/Logging/Logger.h>
+#include <ZEngine/Profiling/MemoryProfiler.h>
+#include <ZEngine/Profiling/Profiling.h>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <new>
+#include <string>
+#include <string_view>
+#include <utility>
+#include "SceneLifecycleInputPolicy.h"
+
+using Clock = std::chrono::steady_clock;
+using ZEngine::ECS::Components::TransformComponent;
+using ZEngine::ECS::Components::UUIDComponent;
+using Mode            = Tetragrama::EditorPlayCoordinator::Mode;
+using PlayState       = Tetragrama::EditorPlayCaptureHost::State;
+using ResourceManager = ZEngine::Rendering::RenderResourceManager;
+
+namespace Tetragrama
+{
+    // Only the test executable accesses the lifecycle host's resource identity.
+    struct EditorPlayTransitionTestAccess
+    {
+        static ResourceManager::SceneResourcePreparationId Resources(Editor& editor)
+        {
+            return editor.m_play_capture.ActiveSceneResources();
+        }
+        static bool CpuWorkSubmitted(Editor& editor, bool* ready)
+        {
+            const auto& work = editor.m_play_capture.m_cpu_work;
+            if (!work.Submitted)
+            {
+                return false;
+            }
+            *ready = work.Ready.value.load(std::memory_order_acquire);
+            return true;
+        }
+        static bool SnapshotGridMatches(Editor& editor, const ZEngine::ECS::SceneGridSettings& grid)
+        {
+            const auto* candidate = editor.m_play_capture.Candidate();
+            const auto* settings  = candidate ? candidate->Document().Settings() : nullptr;
+            return settings && ZEngine::ECS::EqualSceneGridSettings(settings->Grid, grid);
+        }
+        static bool RetainedMaterialCountMatches(Editor& editor, uint32_t expected)
+        {
+            const auto* candidate = editor.m_play_capture.Candidate();
+            return candidate && candidate->HasRetainedMaterialBindings() && candidate->RetainedMaterialBindings().size() == expected;
+        }
+        static EditorPlayAdmissionReport CpuOverlap(const ZEngine::EngineContext& engine, const EditorScene& authoring, const ZEngine::Managers::AssetManager& assets)
+        {
+            EditorPlayAdmissionReport report = {};
+            EditorPlayCaptureHost::InspectCpuOverlap(engine, authoring, assets, nullptr, report);
+            return report;
+        }
+    };
+} // namespace Tetragrama
+
+namespace
+{
+    void MoveRuntime(ZEngine::ECS::Scene& world, float, ZEngine::ECS::WorldCommands&)
+    {
+        world.ForEach<TransformComponent>([](ZEngine::ECS::EntityID, TransformComponent& value) { value.Position.x += 1.f; });
+    }
+
+    bool FindPosition(ZEngine::ECS::Scene& scene, const uuids::uuid& uuid, float* position)
+    {
+        bool found = false;
+        scene.ForEach<UUIDComponent, TransformComponent>([&](ZEngine::ECS::EntityID, UUIDComponent& identity, TransformComponent& value) {
+            if (identity.Value == uuid)
+            {
+                *position = value.Position.x;
+                found     = true;
+            }
+        });
+        return found;
+    }
+
+    struct LifecycleEditor final : Tetragrama::Editor
+    {
+        enum class Phase : uint8_t
+        {
+            Initial,
+            Baseline,
+            Enter,
+            Pause,
+            Step,
+            Return,
+            HeldReader,
+            Drain,
+            Cancel,
+            CancelDispatched,
+            FinalSteady,
+            ShutdownPreparation,
+            ShutdownPlaying,
+            VisualBefore,
+            VisualAfter
+        };
+
+        std::ofstream                                                       Samples                = {};
+        uint32_t                                                            Cycles                 = 0;
+        uint32_t                                                            Warmup                 = 0;
+        uint32_t                                                            Completed              = 0;
+        uint32_t                                                            ExpectedDraws          = 0;
+        uint32_t                                                            ExpectedMaterials      = 0;
+        uint32_t                                                            PausedUpdates          = 0;
+        uint32_t                                                            HeldUpdates            = 0;
+        Phase                                                               Current                = Phase::Initial;
+        Clock::time_point                                                   Started                = Clock::now();
+        Clock::time_point                                                   ReadySince             = {};
+        Clock::time_point                                                   BaselineStarted        = {};
+        Clock::time_point                                                   CycleStarted           = {};
+        Clock::time_point                                                   FinalSteadyStarted     = {};
+        ZEngine::ECS::Scene*                                                AuthoringWorld         = nullptr;
+        Tetragrama::EditorScene*                                            AuthoringOwner         = nullptr;
+        uuids::uuid                                                         Entity                 = {};
+        ZEngine::ECS::EntityID                                              AuthoringEntity        = {};
+        ZEngine::ECS::SceneGridSettings                                     Grid                   = {};
+        ZEngine::ECS::SceneGridSettings                                     OriginalGrid           = {};
+        uint64_t                                                            Epoch                  = 0;
+        uint64_t                                                            Revision               = 0;
+        uint64_t                                                            Generation             = 0;
+        uint64_t                                                            RuntimeFirstSubmission = 0;
+        uint64_t                                                            RuntimeFirstTimeline   = 0;
+        uint64_t                                                            RuntimeGpuCompletion   = 0;
+        uint64_t                                                            InitialResizeSequence  = 0;
+        uint32_t                                                            InitialFramebufferW    = 0;
+        uint32_t                                                            InitialFramebufferH    = 0;
+        uint32_t                                                            InitialViewportW       = 0;
+        uint32_t                                                            InitialViewportH       = 0;
+        uint32_t                                                            UndoCount              = 0;
+        uint32_t                                                            RedoCount              = 0;
+        float                                                               AuthoringPosition      = 0.f;
+        float                                                               OriginalPosition       = 0.f;
+        float                                                               PausedPosition         = 0.f;
+        ResourceManager::SceneResourcePreparationId                         RuntimeId              = {};
+        ResourceManager::SceneResourceLease                                 Reader                 = {};
+        std::array<uint64_t, 8>                                             Baseline               = {};
+        std::array<uint64_t, 8>                                             LastLedger             = {};
+        std::array<uint32_t, ZEngine::Managers::AssetCacheLease::SlotCount> BaselinePins           = {};
+        bool                                                                HaveBaseline           = false;
+        bool                                                                ZeroRetention          = false;
+        bool                                                                CancelWorkerReady      = false;
+        bool                                                                RuntimeIdentityChecked = false;
+        bool                                                                Failed                 = false;
+        bool                                                                Finished               = false;
+        bool                                                                Trace                  = false;
+        bool                                                                ResourceEvidence       = false;
+        bool                                                                Immediate              = false;
+        bool                                                                ShutdownPreparing      = false;
+        bool                                                                ShutdownPlaying        = false;
+        bool                                                                Visual                 = false;
+        bool                                                                FixedWindow            = false;
+        bool                                                                GeometryRecorded       = false;
+        uint32_t                                                            VisualFrames           = 0;
+        uint32_t                                                            VisualBeforeCount      = 0;
+        std::filesystem::path                                               EvidenceDirectory      = {};
+        std::unique_ptr<uint8_t[]>                                          VisualPixels           = {};
+        std::atomic<uint32_t>                                               VisualCaptureState     = 0;
+        size_t                                                              VisualBytes            = 0;
+        uint32_t                                                            VisualWidth            = 0;
+        uint32_t                                                            VisualHeight           = 0;
+        uint64_t                                                            VisualGeneration       = 0;
+
+        bool                                                                WriteResourceEvidence(ZEngine::EngineContext& engine) const
+        {
+            if (!engine.App || !engine.App->Memory || !engine.Device || !engine.RenderResourceManager || !ZEngine::Managers::AssetManager::Instance() || !AuthoringOwner)
+            {
+                return false;
+            }
+            const auto overlap = Tetragrama::EditorPlayTransitionTestAccess::CpuOverlap(engine, *AuthoringOwner, *ZEngine::Managers::AssetManager::Instance());
+            if (!overlap.CpuOwnersBounded)
+            {
+                return false;
+            }
+            ZEngine::Core::Memory::MemoryManager::ReservationSnapshot current    = {};
+            ZEngine::Core::Memory::MemoryManager::ReservationSnapshot configured = {};
+            if (!engine.App->Memory->GetReservationSnapshot(&current) || !engine.App->Memory->GetConfiguredReservationSnapshot(&configured))
+            {
+                return false;
+            }
+            const auto    cpu        = ZEngine::Managers::AssetManager::Instance()->ContainerSlab.GetStatistics();
+            const auto    upload     = engine.RenderResourceManager->GetCpuUploadMemoryStatistics();
+            const auto    gpu        = engine.Device->GpuMem.GetAllocationStatistics();
+            const auto    limits     = engine.Device->GpuMem.GetAllocationLimits();
+            const auto    retirement = engine.Device->PendingFree.GetStatistics();
+            std::ofstream output(EvidenceDirectory / "play-resources.csv");
+            output << "metric,value\n"
+                   << "cpu_configured_reserved_bytes," << configured.ReservedBytes << '\n'
+                   << "cpu_configured_tracking_bytes," << configured.TrackingBytes << '\n'
+                   << "cpu_current_reserved_bytes," << current.ReservedBytes << '\n'
+                   << "cpu_current_tracking_bytes," << current.TrackingBytes << '\n'
+                   << "cpu_reservation_limit_bytes," << overlap.CpuLimitBytes << '\n'
+                   << "cpu_preview_scratch_reservation_bytes," << overlap.CpuPreviewScratchBytes << '\n'
+                   << "cpu_owner_overhead_reservation_bytes," << overlap.CpuOwnerOverheadBytes << '\n'
+                   << "cpu_asset_slab_backing_bytes," << cpu.BackingBytes << '\n'
+                   << "cpu_asset_slab_peak_live_bytes," << cpu.HighWaterLiveBytes << '\n'
+                   << "cpu_upload_backing_bytes," << upload.BackingBytes << '\n'
+                   << "cpu_upload_sum_pool_peaks_bytes," << upload.SumOfPoolHighWaterBytes << '\n'
+                   << "gpu_peak_allocation_bytes," << gpu.PeakAllocationBytes << '\n'
+                   << "gpu_peak_admitted_bytes," << gpu.PeakAdmittedBytes << '\n'
+                   << "gpu_limit_bytes," << limits.TotalBytes << '\n'
+                   << "gpu_peak_allocation_count," << gpu.PeakAllocationCount << '\n'
+                   << "gpu_record_capacity," << gpu.Capacity << '\n'
+                   << "retirement_peak_records," << retirement.HighWater << '\n'
+                   << "retirement_capacity," << retirement.Capacity << '\n';
+            for (uint32_t domain = 0; domain < static_cast<uint32_t>(ZEngine::Core::Memory::GpuMemoryDomain::Count); ++domain)
+            {
+                output << "gpu_domain_" << domain << "_peak_admitted_bytes," << gpu.DomainPeakAdmittedBytes[domain] << '\n' << "gpu_domain_" << domain << "_limit_bytes," << limits.DomainBytes[domain] << '\n' << "gpu_domain_" << domain << "_refusals," << gpu.DomainBudgetRefusals[domain] << '\n';
+            }
+            output.flush();
+            return static_cast<bool>(output);
+        }
+
+        static bool BeginVisualCapture(void* context, uint32_t width, uint32_t height, uint64_t generation)
+        {
+            auto& self = *static_cast<LifecycleEditor*>(context);
+            if (width != self.VisualWidth || height != self.VisualHeight || generation != self.VisualGeneration)
+            {
+                return false;
+            }
+            uint32_t requested = 1;
+            return self.VisualCaptureState.compare_exchange_strong(requested, 2, std::memory_order_acq_rel);
+        }
+
+        static void CompleteVisualCapture(const void* data, size_t bytes, void* context)
+        {
+            auto&      self   = *static_cast<LifecycleEditor*>(context);
+            const bool copied = data && bytes == self.VisualBytes && self.VisualPixels && ZEngine::Helpers::secure_memcpy(self.VisualPixels.get(), self.VisualBytes, data, bytes) == ZEngine::Helpers::MEMORY_OP_SUCCESS;
+            self.VisualCaptureState.store(copied ? 3u : 4u, std::memory_order_release);
+        }
+
+        static void CancelVisualCapture(void* context)
+        {
+            static_cast<LifecycleEditor*>(context)->VisualCaptureState.store(4, std::memory_order_release);
+        }
+
+        void PrepareScene(ZEngine::Applications::RenderFrameState& state) override
+        {
+            Editor::PrepareScene(state);
+            if (Visual && VisualCaptureState.load(std::memory_order_acquire) == 1)
+            {
+                state.SceneCapture = {this, &BeginVisualCapture, &CompleteVisualCapture, &CancelVisualCapture};
+            }
+        }
+
+        bool CaptureVisual(const char* filename, uint64_t generation)
+        {
+            const uint32_t state = VisualCaptureState.load(std::memory_order_acquire);
+            if (state == 4)
+            {
+                Fail("visual readback failed");
+                return false;
+            }
+            if (state == 3)
+            {
+                const size_t count = size_t(VisualWidth) * VisualHeight;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    VisualPixels[3 * i]     = VisualPixels[4 * i];
+                    VisualPixels[3 * i + 1] = VisualPixels[4 * i + 1];
+                    VisualPixels[3 * i + 2] = VisualPixels[4 * i + 2];
+                }
+                std::ofstream image(EvidenceDirectory / filename, std::ios::binary | std::ios::trunc);
+                image << "P6\n" << VisualWidth << ' ' << VisualHeight << "\n255\n";
+                image.write(reinterpret_cast<const char*>(VisualPixels.get()), static_cast<std::streamsize>(count * 3));
+                image.close();
+                if (image.fail())
+                {
+                    Fail("cannot write visual capture");
+                    return false;
+                }
+                VisualCaptureState.store(0, std::memory_order_release);
+                VisualPixels.reset();
+                VisualFrames = 0;
+                return true;
+            }
+            if (state != 0 || !Submitted(generation, 8) || ++VisualFrames < 60)
+            {
+                return false;
+            }
+            ZEngine::Applications::RenderFrameState frame = {};
+            if (!CaptureRenderView(frame) || !frame.RenderTargetW || !frame.RenderTargetH || uint64_t(frame.RenderTargetW) * frame.RenderTargetH > 32ULL * 1024 * 1024)
+            {
+                Fail("invalid visual capture dimensions");
+                return false;
+            }
+            VisualWidth      = frame.RenderTargetW;
+            VisualHeight     = frame.RenderTargetH;
+            VisualGeneration = generation;
+            VisualBytes      = size_t(VisualWidth) * VisualHeight * 4;
+            VisualPixels.reset(new (std::nothrow) uint8_t[VisualBytes]);
+            if (!VisualPixels)
+            {
+                Fail("cannot allocate visual readback");
+                return false;
+            }
+            VisualCaptureState.store(1, std::memory_order_release);
+            return false;
+        }
+
+        void OverrideWindowConfiguration() override
+        {
+            Editor::OverrideWindowConfiguration();
+            WindowCfg.Width  = 1280;
+            WindowCfg.Height = 720;
+            if (FixedWindow)
+            {
+                WindowCfg.Maximize  = false;
+                WindowCfg.Resizable = false;
+            }
+        }
+
+        void OnInitialized() override
+        {
+            Editor::OnInitialized();
+            if (CameraController)
+            {
+                CameraController->PauseEventProcessing();
+            }
+            if (CurrentWindow)
+            {
+                glfwSetScrollCallback(static_cast<GLFWwindow*>(CurrentWindow->GetNativeWindow()), nullptr);
+            }
+        }
+
+        void ProcessEvent(ZEngine::Core::CoreEvent& event) override
+        {
+            if (Tetragrama::Tests::IsSceneLifecycleInteractiveEvent(event.GetType()))
+            {
+                event.SetHandled(true);
+                return;
+            }
+            Editor::ProcessEvent(event);
+        }
+
+        void Fail(const char* reason)
+        {
+            std::fprintf(stderr, "play lifecycle failed: cycle=%u phase=%u state=%u mode=%u: %s; editor: %s\n", Completed, static_cast<unsigned>(Current), static_cast<unsigned>(PlayCaptureState()), static_cast<unsigned>(PlayMode()), reason, PlayError());
+            if (HaveBaseline)
+            {
+                for (size_t index = 0; index < Baseline.size(); ++index)
+                {
+                    std::fprintf(stderr, "ledger[%zu]: baseline=%llu observed=%llu\n", index, static_cast<unsigned long long>(Baseline[index]), static_cast<unsigned long long>(LastLedger[index]));
+                }
+            }
+            Reader.Reset();
+            Failed = true;
+            ZEngine::Engine::RequestClose();
+        }
+
+        bool AuthoringIntact()
+        {
+            const auto* identity  = AuthoringWorld->GetComponent<UUIDComponent>(AuthoringEntity);
+            const auto* transform = AuthoringWorld->GetComponent<TransformComponent>(AuthoringEntity);
+            return Session.Scene() == AuthoringWorld && AuthoringScene() == AuthoringOwner && Session.SceneEpoch() == Epoch && Session.DocumentRevision() == Revision && Session.Dirty() && Session.History().UndoCount() == UndoCount && Session.History().RedoCount() == RedoCount && ZEngine::ECS::EqualSceneGridSettings(AuthoringOwner->AuthoredGrid, Grid) && identity && identity->Value == Entity && transform && transform->Position.x == AuthoringPosition;
+        }
+
+        bool VerifyHistoryRoundtrip()
+        {
+            if (!Session.BeginMutationPhase())
+            {
+                return false;
+            }
+            const bool  undo_grid          = Session.Undo();
+            const bool  restored_grid      = ZEngine::ECS::EqualSceneGridSettings(AuthoringOwner->AuthoredGrid, OriginalGrid);
+            const bool  undo_transform     = Session.Undo();
+            const auto* transform          = AuthoringWorld->GetComponent<TransformComponent>(AuthoringEntity);
+            const bool  restored_transform = transform && transform->Position.x == OriginalPosition;
+            const bool  redo_transform     = Session.Redo();
+            const bool  redo_grid          = Session.Redo();
+            Session.EndMutationPhase();
+            Revision = Session.DocumentRevision();
+            return undo_grid && restored_grid && undo_transform && restored_transform && redo_transform && redo_grid && AuthoringIntact();
+        }
+
+        bool Submitted(uint64_t generation, uint64_t count = 1, uint64_t* first_submission_ns = nullptr, uint64_t* first_timeline_value = nullptr)
+        {
+            ZEngine::Rendering::Scenes::SceneSubmissionProgress::Snapshot submitted = {};
+            if (!RenderPipeline->SceneSubmissions().TryRead(&submitted) || submitted.Generation != generation || submitted.Count < count)
+            {
+                return false;
+            }
+            if (ExpectedDraws && submitted.DrawCount != ExpectedDraws)
+            {
+                Fail("submitted draw count differs from the fixture");
+                return false;
+            }
+            if (first_submission_ns)
+            {
+                *first_submission_ns = submitted.FirstTimestampNs;
+            }
+            if (first_timeline_value)
+            {
+                *first_timeline_value = submitted.FirstTimelineValue;
+            }
+            return true;
+        }
+
+        void StartCycle(ZEngine::EngineContext& engine)
+        {
+            if (!AuthoringIntact() || engine.Scene != AuthoringWorld || Session.AuthoringSuspended() || PlayCaptureState() != PlayState::Idle)
+            {
+                Fail("authoring state changed before entry");
+                return;
+            }
+            Generation             = engine.ScenePublication.Generation();
+            CycleStarted           = Clock::now();
+            RuntimeFirstSubmission = 0;
+            RuntimeFirstTimeline   = 0;
+            RuntimeGpuCompletion   = 0;
+            if (!RequestPlay())
+            {
+                Fail("Play request rejected");
+                return;
+            }
+            CancelWorkerReady      = false;
+            RuntimeIdentityChecked = false;
+            if (Completed % 4 == 1)
+            {
+                if (!RequestStop())
+                {
+                    Fail("pre-publication cancellation rejected");
+                    return;
+                }
+                Current = Phase::Cancel;
+            }
+            else if (Completed % 4 == 3)
+            {
+                Current = Phase::CancelDispatched;
+            }
+            else
+            {
+                Current = Phase::Enter;
+            }
+        }
+
+        void FinishCycle(ZEngine::EngineContext& engine, bool cancelled)
+        {
+            const auto expected = Generation + (cancelled ? 0 : 2);
+            if (engine.ScenePublication.Generation() != expected || engine.Scene != AuthoringWorld || Session.AuthoringSuspended() || !AuthoringIntact())
+            {
+                Fail("authoring or generation was not preserved after cleanup");
+                return;
+            }
+            if (ZeroRetention)
+            {
+                auto& assets = *ZEngine::Managers::AssetManager::Instance();
+                (void) assets.TrimCpuCache();
+                const auto cpu        = assets.ContainerSlab.GetStatistics();
+                const auto upload     = engine.RenderResourceManager->GetCpuUploadMemoryStatistics();
+                const auto gpu        = engine.Device->GpuMem.GetAllocationStatistics();
+                const auto retirement = engine.Device->PendingFree.GetStatistics();
+                if (upload.LiveBytes || upload.LiveBlocks || upload.ActiveDecodeLeases || upload.PendingWorkerTasks || retirement.Queued || retirement.Draining)
+                {
+                    return;
+                }
+                LastLedger = {cpu.LiveBytes, cpu.LiveBlocks, gpu.AllocationBytes, gpu.AdmittedBytes, gpu.AllocationCount, gpu.ReservedRecords, retirement.Reserved, static_cast<uint64_t>(engine.EditorSceneLoadArenaAInUse.value.load()) + static_cast<uint64_t>(engine.EditorSceneLoadArenaBInUse.value.load())};
+                if (LastLedger[7] != 1)
+                {
+                    return;
+                }
+                if (Completed >= Warmup)
+                {
+                    if (!HaveBaseline)
+                    {
+                        Baseline = LastLedger;
+                        for (size_t index = 0; index < BaselinePins.size(); ++index)
+                        {
+                            BaselinePins[index] = assets.CpuAssetOwnerPins[index].load(std::memory_order_acquire);
+                        }
+                        for (size_t index = 0; index < Baseline.size(); ++index)
+                        {
+                            std::fprintf(stderr, "zero-retention baseline ledger[%zu]=%llu\n", index, static_cast<unsigned long long>(Baseline[index]));
+                        }
+                        for (size_t index = 0; index < BaselinePins.size(); ++index)
+                        {
+                            if (BaselinePins[index])
+                            {
+                                std::fprintf(stderr, "zero-retention baseline pin[%zu]=%u\n", index, BaselinePins[index]);
+                            }
+                        }
+                        HaveBaseline = true;
+                    }
+                    if (LastLedger != Baseline)
+                    {
+                        return;
+                    }
+                    for (size_t index = 0; index < BaselinePins.size(); ++index)
+                    {
+                        if (BaselinePins[index] != assets.CpuAssetOwnerPins[index].load(std::memory_order_acquire))
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            const auto  ended     = Clock::now();
+            const auto  start_ns  = std::chrono::duration_cast<std::chrono::nanoseconds>(CycleStarted.time_since_epoch()).count();
+            const auto  end_ns    = std::chrono::duration_cast<std::chrono::nanoseconds>(ended.time_since_epoch()).count();
+            const char* operation = !cancelled ? "play" : Completed % 4 == 3 ? "cancel-dispatched" : "cancel";
+            if ((!cancelled && (!RuntimeFirstSubmission || RuntimeFirstSubmission < static_cast<uint64_t>(start_ns) || RuntimeFirstSubmission > static_cast<uint64_t>(end_ns))) || (cancelled && RuntimeFirstSubmission) || (ResourceEvidence && !cancelled && (!RuntimeGpuCompletion || RuntimeGpuCompletion < RuntimeFirstSubmission || RuntimeGpuCompletion > static_cast<uint64_t>(end_ns))) || (cancelled && RuntimeGpuCompletion))
+            {
+                Fail("invalid first runtime submission or completion timestamp");
+                return;
+            }
+            Samples << Completed << ',' << (Completed < Warmup ? "warmup" : "measured") << ',' << operation << ',' << std::chrono::duration<double, std::milli>(ended - CycleStarted).count() << ',' << Generation << ',' << expected << ',' << start_ns << ',' << end_ns << ',' << static_cast<unsigned>(CancelWorkerReady) << ',' << RuntimeFirstSubmission << ',' << RuntimeGpuCompletion << '\n';
+            Samples.flush();
+            if (!Samples)
+            {
+                Fail("cannot write evidence");
+                return;
+            }
+            ++Completed;
+            if (Completed == Warmup + Cycles)
+            {
+                if (ResourceEvidence && !WriteResourceEvidence(engine))
+                {
+                    Fail("cannot write resource evidence");
+                    return;
+                }
+                if (!VerifyHistoryRoundtrip())
+                {
+                    Fail("retained undo/redo targets did not survive Play");
+                    return;
+                }
+                if (Visual)
+                {
+                    CycleStarted = Clock::now();
+                    Current      = Phase::VisualAfter;
+                    return;
+                }
+                if (ShutdownPreparing || ShutdownPlaying)
+                {
+                    Generation   = engine.ScenePublication.Generation();
+                    CycleStarted = Clock::now();
+                    if (!RequestPlay())
+                    {
+                        Fail("final shutdown probe could not start Play");
+                        return;
+                    }
+                    Current = ShutdownPreparing ? Phase::ShutdownPreparation : Phase::ShutdownPlaying;
+                    return;
+                }
+                if (Trace)
+                {
+                    FinalSteadyStarted = Clock::now();
+                    Current            = Phase::FinalSteady;
+                    return;
+                }
+                Finished = true;
+                ZEngine::Engine::RequestClose();
+                return;
+            }
+            StartCycle(engine);
+        }
+
+        void OnUpdate(float dt) override
+        {
+            Editor::OnUpdate(dt);
+            if (Failed || Finished)
+            {
+                return;
+            }
+            auto& engine = *ZEngine::Engine::GetContext();
+            if (GeometryRecorded)
+            {
+                ZEngine::Applications::RenderFrameState frame    = {};
+                const bool                              captured = CurrentWindow && CaptureRenderView(frame);
+                if (!captured || CurrentWindow->GetWidth() != InitialFramebufferW || CurrentWindow->GetHeight() != InitialFramebufferH || frame.RenderTargetW != InitialViewportW || frame.RenderTargetH != InitialViewportH || frame.ResizeSequence != InitialResizeSequence)
+                {
+                    std::fprintf(stderr, "play geometry changed: framebuffer=%ux%u viewport=%ux%u resize_sequence=%llu\n", CurrentWindow ? CurrentWindow->GetWidth() : 0, CurrentWindow ? CurrentWindow->GetHeight() : 0, frame.RenderTargetW, frame.RenderTargetH, static_cast<unsigned long long>(frame.ResizeSequence));
+                    Fail("fixed test geometry changed during measurement");
+                    return;
+                }
+            }
+            if (Clock::now() - Started > std::chrono::seconds(90) && Current == Phase::Initial)
+            {
+                Fail("startup deadline exceeded");
+                return;
+            }
+            if (Current != Phase::Initial && Current != Phase::Baseline && Current != Phase::FinalSteady && Clock::now() - CycleStarted > std::chrono::seconds(90))
+            {
+                Fail("cycle deadline exceeded");
+                return;
+            }
+            if (Current == Phase::Initial)
+            {
+                if (SceneOpenPending() || !Session.Scene() || !AuthoringScene() || !Submitted(engine.ScenePublication.Generation(), 8))
+                {
+                    ReadySince = {};
+                    return;
+                }
+                // Scene opening writes the recent-scenes list. Allow the normal
+                // watcher debounce/import delivery to finish before measuring.
+                // This is fixture settling, not evidence of race safety.
+                if (!Immediate && ReadySince == Clock::time_point{})
+                {
+                    ReadySince = Clock::now();
+                    return;
+                }
+                if (!Immediate && Clock::now() - ReadySince < std::chrono::seconds(3))
+                {
+                    return;
+                }
+                if (FixedWindow && !GeometryRecorded)
+                {
+                    ZEngine::Applications::RenderFrameState frame = {};
+                    if (!CurrentWindow || !CaptureRenderView(frame) || !CurrentWindow->GetWidth() || !CurrentWindow->GetHeight() || !frame.RenderTargetW || !frame.RenderTargetH)
+                    {
+                        Fail("fixed test geometry is unavailable");
+                        return;
+                    }
+                    InitialFramebufferW   = CurrentWindow->GetWidth();
+                    InitialFramebufferH   = CurrentWindow->GetHeight();
+                    InitialViewportW      = frame.RenderTargetW;
+                    InitialViewportH      = frame.RenderTargetH;
+                    InitialResizeSequence = frame.ResizeSequence;
+                    GeometryRecorded      = true;
+                    std::fprintf(stderr, "play geometry: framebuffer=%ux%u viewport=%ux%u resize_sequence=%llu\n", InitialFramebufferW, InitialFramebufferH, InitialViewportW, InitialViewportH, static_cast<unsigned long long>(InitialResizeSequence));
+                }
+                AuthoringWorld = Session.Scene();
+                AuthoringOwner = AuthoringScene();
+                if (!Configuration || Configuration->ActiveSceneName.empty() || !AuthoringOwner->SourcePath.IsValid() || !AuthoringOwner->SourcePath.Stem().Equals(Configuration->ActiveSceneName.c_str()))
+                {
+                    Fail("configured source scene was not published");
+                    return;
+                }
+                AuthoringWorld->ForEach<UUIDComponent, TransformComponent>([&](ZEngine::ECS::EntityID id, UUIDComponent& identity, TransformComponent& value) {
+                    if (Entity.is_nil() && !identity.Value.is_nil())
+                    {
+                        Entity           = identity.Value;
+                        AuthoringEntity  = id;
+                        OriginalPosition = value.Position.x;
+                    }
+                });
+                if (Entity.is_nil() || !Session.BeginMutationPhase())
+                {
+                    Fail("fixture requires an editable entity with UUID and transform");
+                    return;
+                }
+                const auto target            = Session.TargetFor(AuthoringEntity);
+                auto       value             = ZEngine::ECS::CaptureLocalTransform(*AuthoringWorld->GetComponent<TransformComponent>(AuthoringEntity));
+                value.Position.x            += 1.f;
+                const bool transform_edited  = Session.BeginTransform({&target, 1}) && Session.PreviewTransforms({&value, 1}) && Session.Commit();
+                AuthoringPosition            = value.Position.x;
+                OriginalGrid                 = AuthoringOwner->AuthoredGrid;
+                Grid                         = OriginalGrid;
+                Grid.Origin.x               += 1.f;
+                const bool edited            = transform_edited && Session.SetGridSettings(AuthoringOwner->AuthoredGrid, Grid);
+                Session.EndMutationPhase();
+                if (!edited || !Session.Dirty() || Session.History().UndoCount() < 2)
+                {
+                    Fail("could not create unsaved history fixture");
+                    return;
+                }
+                Epoch     = Session.SceneEpoch();
+                Revision  = Session.DocumentRevision();
+                UndoCount = Session.History().UndoCount();
+                RedoCount = Session.History().RedoCount();
+                if (Trace)
+                {
+                    BaselineStarted = Clock::now();
+                    Current         = Phase::Baseline;
+                    return;
+                }
+                if (Visual)
+                {
+                    CycleStarted = Clock::now();
+                    Current      = Phase::VisualBefore;
+                    return;
+                }
+                StartCycle(engine);
+                return;
+            }
+            if (PlayCaptureState() == PlayState::Failed || PlayCaptureState() == PlayState::Recovery || PlayCaptureState() == PlayState::ReturnError)
+            {
+                Fail("transition reported failure");
+                return;
+            }
+            if (!AuthoringIntact())
+            {
+                Fail("retained authoring data changed during transition");
+                return;
+            }
+            if (Current == Phase::VisualBefore)
+            {
+                const char* name = VisualBeforeCount == 0 ? "authoring-before-1.ppm" : "authoring-before-2.ppm";
+                if (CaptureVisual(name, engine.ScenePublication.Generation()) && ++VisualBeforeCount == 2)
+                {
+                    StartCycle(engine);
+                }
+                return;
+            }
+            if (Current == Phase::VisualAfter)
+            {
+                if (CaptureVisual("authoring-after.ppm", engine.ScenePublication.Generation()))
+                {
+                    Finished = true;
+                    ZEngine::Engine::RequestClose();
+                }
+                return;
+            }
+            if (Current == Phase::Baseline)
+            {
+                if (Clock::now() - BaselineStarted >= std::chrono::seconds(5))
+                {
+                    StartCycle(engine);
+                }
+                return;
+            }
+            if (Current == Phase::ShutdownPreparation)
+            {
+                if (PlayCaptureState() == PlayState::Idle)
+                {
+                    Fail("shutdown preparation ended before the probe");
+                    return;
+                }
+                bool ready = false;
+                if (Tetragrama::EditorPlayTransitionTestAccess::CpuWorkSubmitted(*this, &ready))
+                {
+                    std::fprintf(stderr, "shutdown probe: CPU work submitted, ready=%u\n", static_cast<unsigned>(ready));
+                    Finished = true;
+                    ZEngine::Engine::RequestClose();
+                }
+                return;
+            }
+            if (Current == Phase::ShutdownPlaying)
+            {
+                if (PlayCaptureState() == PlayState::Idle)
+                {
+                    Fail("shutdown Play ended before publication");
+                    return;
+                }
+                if (PlayMode() == Mode::Play && Submitted(Generation + 1))
+                {
+                    if (engine.Scene == AuthoringWorld || !Session.AuthoringSuspended())
+                    {
+                        Fail("shutdown probe did not bind runtime");
+                        return;
+                    }
+                    std::fprintf(stderr, "shutdown probe: runtime bound and first scene frame submitted\n");
+                    Finished = true;
+                    ZEngine::Engine::RequestClose();
+                }
+                return;
+            }
+            if (Current == Phase::FinalSteady)
+            {
+                if (Clock::now() - FinalSteadyStarted >= std::chrono::seconds(5))
+                {
+                    Finished = true;
+                    ZEngine::Engine::RequestClose();
+                }
+                return;
+            }
+            if (Current == Phase::Cancel)
+            {
+                if (PlayCaptureState() == PlayState::Idle)
+                {
+                    FinishCycle(engine, true);
+                }
+                return;
+            }
+            if (Current == Phase::CancelDispatched)
+            {
+                if (PlayCaptureState() == PlayState::Idle)
+                {
+                    Fail("Play preparation ended before dispatched cancellation");
+                    return;
+                }
+                if (Tetragrama::EditorPlayTransitionTestAccess::CpuWorkSubmitted(*this, &CancelWorkerReady))
+                {
+                    if (!RequestStop())
+                    {
+                        Fail("dispatched preparation cancellation rejected");
+                        return;
+                    }
+                    Current = Phase::Cancel;
+                }
+                return;
+            }
+            if (Current == Phase::Enter)
+            {
+                if (PlayCaptureState() == PlayState::Idle)
+                {
+                    Fail("Play preparation ended before publication");
+                    return;
+                }
+                if (PlayMode() != Mode::Play)
+                {
+                    return;
+                }
+                if (!RuntimeIdentityChecked)
+                {
+                    float initial_position = 0.f;
+                    if (engine.Scene == AuthoringWorld || !FindPosition(*engine.Scene, Entity, &initial_position) || initial_position != AuthoringPosition || !Tetragrama::EditorPlayTransitionTestAccess::SnapshotGridMatches(*this, Grid))
+                    {
+                        Fail("runtime did not reconstruct the unsaved authoring values");
+                        return;
+                    }
+                    RuntimeIdentityChecked = true;
+                }
+                if (!Submitted(Generation + 1, 1, &RuntimeFirstSubmission, &RuntimeFirstTimeline))
+                {
+                    return;
+                }
+                if (ResourceEvidence && !RuntimeGpuCompletion)
+                {
+                    if (!engine.Device || !engine.Device->SwapchainPtr || !engine.Device->SwapchainPtr->RenderTimeline || !RuntimeFirstTimeline)
+                    {
+                        Fail("first runtime submission has no render timeline");
+                        return;
+                    }
+                    uint64_t completed = 0;
+                    if (vkGetSemaphoreCounterValue(engine.Device->LogicalDevice, engine.Device->SwapchainPtr->RenderTimeline->GetHandle(), &completed) != VK_SUCCESS)
+                    {
+                        Fail("cannot observe first runtime GPU completion");
+                        return;
+                    }
+                    if (completed < RuntimeFirstTimeline)
+                    {
+                        return;
+                    }
+                    RuntimeGpuCompletion = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+                }
+                if (engine.Scene == AuthoringWorld || engine.ScenePublication.Generation() != Generation + 1 || !Session.AuthoringSuspended() || !FindPosition(*engine.Scene, Entity, &PausedPosition))
+                {
+                    Fail("runtime publication or entity invalid");
+                    return;
+                }
+                if (PausedPosition <= AuthoringPosition)
+                {
+                    return; // Observe a real runtime tick before testing Pause.
+                }
+                RuntimeId = Tetragrama::EditorPlayTransitionTestAccess::Resources(*this);
+                Reader    = engine.RenderResourceManager->AcquireSceneResourceLease(RuntimeId, Generation + 1);
+                if (!Reader)
+                {
+                    Fail("could not retain runtime reader");
+                    return;
+                }
+                if (ExpectedMaterials && !Tetragrama::EditorPlayTransitionTestAccess::RetainedMaterialCountMatches(*this, ExpectedMaterials))
+                {
+                    Fail("retained material count differs from the fixture");
+                    return;
+                }
+                if (!RequestPause())
+                {
+                    Fail("could not pause runtime");
+                    return;
+                }
+                PausedUpdates = 0;
+                Current       = Phase::Pause;
+                return;
+            }
+            if (Current == Phase::Pause)
+            {
+                float position = 0.f;
+                if (PlayMode() != Mode::Paused || !FindPosition(*engine.Scene, Entity, &position) || position != PausedPosition)
+                {
+                    Fail("paused runtime advanced");
+                    return;
+                }
+                if (++PausedUpdates >= 3 && (!Visual || CaptureVisual("runtime-paused.ppm", Generation + 1)))
+                {
+                    if (!RequestStep())
+                    {
+                        Fail("single step rejected");
+                        return;
+                    }
+                    Current = Phase::Step;
+                }
+                return;
+            }
+            if (Current == Phase::Step)
+            {
+                float position = 0.f;
+                if (PlayMode() != Mode::Paused || !FindPosition(*engine.Scene, Entity, &position) || position != PausedPosition + 1.f)
+                {
+                    Fail("single step did not run exactly once");
+                    return;
+                }
+                if (!RequestStop())
+                {
+                    Fail("Stop request rejected");
+                    return;
+                }
+                Current = Phase::Return;
+                return;
+            }
+            if (Current == Phase::Return)
+            {
+                if (PlayCaptureState() != PlayState::Retiring)
+                {
+                    return;
+                }
+                if (engine.Scene != AuthoringWorld || Session.AuthoringSuspended() || engine.ScenePublication.Generation() != Generation + 2)
+                {
+                    Fail("return did not restore authoring binding");
+                    return;
+                }
+                HeldUpdates = 0;
+                Current     = Phase::HeldReader;
+                return;
+            }
+            if (Current == Phase::HeldReader)
+            {
+                ResourceManager::SceneResourcePreparationResult result = {};
+                if (PlayCaptureState() != PlayState::Retiring || !engine.RenderResourceManager->PollSceneResourcePreparation(RuntimeId, &result))
+                {
+                    Fail("runtime resources retired while a reader was held");
+                    return;
+                }
+                if (++HeldUpdates >= 4 && Submitted(Generation + 2))
+                {
+                    Reader.Reset();
+                    Current = Phase::Drain;
+                }
+                return;
+            }
+            if (Current == Phase::Drain && PlayCaptureState() == PlayState::Idle)
+            {
+                ResourceManager::SceneResourcePreparationResult result = {};
+                if (engine.RenderResourceManager->PollSceneResourcePreparation(RuntimeId, &result))
+                {
+                    Fail("runtime resources survived retirement");
+                    return;
+                }
+                FinishCycle(engine, false);
+            }
+        }
+    };
+
+    bool ParseCount(const char* text, uint32_t* output)
+    {
+        const std::string_view value(text);
+        const auto             parsed = std::from_chars(value.data(), value.data() + value.size(), *output);
+        return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && *output <= 100000;
+    }
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 5 || argc > 8)
+    {
+        std::fprintf(
+            stderr,
+            "usage: PlayLifecycleProcess project.json evidence-directory measured-cycles warmup-cycles [trace|trace-visible|zero-retention|resources|resources-visible|immediate|shutdown-preparing|shutdown-playing|visual [expected-draws [expected-materials]]]\nRequires desktop Vulkan and ZENGINE_ASSET_ROOT; never saves the project. Trace is intended for short runs and fails if the bounded capture is incomplete. trace-visible and resources-visible wait for a visible window on macOS. Zero-retention requires at least eight warmup cycles and checks warmed "
+            "allocation/pin baselines. Resources records "
+            "process-lifetime allocator peaks and configured ceilings. Immediate starts as soon as the first scene is rendered. Shutdown modes terminate with submitted preparation work or an active runtime frame. Visual requires one measured cycle and no warmup.\n");
+        return 2;
+    }
+    const bool trace_visible      = argc >= 6 && std::string_view(argv[5]) == "trace-visible";
+    const bool trace              = argc >= 6 && (std::string_view(argv[5]) == "trace" || trace_visible);
+    const bool zero_retention     = argc >= 6 && std::string_view(argv[5]) == "zero-retention";
+    const bool resources_visible  = argc >= 6 && std::string_view(argv[5]) == "resources-visible";
+    const bool resources          = argc >= 6 && (std::string_view(argv[5]) == "resources" || resources_visible);
+    const bool immediate          = argc >= 6 && std::string_view(argv[5]) == "immediate";
+    const bool shutdown_preparing = argc >= 6 && std::string_view(argv[5]) == "shutdown-preparing";
+    const bool shutdown_playing   = argc >= 6 && std::string_view(argv[5]) == "shutdown-playing";
+    const bool visual             = argc >= 6 && std::string_view(argv[5]) == "visual";
+    if (argc >= 6 && !trace && !zero_retention && !resources && !immediate && !shutdown_preparing && !shutdown_playing && !visual)
+    {
+        return 2;
+    }
+#if !ZENGINE_PROFILING || ZENGINE_TRACY
+    if (trace)
+    {
+        std::fprintf(stderr, "trace requires the lightweight profiler\n");
+        return 2;
+    }
+#endif
+#if !ZENGINE_PROFILING
+    if (resources_visible)
+    {
+        std::fprintf(stderr, "resources-visible requires window visibility profiling\n");
+        return 2;
+    }
+#endif
+#ifndef __APPLE__
+    if (trace_visible || resources_visible)
+    {
+        std::fprintf(stderr, "visible modes require macOS window visibility tracking\n");
+        return 2;
+    }
+#endif
+    uint32_t cycles = 0, warmup = 0, expected_draws = 0, expected_materials = 0;
+    if (!ParseCount(argv[3], &cycles) || !cycles || !ParseCount(argv[4], &warmup) || (zero_retention && warmup < 8) || (visual && (cycles != 1 || warmup != 0)) || (argc >= 7 && (!ParseCount(argv[6], &expected_draws) || !expected_draws || expected_draws > ResourceManager::SceneDrawCapacity)) || (argc == 8 && (!ParseCount(argv[7], &expected_materials) || !expected_materials || expected_materials > ResourceManager::FrameMaterialCapacity || expected_materials > expected_draws)))
+    {
+        return 2;
+    }
+    std::error_code             error = {};
+    const std::filesystem::path evidence(argv[2]);
+    std::filesystem::create_directories(evidence, error);
+    if (error || std::filesystem::exists(evidence / "play-cycles.csv") || (resources && std::filesystem::exists(evidence / "play-resources.csv")))
+    {
+        return 2;
+    }
+    std::ofstream samples(evidence / "play-cycles.csv");
+    if (!samples)
+    {
+        return 2;
+    }
+    ZEngine::Core::Memory::MemoryManager memory = {};
+    memory.Initialize(ZGiga(8ULL), ZEngine::Core::Memory::MemoryBudgetConfig::Editor());
+#if ZENGINE_PROFILING
+    ZEngine::Profiling::MemoryProfiler::Initialize(&memory.BootstrapArena);
+#endif
+    ZEngine::Helpers::ThreadPoolHelper::Initialize();
+    ZEngine::Core::Memory::ArenaAllocator logging = {};
+    memory.CreateBudgetedArena(memory.Budget.Logging, &logging);
+    ZEngine::Logging::LoggerConfiguration configuration = {};
+    configuration.OutputDirectory                       = evidence.string();
+    ZEngine::Logging::Logger::Initialize(&logging, configuration);
+    auto* app                               = ZPushStructCtor<LifecycleEditor>(&memory.BootstrapArena);
+    app->ConfigFile                         = argv[1];
+    app->WindowCfg.WaitForVisibleTestWindow = trace_visible || resources_visible;
+    app->FixedWindow                        = trace_visible || resources_visible;
+    app->EnableRenderOverlay                = true;
+    app->Cycles                             = cycles;
+    app->Warmup                             = warmup;
+    app->ExpectedDraws                      = expected_draws;
+    app->ExpectedMaterials                  = expected_materials;
+    app->Trace                              = trace;
+    app->ResourceEvidence                   = resources;
+    app->ZeroRetention                      = zero_retention;
+    app->Immediate                          = immediate;
+    app->ShutdownPreparing                  = shutdown_preparing;
+    app->ShutdownPlaying                    = shutdown_playing;
+    app->Visual                             = visual;
+    app->EvidenceDirectory                  = evidence;
+    app->Samples                            = std::move(samples);
+    app->Samples << "cycle,phase,operation,elapsed_ms,generation_before,generation_after,start_ns,end_ns,cancel_worker_ready,first_submission_ns,first_gpu_completion_observed_ns\n";
+    const std::array<ZEngine::ECS::SystemFn, 1> systems = {MoveRuntime};
+    if (!app->ConfigurePlaySystems(systems))
+    {
+        std::fprintf(stderr, "could not configure trusted runtime system\n");
+        return 2;
+    }
+#if ZENGINE_PROFILING && !ZENGINE_TRACY
+    // Start while writers are quiescent. SceneLoad includes Play scopes and
+    // frame timings, and excludes profiling names backed by temporary buffers.
+    if (trace && !ZEngine::Profiling::ProfilerBuffer::StartTimedCapture(trace_visible ? 45000 : 30000, "SceneLoad."))
+    {
+        std::fprintf(stderr, "could not start diagnostic capture\n");
+        return 2;
+    }
+#endif
+    app->Initialize(&memory);
+    if (zero_retention)
+    {
+        ZEngine::Managers::AssetManager::Instance()->CpuRetention.store(ZEngine::Managers::AssetManager::CpuCacheRetention::ZeroRetention);
+    }
+    app->Run();
+#if ZENGINE_PROFILING && !ZENGINE_TRACY
+    if (trace)
+    {
+        ZEngine::Profiling::ProfilerBuffer::StopCapture();
+        const auto dropped  = ZEngine::Profiling::ProfilerBuffer::CaptureDropped();
+        const bool expired  = ZEngine::Profiling::ProfilerBuffer::CaptureDeadlinePassed();
+        const bool exported = ZEngine::Profiling::ProfilerBuffer::WriteCaptureCsv((evidence / "play-trace.csv").string().c_str());
+        std::fprintf(stderr, "play trace: records=%u dropped=%u expired=%u exported=%u\n", ZEngine::Profiling::ProfilerBuffer::CaptureCount(), dropped, static_cast<unsigned>(expired), static_cast<unsigned>(exported));
+        if (dropped || expired || !exported)
+        {
+            app->Failed = true;
+        }
+    }
+#endif
+    app->Shutdown();
+    const bool passed = app->Finished && !app->Failed;
+    app->OnClosed();
+    app->~LifecycleEditor();
+    ZEngine::Logging::Logger::Dispose();
+    memory.Shutdown();
+    return passed ? 0 : 1;
+}

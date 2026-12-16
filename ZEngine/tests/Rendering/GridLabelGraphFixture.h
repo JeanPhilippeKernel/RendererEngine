@@ -142,12 +142,39 @@ namespace
             return ink ? 1.f : 0.f;
         }
 
-        static double SampleAlpha(double u, double v)
+        // Bound 8-bit filter rounding and the device's texel-weight precision.
+        // The output remains within 1.5 levels of this feasible range and no
+        // more than four levels from the ideal sample at any pixel.
+        struct AlphaBounds
+        {
+            double Exact   = 0;
+            double Minimum = 0;
+            double Maximum = 0;
+        };
+
+        static AlphaBounds SampleAlphaBounds(double u, double v, uint32_t bits)
         {
             const double x = u * AtlasWidth - .5, y = v * AtlasHeight - .5;
             const int    ix = int(std::floor(x)), iy = int(std::floor(y));
+            const double scale   = std::ldexp(1.0, static_cast<int>(std::min(bits, 24u)));
+            const double xs[]    = {std::floor((x - ix) * scale) / scale, std::ceil((x - ix) * scale) / scale};
+            const double ys[]    = {std::floor((y - iy) * scale) / scale, std::ceil((y - iy) * scale) / scale};
+            double       minimum = 1.0, maximum = 0.0;
+            for (const double fx : xs)
+            {
+                const double a = (1.0 - fx) * AtlasAlpha(ix, iy) + fx * AtlasAlpha(ix + 1, iy);
+                const double b = (1.0 - fx) * AtlasAlpha(ix, iy + 1) + fx * AtlasAlpha(ix + 1, iy + 1);
+                for (const double fy : ys)
+                {
+                    const double low  = (1.0 - fy) * std::floor(a * 255.0) + fy * std::floor(b * 255.0);
+                    const double high = (1.0 - fy) * std::ceil(a * 255.0) + fy * std::ceil(b * 255.0);
+                    minimum           = std::min(minimum, std::floor(low) / 255.0);
+                    maximum           = std::max(maximum, std::ceil(high) / 255.0);
+                }
+            }
             const double fx = x - ix, fy = y - iy;
-            return (1.0 - fy) * ((1.0 - fx) * AtlasAlpha(ix, iy) + fx * AtlasAlpha(ix + 1, iy)) + fy * ((1.0 - fx) * AtlasAlpha(ix, iy + 1) + fx * AtlasAlpha(ix + 1, iy + 1));
+            const double exact = (1.0 - fy) * ((1.0 - fx) * AtlasAlpha(ix, iy) + fx * AtlasAlpha(ix + 1, iy)) + fy * ((1.0 - fx) * AtlasAlpha(ix, iy + 1) + fx * AtlasAlpha(ix + 1, iy + 1));
+            return {exact, minimum, maximum};
         }
 
         void Initialize(Renderers::GizmoPass& unused_gizmo, const std::vector<uint32_t> (&binaries)[2])
@@ -241,8 +268,10 @@ namespace
 
         void ExpectPixels(const Renderers::GridLabelFrameData& frame, float scene_depth, bool visible) const
         {
-            const uint32_t width = Owner.Graph->RenderWidth, height = Owner.Graph->RenderHeight;
-            int            bounds[2][4] = {};
+            const uint32_t             width = Owner.Graph->RenderWidth, height = Owner.Graph->RenderHeight;
+            VkPhysicalDeviceProperties properties = {};
+            vkGetPhysicalDeviceProperties(Owner.Vulkan.PhysicalDevice, &properties);
+            int bounds[2][4] = {};
             for (uint32_t label = 0; visible && label < frame.Count; ++label)
             {
                 const auto& rect = frame.Push.Rects[label];
@@ -264,6 +293,7 @@ namespace
                     if (actual == 0xff804020u && !possible_glyph)
                         continue;
                     double expected[3] = {32.0, 64.0, 128.0};
+                    double minimum[3] = {32.0, 64.0, 128.0}, maximum[3] = {32.0, 64.0, 128.0};
                     for (uint32_t label = 0; visible && label < frame.Count; ++label)
                     {
                         const auto&  rect  = frame.Push.Rects[label];
@@ -272,17 +302,34 @@ namespace
                         const float  depth = frame.Push.Depths[label];
                         if (nx < 0.0 || nx >= 1.0 || ny < 0.0 || ny >= 1.0 || (frame.Push.Depths[2] ? depth + 2.e-6f < scene_depth : depth > scene_depth + 2.e-6f))
                             continue;
-                        const auto&  uv    = frame.Push.UVs[label];
-                        const auto&  color = frame.Push.Colors[label];
-                        const double alpha = color[3] * SampleAlpha(uv[0] + nx * (uv[2] - uv[0]), uv[1] + ny * (uv[3] - uv[1]));
-                        if (alpha <= .001)
+                        const auto&  uv        = frame.Push.UVs[label];
+                        const auto&  color     = frame.Push.Colors[label];
+                        const auto   bounds    = SampleAlphaBounds(uv[0] + nx * (uv[2] - uv[0]), uv[1] + ny * (uv[3] - uv[1]), properties.limits.subTexelPrecisionBits);
+                        const double alpha     = color[3] * bounds.Exact;
+                        const double low_alpha = color[3] * bounds.Minimum, high_alpha = color[3] * bounds.Maximum;
+                        if (high_alpha <= .001)
                             continue;
                         for (uint32_t channel = 0; channel < 3; ++channel)
-                            expected[channel] = 255.0 * color[channel] * alpha + expected[channel] * (1.0 - alpha);
+                        {
+                            const double source = 255.0 * color[channel];
+                            if (alpha > .001)
+                            {
+                                expected[channel] += (source - expected[channel]) * alpha;
+                            }
+                            const double lo           = low_alpha <= .001 ? 0.0 : low_alpha;
+                            const double candidates[] = {minimum[channel] + (source - minimum[channel]) * lo, minimum[channel] + (source - minimum[channel]) * high_alpha, maximum[channel] + (source - maximum[channel]) * lo, maximum[channel] + (source - maximum[channel]) * high_alpha};
+                            minimum[channel]          = *std::min_element(std::begin(candidates), std::end(candidates));
+                            maximum[channel]          = *std::max_element(std::begin(candidates), std::end(candidates));
+                        }
                     }
                     changed += actual != 0xff804020u;
                     for (uint32_t channel = 0; channel < 3; ++channel)
-                        ASSERT_NEAR(double((actual >> (8 * channel)) & 255u), expected[channel], 1.5) << "pixel=" << x << ',' << y << " channel=" << channel;
+                    {
+                        const double value = double((actual >> (8 * channel)) & 255u);
+                        ASSERT_GE(value, minimum[channel] - 1.5) << "pixel=" << x << ',' << y << " channel=" << channel;
+                        ASSERT_LE(value, maximum[channel] + 1.5) << "pixel=" << x << ',' << y << " channel=" << channel;
+                        ASSERT_NEAR(value, expected[channel], 4.0) << "pixel=" << x << ',' << y << " channel=" << channel;
+                    }
                     ASSERT_EQ(actual >> 24, 255u);
                 }
             if (visible)
@@ -417,6 +464,18 @@ namespace
         ::testing::Test::RecordProperty("warmed_allocation_stability_frames", 16);
     }
 } // namespace
+
+TEST(GridLabelSamplingOracle, BoundsQuantizedSamplesWithoutAcceptingWrongCoverage)
+{
+    const auto edge = OffscreenGridLabelCycle::SampleAlphaBounds((1.23260498 + .5) / 16.0, (5.317739169 + .5) / 8.0, 8);
+    EXPECT_GE(edge.Exact, edge.Minimum);
+    EXPECT_LE(edge.Exact, edge.Maximum);
+    EXPECT_LE(edge.Minimum, 213.0 / 255.0);
+    EXPECT_GT(edge.Minimum, 0.8);
+    const auto opaque = OffscreenGridLabelCycle::SampleAlphaBounds(.5 / 16.0, .5 / 8.0, 8);
+    EXPECT_DOUBLE_EQ(opaque.Minimum, 1.0);
+    EXPECT_DOUBLE_EQ(opaque.Maximum, 1.0);
+}
 
 TEST_F(GpuAllocatorTest, GridLabelPixelsRespectProjectionDepthDpiResizeAndFreshDevices)
 {

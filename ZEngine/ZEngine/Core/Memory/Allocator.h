@@ -156,35 +156,38 @@ namespace ZEngine::Core::Memory
 
         // Owned, page-rounded tracker storage only; sub-arenas share their root's
         // tracker and borrowed arenas own none. Does not include arena pages.
-        [[nodiscard]] size_t   AllocationTrackingBytes() const noexcept;
+        [[nodiscard]] size_t      AllocationTrackingBytes() const noexcept;
+        /// Predict a native root's page-rounded reservation and tracker storage.
+        /// Failure leaves both outputs unchanged; does not reserve memory.
+        [[nodiscard]] static bool CalculateRootReservation(size_t bytes, size_t page_size, size_t* reserved, size_t* tracking) noexcept;
         // Caller keeps the complete arena family stable while reading/using the
         // snapshot. Failure preserves output and never commits/allocates pages.
-        [[nodiscard]] bool     RetainedStorage(ArenaRetainedStorage* output) const noexcept;
+        [[nodiscard]] bool        RetainedStorage(ArenaRetainedStorage* output) const noexcept;
         // Pure native-family containment check. Every page in the nonempty
         // range must already be writable. Includes sibling views, but does not
         // infer object lifetime or ownership of pointers stored in that object.
-        [[nodiscard]] bool     RetainsStorage(const void* pointer, size_t bytes) const noexcept;
+        [[nodiscard]] bool        RetainsStorage(const void* pointer, size_t bytes) const noexcept;
 
-        uint8_t*               m_memory                  = nullptr;
-        bool                   m_is_sub_arena            = false;
-        bool                   m_is_borrowed             = false;
-        size_t                 m_total_size              = 0;
+        uint8_t*                  m_memory                  = nullptr;
+        bool                      m_is_sub_arena            = false;
+        bool                      m_is_borrowed             = false;
+        size_t                    m_total_size              = 0;
         // Physical address-space range reserved for a contiguous arena; total
         // retained payload capacity for routed growth. Sub-arenas reserve a
         // page-rounded range while preserving m_total_size as usable capacity.
-        size_t                 m_reserved_size           = 0;
-        size_t                 m_initial_current_offset  = 0;
-        size_t                 m_initial_previous_offset = 0;
-        size_t                 m_current_offset          = 0;
-        size_t                 m_previous_offset         = 0;
+        size_t                    m_reserved_size           = 0;
+        size_t                    m_initial_current_offset  = 0;
+        size_t                    m_initial_previous_offset = 0;
+        size_t                    m_current_offset          = 0;
+        size_t                    m_previous_offset         = 0;
         // Bytes in pages promoted writable for this arena only. This is intentionally
         // not a contiguous-prefix cursor: parent and child commitments may interleave.
-        size_t                 m_committed_size          = 0;
+        size_t                    m_committed_size          = 0;
         // size_t, not unsigned long: unsigned long is 32-bit on Windows LLP64, which
         // truncates the page-align mask past 4 GB (see ArenaAllocateRaw / Resize).
-        size_t                 m_mem_page_size           = 0;
-        cstring                m_owner_name              = "UnnamedArena";
-        ArenaAllocationFailure m_last_failure            = {};
+        size_t                    m_mem_page_size           = 0;
+        cstring                   m_owner_name              = "UnnamedArena";
+        ArenaAllocationFailure    m_last_failure            = {};
 
     private:
         friend struct ArenaGrowth;

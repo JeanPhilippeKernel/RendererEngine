@@ -1,6 +1,7 @@
 #include <ZEngine/Rendering/Renderers/Compute/SkyAtmosphereViewPass.h>
 #include <ZEngine/Rendering/Scenes/SkyEnvironment.h>
 #include <gtest/gtest.h>
+#include <utility>
 
 using namespace ZEngine::Rendering;
 using namespace ZEngine::Rendering::Scenes;
@@ -129,6 +130,324 @@ TEST(SkyEnvironmentPreparationTest, CandidateRemainsInvisibleUntilExactRevisionI
     EXPECT_EQ(original_snapshot->PinCount, 1u);
     environment.ReleaseSubmittedFrame(50);
     EXPECT_EQ(original_snapshot->PinCount, 0u);
+}
+
+TEST(SkyEnvironmentPreparationTest, MatchingPublishedBakeCanBePreparedAndRetainedWithoutRebaking)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    const SkyConfig   sky = {};
+    SkyCelestialLight sun = {};
+    sun.IsAvailable       = true;
+    ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+    ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    const auto* original = environment.GetPublishedSnapshot();
+    ASSERT_NE(original, nullptr);
+    ASSERT_TRUE(original->ExplicitBakeVerified);
+    ASSERT_EQ(environment.AcquireForFrame(), original);
+
+    ASSERT_TRUE(environment.SubmitConfig(sky, 2, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    SkyEnvironmentBakeRequest request = {};
+    EXPECT_FALSE(environment.TakeBakeRequest(request));
+    EXPECT_EQ(environment.GetPreparedSnapshot(2), original);
+    EXPECT_EQ(original->Revision, 1u);
+    SkyEnvironment::SnapshotPin retained = {};
+    ASSERT_TRUE(environment.PinPrepared(2, &retained));
+    ASSERT_TRUE(environment.ActivatePrepared(2));
+    EXPECT_EQ(environment.GetPublishedSnapshot(), original);
+    EXPECT_FALSE(original->Retired);
+
+    SkyConfig changed            = sky;
+    changed.EnvironmentIntensity = 2.0f;
+    ASSERT_TRUE(environment.SubmitConfig(changed, 3, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    EXPECT_EQ(environment.GetPreparedSnapshot(3), nullptr);
+    ASSERT_TRUE(RunSkyGpuBake(environment, 3, 50));
+    ASSERT_EQ(environment.CompleteBake(3, {}, true), SkyEnvironmentBakeResult::Prepared);
+    ASSERT_TRUE(environment.ActivatePrepared(3));
+    EXPECT_TRUE(original->Retired);
+    SkyEnvironmentResources retired = {};
+    EXPECT_FALSE(environment.TakeRetiredSnapshot(UINT64_MAX, retired));
+    ASSERT_TRUE(environment.ActivateRetained(retained, 4));
+    EXPECT_EQ(environment.GetPublishedSnapshot(), original);
+    environment.ReleaseSubmittedFrame(7);
+    retained.Reset();
+    ASSERT_TRUE(environment.TakeRetiredSnapshot(UINT64_MAX, retired));
+    EXPECT_EQ(retired.SourceRadiance.Index, 50u);
+    EXPECT_FALSE(environment.TakeRetiredSnapshot(UINT64_MAX, retired));
+    ASSERT_TRUE(environment.SubmitConfig(sky, 5, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    EXPECT_EQ(environment.GetPreparedSnapshot(5), original);
+    EXPECT_FALSE(environment.TakeBakeRequest(request));
+    EXPECT_TRUE(environment.CancelPrepared(5));
+}
+
+TEST(SkyEnvironmentPreparationTest, ReuseRequiresVerifiedMatchingBakeInputs)
+{
+    for (uint32_t change = 0; change < 4; ++change)
+    {
+        SkyEnvironment environment = {};
+        environment.Initialize(Texture(1), Lighting(10));
+        const SkyConfig   sky = {};
+        SkyCelestialLight sun = {};
+        sun.IsAvailable       = true;
+        ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+        ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+        ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+        ASSERT_TRUE(environment.ActivatePrepared(1));
+
+        SkyConfig         candidate = sky;
+        SkyCelestialLight light     = sun;
+        auto              settings  = ResolveEnvironmentLightingQuality(EnvironmentLightingQualityTier::Standard);
+        if (change == 0)
+        {
+            candidate.EnvironmentIntensity = 2.0f;
+        }
+        else if (change == 1)
+        {
+            light.DirectionToLight[0] = 0.1f;
+        }
+        else if (change == 2)
+        {
+            settings = ResolveEnvironmentLightingQuality(EnvironmentLightingQualityTier::High);
+        }
+        else
+        {
+            light.IsAvailable = false;
+        }
+        ASSERT_TRUE(environment.SubmitConfig(candidate, 2, settings, light, 0, true, SkyEnvironmentPublication::Explicit));
+        EXPECT_EQ(environment.GetPreparedSnapshot(2), nullptr);
+        SkyEnvironmentBakeRequest request = {};
+        ASSERT_TRUE(environment.TakeBakeRequest(request));
+        EXPECT_EQ(request.Revision, 2u);
+        EXPECT_EQ(request.BakeInputsValid, change != 3);
+    }
+}
+
+TEST(SkyEnvironmentPreparationTest, CancellingReusedPreparationKeepsThePublishedResourcesAlive)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    const SkyConfig   sky = {};
+    SkyCelestialLight sun = {};
+    sun.IsAvailable       = true;
+    ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+    ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    const auto* original = environment.GetPublishedSnapshot();
+    ASSERT_TRUE(environment.SubmitConfig(sky, 2, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    SkyEnvironment::SnapshotPin retained = {};
+    ASSERT_TRUE(environment.PinPrepared(2, &retained));
+    ASSERT_TRUE(environment.CancelPrepared(2));
+    EXPECT_EQ(environment.GetPreparedSnapshot(2), nullptr);
+    EXPECT_EQ(environment.GetPublishedSnapshot(), original);
+    EXPECT_EQ(retained.Get(), original);
+    EXPECT_FALSE(original->Retired);
+    SkyEnvironmentResources retired = {};
+    EXPECT_FALSE(environment.TakeRetiredSnapshot(UINT64_MAX, retired));
+    retained.Reset();
+    ASSERT_TRUE(environment.SubmitConfig(sky, 3, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    EXPECT_EQ(environment.GetPreparedSnapshot(3), original);
+    SkyEnvironmentBakeRequest request = {};
+    EXPECT_FALSE(environment.TakeBakeRequest(request));
+    EXPECT_TRUE(environment.CancelPrepared(3));
+}
+
+TEST(SkyEnvironmentPreparationTest, HDRISourceHashAloneDoesNotAuthorizeReuse)
+{
+    for (uint64_t source_hash : {uint64_t{10}, uint64_t{11}})
+    {
+        SkyEnvironment environment = {};
+        environment.Initialize(Texture(1), Lighting(10));
+        const SkyConfig sky = HDRIConfig();
+        ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, {}, 10, true, SkyEnvironmentPublication::Explicit));
+        ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+        ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+        ASSERT_TRUE(environment.ActivatePrepared(1));
+        ASSERT_TRUE(environment.SubmitConfig(sky, 2, {}, {}, source_hash, true, SkyEnvironmentPublication::Explicit));
+        SkyEnvironmentBakeRequest request = {};
+        EXPECT_EQ(environment.GetPreparedSnapshot(2), nullptr);
+        ASSERT_TRUE(environment.TakeBakeRequest(request));
+        EXPECT_EQ(request.HDRISourceHash, source_hash);
+    }
+}
+
+TEST(SkyEnvironmentPreparationTest, RestoringAtmosphereInvalidatesAnInFlightRuntimeBake)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    const SkyConfig   sky = {};
+    SkyCelestialLight sun = {};
+    sun.IsAvailable       = true;
+    ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+    ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    ASSERT_TRUE(environment.SubmitConfig(sky, 2, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    SkyEnvironment::SnapshotPin retained = {};
+    ASSERT_TRUE(environment.PinPrepared(2, &retained));
+    ASSERT_TRUE(environment.ActivatePrepared(2));
+
+    SkyConfig changed                  = sky;
+    changed.Atmosphere.GroundAlbedo[1] = 0.4f;
+    ASSERT_TRUE(environment.SubmitConfig(changed, 3, {}, sun));
+    SkyEnvironmentBakeRequest request = {};
+    ASSERT_TRUE(environment.TakeBakeRequest(request));
+    ASSERT_TRUE(environment.ActivateRetained(retained, 4));
+    EXPECT_FALSE(environment.IsActiveBakeCurrent());
+    ASSERT_EQ(environment.CompleteBake(3, {}, false), SkyEnvironmentBakeResult::Discarded);
+    EXPECT_FALSE(environment.SubmitConfig(sky, 4, {}, sun));
+    EXPECT_FALSE(environment.TakeBakeRequest(request));
+    ASSERT_TRUE(environment.SubmitConfig(changed, 5, {}, sun));
+    EXPECT_TRUE(environment.TakeBakeRequest(request));
+    retained.Reset();
+}
+
+TEST(SkyEnvironmentPreparationTest, PendingReplacementPreventsReuseOfThePublishedBake)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    const SkyConfig   sky = {};
+    SkyCelestialLight sun = {};
+    sun.IsAvailable       = true;
+    ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+    ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    SkyConfig changed                  = sky;
+    changed.Atmosphere.GroundAlbedo[1] = 0.4f;
+    ASSERT_TRUE(environment.SubmitConfig(changed, 2, {}, sun));
+    SkyEnvironmentBakeRequest request = {};
+    ASSERT_TRUE(environment.TakeBakeRequest(request));
+    ASSERT_TRUE(environment.SubmitConfig(sky, 3, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    EXPECT_EQ(environment.GetPreparedSnapshot(3), nullptr);
+    EXPECT_FALSE(environment.TakeBakeRequest(request));
+    ASSERT_EQ(environment.CompleteBake(2, {}, false), SkyEnvironmentBakeResult::Discarded);
+    ASSERT_TRUE(environment.TakeBakeRequest(request));
+    EXPECT_EQ(request.Revision, 3u);
+}
+
+TEST(SkyEnvironmentPreparationTest, ImmediateFallbackLightingIsNotAcceptedAsVerifiedBake)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    const SkyConfig   sky = {};
+    SkyCelestialLight sun = {};
+    sun.IsAvailable       = true;
+    ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun));
+    SkyEnvironmentBakeRequest request = {};
+    ASSERT_TRUE(environment.TakeBakeRequest(request));
+    ASSERT_TRUE(environment.AttachBakeAtmosphere(1, Atmosphere(25)));
+    ASSERT_EQ(environment.CompleteBake(1, Texture(20), true), SkyEnvironmentBakeResult::Published);
+    ASSERT_FALSE(environment.GetPublishedSnapshot()->ExplicitBakeVerified);
+    ASSERT_TRUE(environment.SubmitConfig(sky, 2, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    EXPECT_EQ(environment.GetPreparedSnapshot(2), nullptr);
+    EXPECT_TRUE(environment.TakeBakeRequest(request));
+}
+
+TEST(SkyEnvironmentPreparationTest, ReusingPublishedBakeDoesNotReserveAnotherEnvironmentBudget)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    environment.ConfigureMemoryBudget(100, 0);
+    const SkyConfig   sky = {};
+    SkyCelestialLight sun = {};
+    sun.IsAvailable       = true;
+    ASSERT_TRUE(environment.SubmitConfig(sky, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    SkyEnvironmentBakeRequest request = {};
+    ASSERT_TRUE(environment.TakeBakeRequest(request));
+    ASSERT_TRUE(environment.ReserveActiveBakeMemory(1, 100));
+    ASSERT_TRUE(environment.AttachBakeAtmosphere(1, Atmosphere(25)));
+    ASSERT_TRUE(environment.AttachBakeResource(1, Texture(20)));
+    ASSERT_TRUE(environment.AttachBakeLighting(1, Lighting(21)));
+    ASSERT_TRUE(environment.BeginGpuBake(1));
+    ASSERT_TRUE(FinishSkyGpuStages(environment, 1));
+    ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    ASSERT_EQ(environment.GetReservedMemoryBytes(), 100u);
+
+    ASSERT_TRUE(environment.SubmitConfig(sky, 2, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    EXPECT_NE(environment.GetPreparedSnapshot(2), nullptr);
+    EXPECT_FALSE(environment.TakeBakeRequest(request));
+    EXPECT_EQ(environment.GetReservedMemoryBytes(), 100u);
+    ASSERT_TRUE(environment.CancelPrepared(2));
+
+    SkyConfig changed                  = sky;
+    changed.Atmosphere.GroundAlbedo[1] = 0.4f;
+    ASSERT_TRUE(environment.SubmitConfig(changed, 3, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    ASSERT_TRUE(environment.TakeBakeRequest(request));
+    EXPECT_FALSE(environment.ReserveActiveBakeMemory(3, 1));
+    EXPECT_EQ(environment.GetReservedMemoryBytes(), 100u);
+}
+
+TEST(SkyEnvironmentPreparationTest, RetainedPreparedSkySurvivesRuntimeReplacementAndRestoresExactSnapshot)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    EXPECT_FALSE(environment.HasUnpinnedRetiredSnapshot());
+    SkyConfig authored            = HDRIConfig();
+    authored.EnvironmentIntensity = 3.f;
+    ASSERT_TRUE(environment.SubmitConfig(authored, 1, {}, {}, 0, true, SkyEnvironmentPublication::Explicit));
+    ASSERT_TRUE(RunSkyGpuBake(environment, 1));
+    ASSERT_EQ(environment.CompleteBake(1, {}, true), SkyEnvironmentBakeResult::Prepared);
+    SkyEnvironment::SnapshotPin pin = {};
+    EXPECT_FALSE(environment.PinPrepared(2, &pin));
+    ASSERT_TRUE(environment.PinPrepared(1, &pin));
+    EXPECT_FALSE(environment.PinPrepared(1, &pin));
+    const auto* retained = pin.Get();
+    ASSERT_NE(retained, nullptr);
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    ASSERT_EQ(environment.AcquireForFrame(), retained);
+    environment.ReleaseSubmittedFrame(9);
+    ASSERT_TRUE(environment.SubmitConfig(SkySphereConfig(), 2));
+    EXPECT_TRUE(retained->Retired);
+    EXPECT_FALSE(environment.HasUnpinnedRetiredSnapshot());
+    SkyEnvironmentResources retired = {};
+    EXPECT_FALSE(environment.TakeRetiredSnapshot(UINT64_MAX, retired));
+    EXPECT_FALSE(environment.ActivateRetained(pin, 2));
+    SkyEnvironment other = {};
+    other.Initialize(Texture(2), Lighting(30));
+    EXPECT_FALSE(other.ActivateRetained(pin, 3));
+    SkyEnvironment::SnapshotPin moved = std::move(pin);
+    EXPECT_FALSE(pin);
+    ASSERT_TRUE(environment.ActivateRetained(moved, 3));
+    EXPECT_EQ(environment.GetPublishedSnapshot(), retained);
+    EXPECT_EQ(environment.GetPresentationConfig(), authored);
+    EXPECT_FALSE(retained->Retired);
+    ASSERT_TRUE(environment.SubmitConfig(SkySphereConfig(), 4));
+    EXPECT_FALSE(environment.TakeRetiredSnapshot(UINT64_MAX, retired));
+    moved.Reset();
+    EXPECT_TRUE(environment.HasUnpinnedRetiredSnapshot());
+    EXPECT_FALSE(environment.TakeRetiredSnapshot(8, retired));
+    EXPECT_TRUE(environment.HasUnpinnedRetiredSnapshot());
+    ASSERT_TRUE(environment.TakeRetiredSnapshot(9, retired));
+    EXPECT_EQ(retired.SourceRadiance, Texture(20));
+    EXPECT_FALSE(environment.HasUnpinnedRetiredSnapshot());
+}
+
+TEST(SkyEnvironmentPreparationTest, RetainedFallbackRestoresPresentationAndInvalidatesRuntimeBake)
+{
+    SkyEnvironment environment = {};
+    environment.Initialize(Texture(1), Lighting(10));
+    SkyConfig authored               = SkySphereConfig();
+    authored.Sphere.SunDiscIntensity = 1.5f;
+    SkyCelestialLight sun            = {};
+    sun.IsAvailable                  = true;
+    ASSERT_TRUE(environment.SubmitConfig(authored, 1, {}, sun, 0, true, SkyEnvironmentPublication::Explicit));
+    SkyEnvironment::SnapshotPin pin = {};
+    ASSERT_TRUE(environment.PinPrepared(1, &pin));
+    ASSERT_TRUE(environment.ActivatePrepared(1));
+    ASSERT_TRUE(environment.SubmitConfig(HDRIConfig(), 2));
+    SkyEnvironmentBakeRequest pending = {};
+    ASSERT_TRUE(environment.TakeBakeRequest(pending));
+    ASSERT_TRUE(environment.AttachBakeResource(2, Texture(20)));
+    ASSERT_TRUE(environment.ActivateRetained(pin, 3));
+    EXPECT_TRUE(environment.GetPublishedSnapshot()->IsFallback);
+    EXPECT_EQ(environment.GetPresentationConfig(), authored);
+    EXPECT_TRUE(environment.GetPresentationCelestialLight().Matches(sun));
+    EXPECT_EQ(environment.CompleteBake(2, Texture(20), true), SkyEnvironmentBakeResult::Discarded);
+    pin.Reset();
 }
 
 TEST(SkyEnvironmentPreparationTest, EarlySuccessCannotBypassSubmittedGpuCompletion)
