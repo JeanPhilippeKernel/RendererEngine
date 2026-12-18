@@ -51,11 +51,13 @@
 #include "CookManifestGolden.h"
 #include "GizmoShaderSources.h"
 #include "GridLabelShaderSources.h"
+#include "TestShaderCompiler.h"
 
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Logging;
 using ZEngine::Managers::AssetManager;
 using ZEngine::Rendering::Renderers::Pipelines::PSOPreparationState;
+using ZEngine::Tests::GlslangLifetime;
 using Bank               = ZEngine::Rendering::Renderers::RenderPasses::PassDescriptorBank;
 using RRM                = ZEngine::Rendering::RenderResourceManager;
 using RetirementQueue    = ZEngine::Hardwares::DeferredFreeQueue;
@@ -2178,38 +2180,9 @@ namespace
     namespace Renderers = ZEngine::Rendering::Renderers;
     namespace Specs     = ZEngine::Rendering::Specifications;
 
-    struct GlslangLifetime
-    {
-        bool Ready = glslang::InitializeProcess();
-        ~GlslangLifetime()
-        {
-            if (Ready)
-                glslang::FinalizeProcess();
-        }
-    };
-
     bool CompileGizmoStage(const char* text, int length, EShLanguage stage, std::vector<uint32_t>& words)
     {
-        glslang::TShader shader(stage);
-        shader.setStringsWithLengths(&text, &length, 1);
-        shader.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 460);
-        shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_2);
-        shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_5);
-        constexpr auto messages = static_cast<EShMessages>(EShMsgSpvRules | EShMsgVulkanRules);
-        if (!shader.parse(GetDefaultResources(), 460, false, messages))
-        {
-            ADD_FAILURE() << shader.getInfoLog();
-            return false;
-        }
-        glslang::TProgram program;
-        program.addShader(&shader);
-        if (!program.link(messages))
-        {
-            ADD_FAILURE() << program.getInfoLog();
-            return false;
-        }
-        glslang::GlslangToSpv(*program.getIntermediate(stage), words);
-        return !words.empty();
+        return ZEngine::Tests::CompileShaderStage(text, length, stage, words);
     }
 
     struct ShaderAdmissionOwner
@@ -4668,6 +4641,8 @@ protected:
         auto pin = Manager->PinTextureVersion(texture);
         ASSERT_TRUE(pin);
         EXPECT_EQ(Manager->PollSubmittedTextureAcquire(pin), DescriptorState::Pending);
+        VkDescriptorImageInfo auxiliary_image = {};
+        EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &auxiliary_image), VK_NOT_READY);
 
         Graph graph  = {};
         graph.Device = Device.get();
@@ -4740,6 +4715,7 @@ protected:
         EXPECT_EQ(Manager->FindStreamingUploadTicket(texture), nullptr);
         EXPECT_FALSE(Manager->AcknowledgeStreamingUploadAcquire(ticket, Timeline.get(), value, Device->GraphicFamilyIndex));
         EXPECT_EQ(Manager->PollSubmittedTextureAcquire(pin), DescriptorState::Pending);
+        EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &auxiliary_image), VK_NOT_READY);
         EXPECT_FALSE(Manager->ForgetResourceTimeline(Timeline.get()));
         if (cancel)
         {
@@ -4763,12 +4739,15 @@ protected:
         else if (wrong_family)
         {
             EXPECT_EQ(Manager->PollSubmittedTextureAcquire(pin), DescriptorState::Failed);
+            EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &auxiliary_image), VK_ERROR_INITIALIZATION_FAILED);
             pin.Reset();
             EXPECT_FALSE(Manager->BeginTextureVersionWrite(texture));
         }
         else
         {
             EXPECT_EQ(Manager->PollSubmittedTextureAcquire(pin), DescriptorState::Ready);
+            EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &auxiliary_image), VK_SUCCESS);
+            EXPECT_NE(auxiliary_image.imageView, VK_NULL_HANDLE);
             pin.Reset();
             EXPECT_TRUE(Manager->BeginTextureVersionWrite(texture));
         }

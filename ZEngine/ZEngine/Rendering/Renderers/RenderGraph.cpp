@@ -3004,9 +3004,8 @@ namespace ZEngine::Rendering::Renderers
 
         RGTimestampFrame* const timestamp_frame = PrepareTimestampFrame();
 
-        // Imported graph buffers currently model the scene's host-visible buffers.
-        // They may be updated by the CPU before every frame, so restore their
-        // declared external producer state before stamping this frame's barriers.
+        // Restore the declared host or GPU access state for this frame's
+        // imported buffers before stamping their first graph barriers.
         for (auto& resource : Resources)
         {
             if (resource.Kind == RGResourceKind::Buffer && resource.External)
@@ -3723,8 +3722,9 @@ namespace ZEngine::Rendering::Renderers
         // Every physical render target and descriptor update below must outlive
         // every graph batch that used the old image. Graph batches may run on
         // graphics, compute, or transfer queues, so waiting only for the current
-        // swapchain fence is insufficient. Resize is a deliberately slow path:
-        // drain all device queues before replacing the backing images and views.
+        // swapchain fence is insufficient. Drain the graph's queues before
+        // replacing images and views. Independent presentation queues only
+        // read completed auxiliary-window images.
         if (width == RenderWidth && height == RenderHeight)
         {
             return true;
@@ -3733,12 +3733,11 @@ namespace ZEngine::Rendering::Renderers
         {
             return false;
         }
-        const VkResult idle_result = vkDeviceWaitIdle(Device->LogicalDevice);
-        if (Device->CheckDeviceLost(idle_result, "RenderGraph resize"))
+        Device->QueueWaitAll();
+        if (Device->IsDeviceLost.load(std::memory_order_acquire))
         {
             return false;
         }
-        ZENGINE_VALIDATE_ASSERT(idle_result == VK_SUCCESS, "RenderGraph resize failed to wait for the Vulkan device")
 
         struct ImageReplacement
         {
@@ -4066,11 +4065,9 @@ namespace ZEngine::Rendering::Renderers
         });
     }
 
-    RGResourceHandle RenderGraph::ImportBuffer(cstring name, const Core::Memory::BufferView* buffer)
+    RGResourceHandle RenderGraph::ImportBuffer(cstring name, const Core::Memory::BufferView* buffer, RGResourceState initial_state)
     {
-        return SetImportedResource({
-            .Name = name, .Kind = RGResourceKind::Buffer, .Buffer = buffer, .InitialState = {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED}
-        });
+        return SetImportedResource({.Name = name, .Kind = RGResourceKind::Buffer, .Buffer = buffer, .InitialState = initial_state});
     }
 
     bool RenderGraph::UpdateImportedBuffer(cstring name, const Core::Memory::BufferView* buffer)
@@ -6812,6 +6809,29 @@ namespace ZEngine::Rendering::Renderers
         if (!handle.Valid() || handle.Index >= Graph->Resources.size())
             return {};
         return RecordAccess(Graph, CurrentPass, handle.Index, RGAccess::ShaderRead, binding_key, false, handle.Version, range);
+    }
+
+    RGResourceHandle RenderGraphResourceBuilder::ReadTextureForTransfer(cstring name)
+    {
+        const auto* index = Graph->ResourceIndex.find(name);
+        if (!index || Graph->Resources[*index].Kind == RGResourceKind::Buffer)
+        {
+            return {};
+        }
+        return RecordAccess(Graph, CurrentPass, *index, RGAccess::TransferRead, nullptr, false, Graph->Resources[*index].LatestVersion);
+    }
+
+    RGResourceHandle RenderGraphResourceBuilder::WriteImportedTextureForTransfer(cstring name, Textures::TextureHandle texture, VkImageLayout initial_layout)
+    {
+        if (!texture.Valid() || Graph->ResourceIndex.find(name))
+        {
+            return {};
+        }
+        const uint32_t index    = GetOrCreateResource(Graph, name, RGResourceKind::Texture, true, {});
+        auto&          resource = Graph->Resources[index];
+        resource.TextureHandle  = texture;
+        resource.InitialState   = initial_layout == VK_IMAGE_LAYOUT_UNDEFINED ? RGResourceState{VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, initial_layout} : RGResourceState{VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, initial_layout};
+        return RecordAccess(Graph, CurrentPass, index, RGAccess::TransferWrite, nullptr, true);
     }
 
     RGResourceHandle RenderGraphResourceBuilder::ReadDepth(cstring name, RGSubresourceRange range)

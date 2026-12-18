@@ -4,6 +4,7 @@
 #include <Tetragrama/Panels/EditorPanels.h>
 #include <Tetragrama/Thumbnails/ThumbnailService.h>
 #include <ZEngine/UI/ZUIDockSerial.h>
+#include <ZEngine/UI/ZUIDockWorkspace.h>
 #include <ZEngine/UI/ZUIPanel.h>
 
 namespace Tetragrama::Panels
@@ -24,7 +25,9 @@ namespace Tetragrama::Panels
     ///        delegates per-frame BuildUI to the panel manager.
     struct ZUIPanelManagerComponent : public Tetragrama::Components::ZUIComponent
     {
-        ZEngine::UI::ZUIPanelManager             Manager = {};
+        ZEngine::UI::ZUIPanelManager             Manager   = {};
+        ZEngine::UI::ZUIDockWorkspace            Workspace = {};
+        ZEngine::UI::ZUIWorkspaceHostId          MainHost  = {};
 
         HierarchyPanel                           hierarchy{};
         ViewportPanel                            viewport{};
@@ -41,6 +44,8 @@ namespace Tetragrama::Panels
         /// @param name       Component name used for identification.
         /// @param visibility Initial visibility.
         void                                     Initialize(Tetragrama::Layers::ZUILayer* parent, cstring name = "PanelManager", bool visibility = true) override;
+
+        void                                     RestoreDefaultLayout();
 
         /// @brief Delegates to ZUIPanelManager::BuildUI with menu and status bar heights.
         /// @param ctx ZUI context for the current frame.

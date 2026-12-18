@@ -1,0 +1,7 @@
+#pragma once
+
+namespace ZEngine::Tests::ZUIShaders
+{
+    inline constexpr char Vertex[]   = R"ZEZUI(@ZUI_VERTEX_SOURCE@)ZEZUI";
+    inline constexpr char Fragment[] = R"ZEZUI(@ZUI_FRAGMENT_SOURCE@)ZEZUI";
+} // namespace ZEngine::Tests::ZUIShaders

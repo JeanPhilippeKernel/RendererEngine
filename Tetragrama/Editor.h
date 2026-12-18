@@ -1,6 +1,7 @@
 #pragma once
 #include <Tetragrama/EditorCookedSceneRequest.h>
 #include <Tetragrama/EditorCookedStartup.h>
+#include <Tetragrama/EditorDockLayout.h>
 #include <Tetragrama/EditorMeshDrop.h>
 #include <Tetragrama/EditorPlayCaptureHost.h>
 #include <Tetragrama/EditorScene.h>
@@ -17,9 +18,14 @@
 #include <ZEngine/ECS/SceneLoadCoordinator.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Managers/AssetManager.h>
+#include <ZEngine/UI/ZUIDockWorkspace.h>
 #include <ZEngine/UI/ZUIKey.h>
 #include <array>
+#include <chrono>
 #include <cstddef>
+#include <vector>
+
+using ZEngine::Core::Containers::FixedArray;
 
 namespace Tetragrama::Serializers
 {
@@ -37,10 +43,12 @@ namespace Tetragrama::Panels
     struct ProjectViewPanel;
     struct InspectorPanel;
     struct HierarchyPanel;
+    struct ZUIPanelManagerComponent;
 } // namespace Tetragrama::Panels
 
 namespace Tetragrama
 {
+    struct EditorFloatingDockHost;
 
     struct EditorConfiguration
     {
@@ -235,20 +243,36 @@ namespace Tetragrama
             return !m_play_capture.SnapshotReadingAuthoring();
         }
 
-        void               ProcessEvent(ZEngine::Core::CoreEvent&) override;
+        void                                        ProcessEvent(ZEngine::Core::CoreEvent&) override;
 
-        virtual void       OnPreRender() override;
-        virtual void       OnPostRender() override;
-        virtual void       OnRenderUI() override;
-        void               PrepareScene(ZEngine::Applications::RenderFrameState& state) override;
-        void               PrepareScenePublication(ZEngine::Applications::RenderFrameState& state) override;
+        virtual void                                OnPreRender() override;
+        virtual void                                OnPostRender() override;
+        virtual void                                OnRenderUI() override;
+        [[nodiscard]] ZEngine::Windows::CoreWindow* FrameInputWindow() const override;
+        [[nodiscard]] bool                          IsDetachedViewportContext(const ZEngine::UI::ZUIContext* context) const;
+        [[nodiscard]] bool                          IsDetachedViewportLiveResize(const ZEngine::UI::ZUIContext* context) const;
+        void                                        PrepareScene(ZEngine::Applications::RenderFrameState& state) override;
+        void                                        PrepareScenePublication(ZEngine::Applications::RenderFrameState& state) override;
 
-        virtual void       OnClosing() override;
-        virtual void       OnClosed() override;
-        void               OnWorldShutdown(ZEngine::EngineContext& engine) override;
-        bool               OnCloseRequested() override;
+        virtual void                                OnClosing() override;
+        virtual void                                OnClosed() override;
+        void                                        OnWorldShutdown(ZEngine::EngineContext& engine) override;
+        [[nodiscard]] bool                          HasVisibleDetachedViewport() const override;
+        void                                        RenderAuxiliaryWindows() override;
+        [[nodiscard]] bool                          ShutdownAuxiliaryWindows() override;
+        void                                        RequestDetachPanel(cstring title);
+        [[nodiscard]] bool                          CanDetachPanel(cstring title) const;
+        [[nodiscard]] bool                          IsPanelDetached(cstring title) const;
+        void                                        RequestDockPanelToMain(cstring title);
+        [[nodiscard]] bool                          CanMovePanelToWindow(cstring title, cstring destination) const;
+        void                                        MovePanelToWindow(cstring title, cstring destination);
+        [[nodiscard]] bool                          RevealAssetImporter(bool focus);
+        bool                                        HandleViewportDrop(cstring path, ZEngine::UI::ZUIDragPayloadKind kind);
+        void                                        ResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager);
+        void                                        FinishFloatingDockHosts();
+        bool                                        OnCloseRequested() override;
         /// Only the isolated runtime world may simulate.
-        [[nodiscard]] bool ShouldSimulate() const final
+        [[nodiscard]] bool                          ShouldSimulate() const final
         {
             return m_play_capture.ShouldSimulate();
         }
@@ -309,6 +333,39 @@ namespace Tetragrama
         [[nodiscard]] bool                               PublishSceneCandidate(ZEngine::EngineContext& engine, ZEngine::Helpers::Scope<EditorSceneCandidate>& candidate, uint64_t expected_epoch, uint64_t expected_generation = 0, ZEngine::ECS::SceneRequestId request = {});
 
     private:
+        void                                                                               PumpFloatingDockHost(EditorFloatingDockHost& window);
+        void                                                                               RefreshDockMonitorWorkAreas();
+        void                                                                               RefreshViewportOwner();
+        static void                                                                        OnFloatingDockHostEvent(ZEngine::Core::CoreEvent& event, void* context);
+        void                                                                               ProcessEditorKeyEvent(const ZEngine::Core::CoreEvent& event, ZEngine::UI::ZUIContext* context);
+        [[nodiscard]] ZEngine::UI::ZUIContext*                                             ViewportContext() const;
+        [[nodiscard]] bool                                                                 CreateFloatingDockHost(EditorFloatingDockHost& window, cstring title, DockWindowGeometry geometry, bool set_position);
+        [[nodiscard]] bool                                                                 DestroyFloatingDockHost(EditorFloatingDockHost& window);
+        void                                                                               RestoreDockWorkspace();
+        void                                                                               SaveDockWorkspace(float dt, bool force = false);
+        void                                                                               ProcessDockWindowDrag();
+        void                                                                               ProcessCrossWindowViewportDrop();
+        void                                                                               ProcessNativeViewportDrop(const ZEngine::Core::CoreEvent& event, ZEngine::UI::ZUIContext* context);
+        void                                                                               ProcessWindowDockDrag(ZEngine::UI::ZUIWorkspaceHostId host, ZEngine::UI::ZUIContext& context, GLFWwindow* native);
+        [[nodiscard]] bool                                                                 MoveDockSelection(const ZEngine::UI::ZUIWorkspacePanelId& source, uint32_t tab, const ZEngine::UI::ZUIWorkspaceTarget& target);
+        [[nodiscard]] bool                                                                 FindPanelWindowMove(cstring title, cstring destination, ZEngine::UI::ZUIWorkspaceViewLocation& source, ZEngine::UI::ZUIWorkspaceViewLocation& target) const;
+        [[nodiscard]] bool                                                                 ReturnFloatingDockPanel(EditorFloatingDockHost& window, uint64_t view_key = 0);
+        void                                                                               RetireEmptyFloatingDockHosts();
+        [[nodiscard]] EditorFloatingDockHost*                                              FindFreeFloatingDockHost() const;
+        [[nodiscard]] bool                                                                 QueuePanelDetach(const ZEngine::UI::ZUIWorkspacePanelId& source, uint32_t tab, cstring title, const int* position = nullptr);
+        void                                                                               RefreshLayoutSaveState();
+        static constexpr size_t                                                            MaxFloatingDockHosts     = EditorFloatingDockHostLimit;
+        FixedArray<EditorFloatingDockHost*, MaxFloatingDockHosts>                          m_floating_dock_hosts    = {};
+        EditorFloatingDockHost*                                                            m_viewport_window        = nullptr;
+        FixedArray<DockReturnPlacement, ZEngine::UI::kMaxPanels>                           m_dock_return_placements = {};
+        std::chrono::steady_clock::time_point                                              m_next_work_area_check   = {};
+        std::vector<DockWindowGeometry>                                                    m_dock_work_areas{};
+        std::vector<DockWindowGeometry>                                                    m_dock_work_area_scratch{};
+        uint64_t                                                                           m_monitor_connection_revision = 0;
+        uint64_t                                                                           m_dock_work_area_revision     = 0;
+        float                                                                              m_workspace_save_delay        = 0.f;
+        bool                                                                               m_persist_workspace           = false;
+        Panels::ZUIPanelManagerComponent*                                                  m_panel_manager               = nullptr;
         [[nodiscard]] bool                                                                 CapturePlayReturnFrame(ZEngine::Applications::RenderFrameState*) const;
         EditorPlayCaptureHost                                                              m_play_capture                       = {};
         std::array<ZEngine::ECS::SystemFn, ZEngine::ECS::RuntimeWorldServices::MaxSystems> m_configured_play_systems            = {};

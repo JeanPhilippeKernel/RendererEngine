@@ -230,20 +230,45 @@ namespace ZEngine::UI
             return false;
         }
 
+        // Only accept a single parent-before-child tree. Apart from rejecting
+        // malformed layouts, this guarantees the retired tree can be walked.
+        uint32_t child_counts[kMaxSerialNodes] = {};
+        if (load_nodes[0].parent_id != -1)
+        {
+            return false;
+        }
+        for (uint32_t i = 1; i < node_count; ++i)
+        {
+            const int parent = load_nodes[i].parent_id;
+            if (parent < 0 || static_cast<uint32_t>(parent) >= i || ++child_counts[parent] > 2)
+            {
+                return false;
+            }
+        }
+        for (uint32_t i = 0; i < node_count; ++i)
+        {
+            if (child_counts[i] == 1 || (child_counts[i] && load_nodes[i].is_leaf))
+            {
+                return false;
+            }
+        }
+
         // Rebuild dock tree
         if (!manager->DockTree || !manager->DockTree->Arena)
         {
             return false;
         }
-        ArenaAllocator* arena                      = manager->DockTree->Arena;
-
-        // Allocate all nodes upfront
-        ZUIDockNode*    new_nodes[kMaxSerialNodes] = {};
+        // Build the replacement before releasing the current tree.
+        ZUIDockNode* new_nodes[kMaxSerialNodes] = {};
         for (uint32_t i = 0; i < node_count; ++i)
         {
-            new_nodes[i] = ZPushStructCtor<ZUIDockNode>(arena);
+            new_nodes[i] = ZUIDockAllocNode(manager->DockTree);
             if (!new_nodes[i])
             {
+                for (uint32_t j = 0; j < i; ++j)
+                {
+                    ZUIDockReleaseNode(manager->DockTree, new_nodes[j]);
+                }
                 return false;
             }
         }
@@ -278,7 +303,9 @@ namespace ZEngine::UI
             }
         }
 
-        manager->DockTree->Root    = new_nodes[0];
+        ZUIDockReleaseSubtree(manager->DockTree, manager->DockTree->Root);
+        manager->DockTree->Root = new_nodes[0];
+        ++manager->DockTree->Revision;
         manager->DockTree->Focused = nullptr;
 
         // Restore panel state + view assignments
@@ -434,7 +461,7 @@ namespace ZEngine::UI
             } // no tree
 
             if (!manager->FindPanel(tgt->ContentKey))
-                tgt->ContentKey = p->DockKey; // claim orphaned leaf
+                ZUIDockSetLeafKey(manager->DockTree, tgt, p->DockKey); // claim orphaned leaf
             else
                 ZUIDockSplitH(manager->DockTree, tgt, 0.5f, tgt->ContentKey, p->DockKey);
         }

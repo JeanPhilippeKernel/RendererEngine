@@ -1,12 +1,44 @@
 #include <ZEngine/UI/ZUIContext.h>
+#include <ZEngine/UI/ZUIInput.h>
 #include <ZEngine/UI/ZUIInteraction.h>
 #include <ZEngine/UI/ZUILayout.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 using namespace ZEngine::Core::Memory;
 
 namespace ZEngine::UI
 {
+    void ZUIUpdateWindowMetrics(ZUIContext* ctx, int window_width, int window_height, int framebuffer_width, int framebuffer_height, float content_scale)
+    {
+        if (!ctx)
+        {
+            return;
+        }
+        const int win_w = std::max(window_width, 1);
+        const int win_h = std::max(window_height, 1);
+        const int fb_w  = framebuffer_width > 0 ? framebuffer_width : win_w;
+        const int fb_h  = framebuffer_height > 0 ? framebuffer_height : win_h;
+        if (!std::isfinite(content_scale) || content_scale < 0.5f)
+        {
+            content_scale = 1.f;
+        }
+        const float sx       = static_cast<float>(fb_w) / static_cast<float>(win_w);
+        const float sy       = static_cast<float>(fb_h) / static_cast<float>(win_h);
+        const float ui_scale = std::max(0.5f, std::max(content_scale, std::max(sx, sy)));
+        const auto  logical  = [ui_scale](int extent) {
+            const double value = std::max(1.0, std::round(static_cast<double>(extent) / static_cast<double>(ui_scale)));
+            return static_cast<uint32_t>(std::min(value, static_cast<double>(std::numeric_limits<uint32_t>::max())));
+        };
+        ctx->ScreenW       = logical(fb_w);
+        ctx->ScreenH       = logical(fb_h);
+        ctx->UIScale       = static_cast<float>(fb_w) / static_cast<float>(ctx->ScreenW);
+        ctx->InputScale[0] = static_cast<float>(ctx->ScreenW) / static_cast<float>(win_w);
+        ctx->InputScale[1] = static_cast<float>(ctx->ScreenH) / static_cast<float>(win_h);
+    }
+
     void ZUIContextInit(ZUIContext* ctx, ArenaAllocator* parent, size_t FrameArenaBytes, size_t PersistentArenaBytes, uint32_t StateCapacity, uint32_t MaxBoxesPerFrame)
     {
         ZENGINE_VALIDATE_ASSERT(StateCapacity > 0 && (StateCapacity & (StateCapacity - 1)) == 0, "ZUIContextInit: StateCapacity must be a power of two — hash probing is bitmasked");
@@ -41,6 +73,7 @@ namespace ZEngine::UI
         // Rebuilt by text-editing widgets below. The application consumes the
         // prior frame's value before ZUIBeginFrame runs.
         ctx->TextInputActive     = false;
+        ctx->TextFieldKey        = 0;
         // The application consumes the prior frame's viewport key before this point.
         ctx->ViewportInputKey    = 0;
         ctx->ViewportOverlayKey  = 0;
@@ -190,6 +223,14 @@ namespace ZEngine::UI
         if (ctx->EnterPressed && ctx->TextInputActive && !ctx->PopupStackSize)
             ctx->FocusKey = 0;
         ZUIFocusPass(ctx);
+        if (ctx->TextCompositionKey && (ctx->TextCompositionKey != ctx->FocusKey || ctx->TextCompositionKey != ctx->TextFieldKey))
+        {
+            ZUISetTextComposition(ctx, 0, {});
+        }
+        if (ctx->ActiveNumericEdit.Key != ctx->FocusKey)
+        {
+            ctx->ActiveNumericEdit = {};
+        }
         ctx->EscapePressed   = false;
         ctx->EnterPressed    = false;
         ctx->SpacePressed    = false;
@@ -202,24 +243,25 @@ namespace ZEngine::UI
             ctx->MousePressed[i]  = false;
             ctx->MouseReleased[i] = false;
         }
-        ctx->ScrollDelta          = 0.f;
-        ctx->TextInputLen         = 0;
-        ctx->TextInput[0]         = '\0';
-        ctx->BackspacePressed     = false;
-        ctx->ArrowUpPressed       = false;
-        ctx->ArrowDownPressed     = false;
-        ctx->ArrowLeftPressed     = false;
-        ctx->ArrowRightPressed    = false;
-        ctx->HomePressed          = false;
-        ctx->EndPressed           = false;
-        ctx->CtrlCPressed         = false;
-        ctx->CtrlXPressed         = false;
-        ctx->CtrlBackspacePressed = false;
-        ctx->CtrlAPressed         = false;
-        ctx->CtrlZPressed         = false;
-        ctx->CtrlYPressed         = false;
-        ctx->DeletePressed        = false;
-        ctx->F2Pressed            = false;
+        ctx->ScrollDelta                = 0.f;
+        ctx->TextInputLen               = 0;
+        ctx->TextInput[0]               = '\0';
+        ctx->TextFieldReplacement.Field = 0;
+        ctx->BackspacePressed           = false;
+        ctx->ArrowUpPressed             = false;
+        ctx->ArrowDownPressed           = false;
+        ctx->ArrowLeftPressed           = false;
+        ctx->ArrowRightPressed          = false;
+        ctx->HomePressed                = false;
+        ctx->EndPressed                 = false;
+        ctx->CtrlCPressed               = false;
+        ctx->CtrlXPressed               = false;
+        ctx->CtrlBackspacePressed       = false;
+        ctx->CtrlAPressed               = false;
+        ctx->CtrlZPressed               = false;
+        ctx->CtrlYPressed               = false;
+        ctx->DeletePressed              = false;
+        ctx->F2Pressed                  = false;
 
         // Apply pending popup open — truncate stack to target depth then push.
         if (ctx->PendingPopupKey != 0)
@@ -541,4 +583,8 @@ namespace ZEngine::UI
         ZUIStyleUpdate(&ctx->Style);
     }
 
+    bool ZUIContext::IsNumericEditing(uint64_t key, ZUIContext::NumericEditKind kind) const
+    {
+        return !Disabled && FocusKey == key && ActiveNumericEdit.Key == key && ActiveNumericEdit.Kind == kind;
+    }
 } // namespace ZEngine::UI

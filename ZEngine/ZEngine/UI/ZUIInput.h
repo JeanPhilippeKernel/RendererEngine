@@ -1,6 +1,8 @@
 #pragma once
 #include <ZEngine/UI/ZUIKey.h>
+#include <ZEngine/ZEngineDef.h>
 #include <cstdint>
+#include <string_view>
 
 namespace ZEngine::UI
 {
@@ -54,6 +56,25 @@ namespace ZEngine::UI
     /// @param ctx       Active ZUI context.
     /// @param codepoint UTF-32 codepoint (e.g. from glfwSetCharCallback).
     void ZUIFeedText(ZUIContext* ctx, uint32_t codepoint);
+    void ZUIFeedText(ZUIContext* ctx, std::string_view text);
+    /// Cursor offsets are UTF-8 byte positions in the marked text. Negative offsets hide it.
+    void ZUISetTextComposition(ZUIContext* ctx, uint64_t field, std::string_view text, int32_t cursor_begin = -1, int32_t cursor_end = -1);
+
+    /// Caret in the host window's client coordinates, with its origin at the top left.
+    struct ZUITextFieldTarget
+    {
+        uint64_t Key                  = 0;
+        cstring  SurroundingText      = nullptr;
+        float    X                    = 0.f;
+        float    Y                    = 0.f;
+        float    Height               = 0.f;
+        uint32_t Cursor               = 0;
+        uint32_t Anchor               = 0;
+        bool     HasComposition       = false;
+        bool     ChangedByInputMethod = false;
+    };
+    [[nodiscard]] ZUITextFieldTarget ZUIGetTextFieldTarget(const ZUIContext* ctx);
+    bool                             ZUIQueueTextReplacement(ZUIContext* ctx, uint64_t field, uint32_t before, uint32_t after, std::string_view commit);
 
     /// @brief Report a key press or release with current modifier state.
     /// @param ctx     Active ZUI context.
@@ -62,6 +83,6 @@ namespace ZEngine::UI
     /// @param ctrl    true when Ctrl is held at the time of this event.
     /// @param shift   true when Shift is held.
     /// @param alt     true when Alt is held.
-    void ZUIFeedKey(ZUIContext* ctx, ZUIKey key, bool pressed, bool ctrl, bool shift, bool alt);
+    void                             ZUIFeedKey(ZUIContext* ctx, ZUIKey key, bool pressed, bool ctrl, bool shift, bool alt);
 
 } // namespace ZEngine::UI

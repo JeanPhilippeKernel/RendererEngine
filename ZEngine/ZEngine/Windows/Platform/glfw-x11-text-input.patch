@@ -1,0 +1,116 @@
+--- a/src/x11_init.c
++++ b/src/x11_init.c
+@@ -447,7 +447,8 @@
+
+     for (unsigned int i = 0;  i < styles->count_styles;  i++)
+     {
+-        if (styles->supported_styles[i] == (XIMPreeditNothing | XIMStatusNothing))
++        if (styles->supported_styles[i] == (XIMPreeditNothing | XIMStatusNothing) ||
++            styles->supported_styles[i] == (XIMPreeditCallbacks | XIMStatusNothing))
+         {
+             found = GLFW_TRUE;
+             break;
+--- a/src/x11_window.c
++++ b/src/x11_window.c
+@@ -1145,6 +1145,8 @@
+     }
+ }
+
++static int (*hasTextInputPreedit)(Window);
++
+ // Process the specified X event
+ //
+ static void processEvent(XEvent *event)
+@@ -1156,6 +1158,8 @@
+     if (event->type == KeyPress || event->type == KeyRelease)
+         keycode = event->xkey.keycode;
+
++    const int hadPreedit = event->type == KeyPress && hasTextInputPreedit &&
++                          hasTextInputPreedit(event->xkey.window);
+     filtered = XFilterEvent(event, None);
+
+     if (_glfw.x11.randr.available)
+@@ -1262,8 +1266,10 @@
+                 Time diff = event->xkey.time - window->x11.keyPressTimes[keycode];
+                 if (diff == event->xkey.time || (diff > 0 && diff < ((Time)1 << 31)))
+                 {
+-                    if (keycode)
++                    if (keycode && !(hadPreedit && filtered))
++                    {
+                         _glfwInputKey(window, key, keycode, GLFW_PRESS, mods);
++                    }
+
+                     window->x11.keyPressTimes[keycode] = event->xkey.time;
+                 }
+@@ -1923,22 +1929,61 @@
+     }
+ }
+
++static XIC (*createTextInputContext)(GLFWwindow*, XIM, Window, XIMCallback*);
++
++GLFWAPI void zengineInstallX11TextInputHooks(
++    XIC (*create)(GLFWwindow*, XIM, Window, XIMCallback*),
++    int (*hasPreedit)(Window))
++{
++    createTextInputContext = create;
++    hasTextInputPreedit = hasPreedit;
++}
++
++GLFWAPI void zengineRecreateX11InputContext(GLFWwindow* handle)
++{
++    _GLFWwindow* window = (_GLFWwindow*) handle;
++    if (window->x11.ic)
++    {
++        XDestroyIC(window->x11.ic);
++        window->x11.ic = NULL;
++    }
++
++    if (_glfw.x11.im)
++    {
++        _glfwCreateInputContextX11(window);
++        if (window->x11.ic && _glfwWindowFocusedX11(window))
++        {
++            XSetICFocus(window->x11.ic);
++        }
++    }
++}
++
+ void _glfwCreateInputContextX11(_GLFWwindow* window)
+ {
+     XIMCallback callback;
+     callback.callback = (XIMProc) inputContextDestroyCallback;
+     callback.client_data = (XPointer) window;
+
+-    window->x11.ic = XCreateIC(_glfw.x11.im,
+-                               XNInputStyle,
+-                               XIMPreeditNothing | XIMStatusNothing,
+-                               XNClientWindow,
+-                               window->x11.handle,
+-                               XNFocusWindow,
+-                               window->x11.handle,
+-                               XNDestroyCallback,
+-                               &callback,
+-                               NULL);
++    if (createTextInputContext)
++    {
++        window->x11.ic = createTextInputContext((GLFWwindow*) window,
++                                              _glfw.x11.im,
++                                              window->x11.handle,
++                                              &callback);
++    }
++    if (!window->x11.ic)
++    {
++        window->x11.ic = XCreateIC(_glfw.x11.im,
++                                   XNInputStyle,
++                                   XIMPreeditNothing | XIMStatusNothing,
++                                   XNClientWindow,
++                                   window->x11.handle,
++                                   XNFocusWindow,
++                                   window->x11.handle,
++                                   XNDestroyCallback,
++                                   &callback,
++                                   NULL);
++    }
+
+     if (window->x11.ic)
+     {

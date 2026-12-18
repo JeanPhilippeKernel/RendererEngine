@@ -115,25 +115,27 @@ namespace ZEngine::UI
 
     // Lifecycle
 
-    void ZUIDrawListInit(ZUIDrawList* dl, ArenaAllocator* frame_arena, uint32_t vtx_cap, uint32_t idx_cap, float white_u, float white_v, uint32_t atlas_idx)
+    void ZUIDrawListInit(ZUIDrawList* dl, ArenaAllocator* frame_arena, uint32_t vtx_cap, uint32_t idx_cap, float white_u, float white_v, uint32_t atlas_idx, uint64_t atlas_generation, bool atlas_identity_known)
     {
         InitCircleLUT();
-        dl->Arena       = frame_arena;
-        dl->VtxCapacity = std::min(vtx_cap, ZUIDrawList::VertexLimit);
-        dl->IdxCapacity = std::min(idx_cap, ZUIDrawList::IndexLimit);
-        dl->Vtx         = dl->VtxCapacity ? AllocateDrawBuffer<ZUIDrawVtx>(frame_arena, dl->VtxCapacity) : nullptr;
-        dl->Idx         = dl->IdxCapacity ? AllocateDrawBuffer<uint16_t>(frame_arena, dl->IdxCapacity) : nullptr;
+        dl->Arena              = frame_arena;
+        dl->VtxCapacity        = std::min(vtx_cap, ZUIDrawList::VertexLimit);
+        dl->IdxCapacity        = std::min(idx_cap, ZUIDrawList::IndexLimit);
+        dl->Vtx                = dl->VtxCapacity ? AllocateDrawBuffer<ZUIDrawVtx>(frame_arena, dl->VtxCapacity) : nullptr;
+        dl->Idx                = dl->IdxCapacity ? AllocateDrawBuffer<uint16_t>(frame_arena, dl->IdxCapacity) : nullptr;
         // Retain bounded growth headroom across frames, just like the renderer's
         // index buffer. No stale buffer contents or pointers are reused.
-        dl->CmdCapacity = std::clamp(dl->CmdCapacity, 512u, ZUIDrawList::VertexLimit);
-        dl->Cmds        = AllocateDrawBuffer<ZUIDrawListCmd>(frame_arena, dl->CmdCapacity);
-        dl->PathCap     = std::clamp(dl->PathCap, 256u, ZUIDrawList::VertexLimit);
-        dl->PathX       = AllocateDrawBuffer<float>(frame_arena, dl->PathCap);
-        dl->PathY       = AllocateDrawBuffer<float>(frame_arena, dl->PathCap);
-        dl->WhiteU      = white_u;
-        dl->WhiteV      = white_v;
-        dl->AtlasTexIdx = atlas_idx;
-        dl->FringeScale = 1.0f;
+        dl->CmdCapacity        = std::clamp(dl->CmdCapacity, 512u, ZUIDrawList::VertexLimit);
+        dl->Cmds               = AllocateDrawBuffer<ZUIDrawListCmd>(frame_arena, dl->CmdCapacity);
+        dl->PathCap            = std::clamp(dl->PathCap, 256u, ZUIDrawList::VertexLimit);
+        dl->PathX              = AllocateDrawBuffer<float>(frame_arena, dl->PathCap);
+        dl->PathY              = AllocateDrawBuffer<float>(frame_arena, dl->PathCap);
+        dl->WhiteU             = white_u;
+        dl->WhiteV             = white_v;
+        dl->AtlasTexIdx        = atlas_idx;
+        dl->AtlasGeneration    = atlas_generation;
+        dl->AtlasIdentityKnown = atlas_identity_known;
+        dl->FringeScale        = 1.0f;
         ZUIDrawListReset(dl);
     }
 
@@ -147,31 +149,35 @@ namespace ZEngine::UI
         // Open a default command with no clip
         if (dl->Cmds && dl->CmdCapacity > 0)
         {
-            dl->CmdCount       = 1;
-            dl->Cmds[0]        = {};
-            dl->Cmds[0].TexIdx = dl->AtlasTexIdx;
+            dl->CmdCount                     = 1;
+            dl->Cmds[0]                      = {};
+            dl->Cmds[0].TexIdx               = dl->AtlasTexIdx;
+            dl->Cmds[0].TextureGeneration    = dl->AtlasGeneration;
+            dl->Cmds[0].TextureIdentityKnown = dl->AtlasIdentityKnown;
         }
     }
 
     // Ensure current command matches clip + texture + effect. Never append shadow
     // geometry to a textured batch (or vice versa), even after the initial capacity.
 
-    static void EnsureCmd(ZUIDrawList* dl, float cx0, float cy0, float cx1, float cy1, uint32_t tex_idx, const ZUIShadowDrawParams& shadow = {}, const ZUIColorFieldDrawParams& color_field = {})
+    static void EnsureCmd(ZUIDrawList* dl, float cx0, float cy0, float cx1, float cy1, uint32_t tex_idx, const ZUIShadowDrawParams& shadow = {}, const ZUIColorFieldDrawParams& color_field = {}, uint64_t generation = 0, bool identity_known = false)
     {
-        ZUIDrawListCmd nc = {};
-        nc.ClipX          = cx0;
-        nc.ClipY          = cy0;
-        nc.ClipW          = cx1 - cx0;
-        nc.ClipH          = cy1 - cy0;
-        nc.TexIdx         = tex_idx;
-        nc.Shadow         = shadow;
-        nc.ColorField     = color_field;
-        nc.IdxOffset      = dl->IdxCount;
+        ZUIDrawListCmd nc       = {};
+        nc.ClipX                = cx0;
+        nc.ClipY                = cy0;
+        nc.ClipW                = cx1 - cx0;
+        nc.ClipH                = cy1 - cy0;
+        nc.TexIdx               = tex_idx;
+        nc.TextureGeneration    = generation;
+        nc.TextureIdentityKnown = identity_known;
+        nc.Shadow               = shadow;
+        nc.ColorField           = color_field;
+        nc.IdxOffset            = dl->IdxCount;
 
         if (dl->CmdCount > 0)
         {
             ZUIDrawListCmd& cur = dl->Cmds[dl->CmdCount - 1];
-            if (cur.ClipX == nc.ClipX && cur.ClipY == nc.ClipY && cur.ClipW == nc.ClipW && cur.ClipH == nc.ClipH && cur.TexIdx == tex_idx && cur.Shadow.HalfSize[0] == shadow.HalfSize[0] && cur.Shadow.HalfSize[1] == shadow.HalfSize[1] && cur.Shadow.Radius == shadow.Radius && cur.Shadow.Sigma == shadow.Sigma && cur.ColorField == color_field)
+            if (cur.ClipX == nc.ClipX && cur.ClipY == nc.ClipY && cur.ClipW == nc.ClipW && cur.ClipH == nc.ClipH && cur.TexIdx == tex_idx && cur.TextureIdentityKnown == identity_known && (!identity_known || cur.TextureGeneration == generation) && cur.Shadow.HalfSize[0] == shadow.HalfSize[0] && cur.Shadow.HalfSize[1] == shadow.HalfSize[1] && cur.Shadow.Radius == shadow.Radius && cur.Shadow.Sigma == shadow.Sigma && cur.ColorField == color_field)
                 return;
             if (cur.ElemCount == 0)
             {
@@ -214,7 +220,7 @@ namespace ZEngine::UI
     {
         float cx0 = 0.f, cy0 = 0.f, cx1 = 0.f, cy1 = 0.f;
         GetCurrentClip(dl, cx0, cy0, cx1, cy1);
-        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx);
+        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, {}, {}, dl->AtlasGeneration, dl->AtlasIdentityKnown);
     }
 
     // Clip rect stack
@@ -298,7 +304,7 @@ namespace ZEngine::UI
         // Avoid a draw and fragment work for fully clipped shadows.
         if (x1 + pad <= cx0 || y1 + pad <= cy0 || x0 - pad >= cx1 || y0 - pad >= cy1)
             return;
-        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, shadow);
+        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, shadow, {}, dl->AtlasGeneration, dl->AtlasIdentityKnown);
         GrowVtx(dl, dl->Arena, 4);
         GrowIdx(dl, dl->Arena, 6);
         const uint16_t base                   = (uint16_t) dl->VtxCount;
@@ -333,7 +339,7 @@ namespace ZEngine::UI
         if (cx + extent <= x0 || cx - extent >= x1 || cy + extent <= y0 || cy - extent >= y1)
             return;
         const ZUIColorFieldDrawParams field = {std::clamp(brightness, 0.f, 1.f), std::clamp(lightness, 0.f, 1.f), lightness_mode ? 1.f : 0.f, 1.f};
-        EnsureCmd(dl, x0, y0, x1, y1, dl->AtlasTexIdx, {}, field);
+        EnsureCmd(dl, x0, y0, x1, y1, dl->AtlasTexIdx, {}, field, dl->AtlasGeneration, dl->AtlasIdentityKnown);
         GrowVtx(dl, dl->Arena, 4);
         GrowIdx(dl, dl->Arena, 6);
         const uint16_t     base   = static_cast<uint16_t>(dl->VtxCount);
@@ -367,7 +373,7 @@ namespace ZEngine::UI
             std::clamp(rounding, 0.f, std::min(hw, hh)), 0.f
         };
         const ZUIColorFieldDrawParams paint = {0.f, 0.f, checker ? 1.f : 0.f, 2.f};
-        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, shape, paint);
+        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, shape, paint, dl->AtlasGeneration, dl->AtlasIdentityKnown);
         GrowVtx(dl, dl->Arena, static_cast<uint32_t>(intervals * 4));
         GrowIdx(dl, dl->Arena, static_cast<uint32_t>(intervals * 6));
         for (int segment = 0; segment < intervals; ++segment)
@@ -878,7 +884,7 @@ namespace ZEngine::UI
         PathFillConvex(dl, col);
     }
 
-    void ZUIDrawListAddImage(ZUIDrawList* dl, uint32_t tex_idx, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t col)
+    void ZUIDrawListAddImage(ZUIDrawList* dl, uint32_t tex_idx, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t col, uint64_t texture_generation, bool texture_identity_known)
     {
         if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || x1 <= x0 || y1 <= y0)
             return;
@@ -891,7 +897,7 @@ namespace ZEngine::UI
         if (cx1 <= cx0 || cy1 <= cy0 || x1 <= cx0 || y1 <= cy0 || x0 >= cx1 || y0 >= cy1 || !CanAppendGeometry(dl, 4, 6))
             return;
         // Switch texture for this draw
-        EnsureCmd(dl, cx0, cy0, cx1, cy1, tex_idx);
+        EnsureCmd(dl, cx0, cy0, cx1, cy1, tex_idx, {}, {}, texture_generation, texture_identity_known);
 
         GrowVtx(dl, dl->Arena, 4);
         GrowIdx(dl, dl->Arena, 6);
@@ -913,7 +919,7 @@ namespace ZEngine::UI
         dl->Cmds[dl->CmdCount - 1].ElemCount += 6;
 
         // Restore atlas texture
-        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx);
+        EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, {}, {}, dl->AtlasGeneration, dl->AtlasIdentityKnown);
     }
 
 } // namespace ZEngine::UI

@@ -46,6 +46,24 @@ TEST(ZUIRenderScaleTest, ClipUsesActualSwapchainRatherThanWindowDpi)
     EXPECT_EQ(rect.extent.height, 14u);
 }
 
+TEST(ZUIRenderScaleTest, WindowMetricsHandleRetinaFractionalScaleAndInvalidSizes)
+{
+    ZUIContext context = {};
+    ZUIUpdateWindowMetrics(&context, 1000, 800, 2000, 1600, 2.f);
+    EXPECT_EQ(context.ScreenW, 1000u);
+    EXPECT_EQ(context.ScreenH, 800u);
+    EXPECT_FLOAT_EQ(context.UIScale, 2.f);
+    EXPECT_FLOAT_EQ(context.InputScale[0], 1.f);
+    ZUIUpdateWindowMetrics(&context, 1000, 800, 1000, 800, 1.5f);
+    EXPECT_EQ(context.ScreenW, 667u);
+    EXPECT_EQ(context.ScreenH, 533u);
+    EXPECT_NEAR(context.InputScale[0], 0.667f, 0.0001f);
+    ZUIUpdateWindowMetrics(&context, 0, -1, 0, 0, std::numeric_limits<float>::quiet_NaN());
+    EXPECT_EQ(context.ScreenW, 1u);
+    EXPECT_EQ(context.ScreenH, 1u);
+    EXPECT_FLOAT_EQ(context.UIScale, 1.f);
+}
+
 TEST(ZUIRenderScaleTest, FractionalDpiRoundsOutwardPerAxis)
 {
     const auto rect = Payload(1000, 800).GetScissorRect(Clip(10.2f, 20.2f, 30.1f, 40.1f), {1250, 1001});
@@ -111,6 +129,64 @@ TEST(ZUIRenderScaleTest, EmptyOrUninitializedPayloadDoesNotDraw)
     EXPECT_EQ(payload.GetScissorRect(Clip(0, 0, 10, -1), {200, 200}).extent.height, 0u);
     EXPECT_EQ(payload.GetScissorRect(Clip(0, 0, 10, 10), {0, 0}).extent.width, 0u);
     EXPECT_EQ(ZUIRenderPayload{}.GetScissorRect(Clip(0, 0, 10, 10), {200, 200}).extent.width, 0u);
+}
+
+TEST(ZUIRenderScaleTest, SharedBatchEmissionPreservesOrderAndRejectsOverflowingRanges)
+{
+    ZUIRenderPayload payload       = Payload(100.f, 50.f);
+    ZUIDrawListCmd   commands[4]   = {};
+    commands[0]                    = Clip(-5.f, 5.f, 20.f, 10.f);
+    commands[0].ElemCount          = 6;
+    commands[0].TexIdx             = 3;
+    commands[0].Shadow.Sigma       = 4.f;
+    commands[1]                    = Clip(1.f, 1.f, 10.f, 10.f);
+    commands[1].IdxOffset          = UINT32_MAX - 2;
+    commands[1].ElemCount          = 6;
+    commands[2]                    = Clip(200.f, 0.f, 10.f, 10.f);
+    commands[2].IdxOffset          = 6;
+    commands[2].ElemCount          = 3;
+    commands[3]                    = Clip(25.f, 10.f, 10.f, 10.f);
+    commands[3].IdxOffset          = 6;
+    commands[3].ElemCount          = 3;
+    commands[3].TexIdx             = 8;
+    commands[3].ColorField.Enabled = 2.f;
+    payload.Cmds                   = commands;
+    payload.CmdCount               = 4;
+    struct Capture
+    {
+        ZUIDrawBatch Batches[4] = {};
+        uint32_t     Count      = 0;
+        static void  Emit(void* context, const ZUIDrawBatch& batch)
+        {
+            auto& capture                    = *static_cast<Capture*>(context);
+            capture.Batches[capture.Count++] = batch;
+        }
+    } capture = {};
+    EXPECT_EQ(payload.VisitDrawBatches({200, 150}, 9, &Capture::Emit, &capture), 2u);
+    ASSERT_EQ(capture.Count, 2u);
+    EXPECT_EQ(capture.Batches[0].Scissor.offset.x, 0);
+    EXPECT_EQ(capture.Batches[0].Scissor.extent.width, 30u);
+    EXPECT_EQ(capture.Batches[0].IndexOffset, 0u);
+    EXPECT_EQ(capture.Batches[0].Push.TexIdx, 3u);
+    EXPECT_FLOAT_EQ(capture.Batches[0].Push.Shadow.Sigma, 4.f);
+    EXPECT_FLOAT_EQ(capture.Batches[0].Push.FbScale[0], 2.f);
+    EXPECT_FLOAT_EQ(capture.Batches[0].Push.FbScale[1], 3.f);
+    EXPECT_EQ(capture.Batches[1].IndexOffset, 6u);
+    EXPECT_EQ(capture.Batches[1].Push.TexIdx, 8u);
+    EXPECT_FLOAT_EQ(capture.Batches[1].Push.ColorField.Enabled, 2.f);
+}
+
+TEST(ZUIRenderScaleTest, NonFiniteClipAndScaleNeverReachVulkanScissors)
+{
+    ZUIRenderPayload payload = Payload(100.f, 100.f);
+    auto             cmd     = Clip(0.f, 0.f, 10.f, 10.f);
+    cmd.ClipX                = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(payload.GetScissorRect(cmd, {100, 100}).extent.width, 0u);
+    cmd.ClipX = 0.f;
+    cmd.ClipW = std::numeric_limits<float>::infinity();
+    EXPECT_EQ(payload.GetScissorRect(cmd, {100, 100}).extent.width, 0u);
+    payload.Scale[0] = std::numeric_limits<float>::infinity();
+    EXPECT_EQ(payload.GetScissorRect(Clip(0.f, 0.f, 10.f, 10.f), {100, 100}).extent.width, 0u);
 }
 
 TEST(ZUIRenderScaleTest, HoveringScrollWhitespaceDoesNotPaintARegionSizedOverlay)
@@ -575,6 +651,71 @@ TEST_F(ZUIShadowTest, InvisibleImagesDoNotConsumeGeometryOrStarveLaterChrome)
     ASSERT_EQ(draw.IdxCount, 6u);
     EXPECT_FLOAT_EQ(draw.Vtx[0].x, 10.f);
     EXPECT_FLOAT_EQ(draw.Vtx[0].y, 10.f);
+}
+
+TEST_F(ZUIShadowTest, DrawCommandsKeepTextureGenerationAcrossAtlasAndImages)
+{
+    auto& draw = ctx.DrawList;
+    ZUIDrawListInit(&draw, &ctx.FrameArena, 32, 48, 0.f, 0.f, 7, 12, true);
+    ZUIDrawListPushClipRect(&draw, 0.f, 0.f, 100.f, 100.f);
+    ZUIDrawListAddRectFilledNoAA(&draw, 0.f, 0.f, 10.f, 10.f, 0xffffffffu);
+    ZUIDrawListAddImage(&draw, 7, 10.f, 0.f, 20.f, 10.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu, 13, true);
+    ZUIDrawListAddImage(&draw, 7, 20.f, 0.f, 30.f, 10.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu, 14, true);
+    ZUIDrawListAddRectFilledNoAA(&draw, 30.f, 0.f, 40.f, 10.f, 0xffffffffu);
+
+    ASSERT_EQ(draw.CmdCount, 4u);
+    const uint64_t generations[] = {12, 13, 14, 12};
+    for (uint32_t i = 0; i < draw.CmdCount; ++i)
+    {
+        EXPECT_EQ(draw.Cmds[i].TexIdx, 7u);
+        EXPECT_TRUE(draw.Cmds[i].TextureIdentityKnown);
+        EXPECT_EQ(draw.Cmds[i].TextureGeneration, generations[i]);
+        EXPECT_EQ(draw.Cmds[i].ElemCount, 6u);
+    }
+}
+
+TEST_F(ZUIShadowTest, PreparedPayloadCarriesAtlasAndImageIdentities)
+{
+    ZUIFontAtlas atlas = {};
+    atlas.Handle       = {.Index = 3, .Generation = 0};
+    ctx.Atlas          = &atlas;
+    auto* root         = ZUIBeginColumn(&ctx, "root", ZPx(400), ZPx(300));
+    root->Flags        = root->Flags | ZUI_DrawBackground;
+    ZUIBoxSetColor(root, 1.f, 1.f, 1.f, 1.f);
+    auto* box                 = ZUIPushBox(&ctx, "image", 5, ZUI_DrawBackground);
+    box->Size[0]              = ZPx(32);
+    box->Size[1]              = ZPx(32);
+    box->TextureIndex         = 9;
+    box->TextureGeneration    = 42;
+    box->TextureIdentityKnown = true;
+    ZUIBoxSetColor(box, 1.f, 1.f, 1.f, 1.f);
+    ZUIPopBox(&ctx);
+    ZUIEndColumn(&ctx);
+    ZUIEndFrame(&ctx);
+
+    ZUIPass          pass    = {};
+    ZUIRenderPayload payload = {};
+    pass.PreparePayload(&ctx, &payload, &payload_arena);
+    bool image_found = false;
+    bool atlas_found = false;
+    for (uint32_t i = 0; i < payload.CmdCount; ++i)
+    {
+        const auto& cmd = payload.Cmds[i];
+        if (cmd.ElemCount && cmd.TexIdx == 3)
+        {
+            EXPECT_TRUE(cmd.TextureIdentityKnown);
+            EXPECT_EQ(cmd.TextureGeneration, 0u);
+            atlas_found = true;
+        }
+        if (cmd.ElemCount && cmd.TexIdx == 9)
+        {
+            EXPECT_TRUE(cmd.TextureIdentityKnown);
+            EXPECT_EQ(cmd.TextureGeneration, 42u);
+            image_found = true;
+        }
+    }
+    EXPECT_TRUE(image_found);
+    EXPECT_TRUE(atlas_found);
 }
 
 TEST_F(ZUIShadowTest, ImageClipCullingPreservesPartialQuadUvsAndRejectsEmptyBounds)

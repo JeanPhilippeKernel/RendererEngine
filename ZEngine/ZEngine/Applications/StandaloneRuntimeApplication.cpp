@@ -873,11 +873,13 @@ namespace ZEngine::Applications
             m_height = ctx->ScreenH;
             ++m_resize_sequence;
         }
-        const auto texture  = RenderPipeline->SceneRenderer->GetFrameOutput();
-        auto*      image    = UI::ZUIBeginColumn(ctx, "##runtime", UI::ZPx(static_cast<float>(ctx->ScreenW)), UI::ZPx(static_cast<float>(ctx->ScreenH)));
-        image->Flags        = image->Flags | UI::ZUI_DrawBackground;
-        image->TextureIndex = texture.Valid() ? static_cast<uint32_t>(texture.Index) : 0xFFFFFFFFu;
-        image->EdgeSoftness = 0.f;
+        const auto texture          = RenderPipeline->SceneRenderer->GetFrameOutput();
+        auto*      image            = UI::ZUIBeginColumn(ctx, "##runtime", UI::ZPx(static_cast<float>(ctx->ScreenW)), UI::ZPx(static_cast<float>(ctx->ScreenH)));
+        image->Flags                = image->Flags | UI::ZUI_DrawBackground;
+        image->TextureIndex         = texture.Valid() ? static_cast<uint32_t>(texture.Index) : 0xFFFFFFFFu;
+        image->TextureGeneration    = texture.Generation;
+        image->TextureIdentityKnown = texture.Valid();
+        image->EdgeSoftness         = 0.f;
         ZUIBoxSetColor(image, 1.f, 1.f, 1.f, texture.Valid() ? 1.f : 0.f);
         UI::ZUIEndColumn(ctx);
     }

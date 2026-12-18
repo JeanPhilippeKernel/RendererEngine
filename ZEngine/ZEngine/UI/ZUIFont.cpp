@@ -1,3 +1,4 @@
+#include <ZEngine/Helpers/UTF8.h>
 // stb_rect_pack is kept for atlas layout; stb_truetype replaced by FreeType.
 #define STB_RECT_PACK_IMPLEMENTATION
 #include <ZEngine/Core/Containers/Array.h>
@@ -25,33 +26,34 @@ using namespace ZEngine::Core::Memory;
 
 namespace ZEngine::UI
 {
-    // Latin-1 C1 control slots hold extra typographic glyphs so byte-based text can reach them
-    // (see ZUI_GLYPH_* in ZUIFont.h).
-    static uint32_t ZUIBakedCodepoint(uint32_t byte_value)
+    // Keep the legacy byte slots used by authored UI labels, and let their
+    // UTF-8 equivalents use the same atlas glyphs.
+    static constexpr struct
     {
-        switch (byte_value)
+        uint32_t Slot      = 0;
+        uint32_t Codepoint = 0;
+    } kExtraGlyphs[] = {
+        {0x90, 0x2212},
+        {0x85, 0x2026},
+        {0x93, 0x201c},
+        {0x94, 0x201d},
+        {0x95, 0x2022},
+        {0x96, 0x2013},
+        {0x97, 0x2014},
+        {0x8f, 0x2191},
+        {0x8e, 0x2193},
+    };
+
+    static uint32_t ZUIBakedCodepoint(uint32_t slot)
+    {
+        for (const auto glyph : kExtraGlyphs)
         {
-            case 0x90:
-                return 0x2212; // typographic minus
-            case 0x85:
-                return 0x2026; // ellipsis
-            case 0x93:
-                return 0x201c; // left double quotation mark
-            case 0x94:
-                return 0x201d; // right double quotation mark
-            case 0x95:
-                return 0x2022; // bullet
-            case 0x96:
-                return 0x2013; // en dash
-            case 0x97:
-                return 0x2014; // em dash
-            case 0x8F:
-                return 0x2191; // up arrow
-            case 0x8E:
-                return 0x2193; // down arrow
-            default:
-                return byte_value;
+            if (glyph.Slot == slot)
+            {
+                return glyph.Codepoint;
+            }
         }
+        return slot;
     }
 
     // Load a bounded file for FreeType/stb's signed-length APIs. No partial reads.
@@ -489,6 +491,38 @@ namespace ZEngine::UI
         return atlas;
     }
 
+    const ZUIGlyph* ZUIReadTextGlyph(const ZUIFont& font, const char* text, uint32_t length, uint32_t& consumed)
+    {
+        uint32_t codepoint = 0;
+        consumed           = static_cast<uint32_t>(Helpers::DecodeUTF8(text, length, codepoint));
+        if (!consumed)
+        {
+            // Existing UI labels also contain standalone atlas bytes.
+            codepoint = static_cast<uint8_t>(*text);
+            consumed  = 1;
+        }
+        if (codepoint > 0xff)
+        {
+            for (const auto glyph : kExtraGlyphs)
+            {
+                if (glyph.Codepoint == codepoint)
+                {
+                    codepoint = glyph.Slot;
+                    break;
+                }
+            }
+        }
+        if (codepoint < font.FirstCodepoint || codepoint - font.FirstCodepoint >= font.GlyphCount)
+        {
+            if (codepoint <= 0xff)
+            {
+                return nullptr;
+            }
+            codepoint = '?';
+        }
+        return codepoint >= font.FirstCodepoint && codepoint - font.FirstCodepoint < font.GlyphCount ? &font.Glyphs[codepoint - font.FirstCodepoint] : nullptr;
+    }
+
     void ZUIMeasureText(const ZUIFont* font, const char* str, uint32_t len, float out_size[2])
     {
         if (!font || !font->Glyphs || !str || len == 0)
@@ -498,13 +532,15 @@ namespace ZEngine::UI
         }
 
         float width = 0.f;
-        for (uint32_t i = 0; i < len; ++i)
+        for (uint32_t i = 0; i < len;)
         {
-            uint32_t cp  = (uint8_t) str[i];
-            uint32_t idx = cp - font->FirstCodepoint;
-            if (cp < font->FirstCodepoint || idx >= font->GlyphCount)
-                continue;
-            width += font->Glyphs[idx].AdvanceX;
+            uint32_t    consumed  = 0;
+            const auto* glyph     = ZUIReadTextGlyph(*font, str + i, len - i, consumed);
+            i                    += consumed;
+            if (glyph)
+            {
+                width += glyph->AdvanceX;
+            }
         }
         out_size[0] = width * font->FontScale;
         out_size[1] = font->LineHeight * font->FontScale;

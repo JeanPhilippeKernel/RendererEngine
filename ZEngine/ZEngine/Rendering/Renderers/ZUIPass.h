@@ -12,14 +12,17 @@ namespace ZEngine::UI
 
 namespace ZEngine::Rendering::Renderers
 {
+    struct ZUIDrawBatch;
+    using ZUIDrawBatchFn = void (*)(void* context, const ZUIDrawBatch& batch);
+
     /// @brief Frame-local draw data consumed by ZUIPass.
     struct ZUIRenderPayload
     {
         UI::ZUIDrawVtx*     Vtx          = nullptr;
-        uint32_t            VtxCount     = 0;
         uint16_t*           Idx          = nullptr;
-        uint32_t            IdxCount     = 0;
         UI::ZUIDrawListCmd* Cmds         = nullptr;
+        uint32_t            VtxCount     = 0;
+        uint32_t            IdxCount     = 0;
         uint32_t            CmdCount     = 0;
         /// @brief NDC scale: 2 / logical UI extent.
         float               Scale[2]     = {};
@@ -28,6 +31,8 @@ namespace ZEngine::Rendering::Renderers
 
         /// @brief Projects a logical clip rectangle into the actual render target.
         VkRect2D            GetScissorRect(const UI::ZUIDrawListCmd& cmd, VkExtent2D render_extent) const;
+        /// Emits valid batches in draw order, clipped to the uploaded index range.
+        uint32_t            VisitDrawBatches(VkExtent2D render_extent, uint32_t uploaded_index_count, ZUIDrawBatchFn emit, void* context) const;
     };
 
     /// @brief Push-constant layout shared with zui_draw.vert.
@@ -41,6 +46,14 @@ namespace ZEngine::Rendering::Renderers
         uint32_t                    Padding      = 0; ///< Align the GLSL vec4 effect descriptor to offset 32.
         UI::ZUIShadowDrawParams     Shadow       = {};
         UI::ZUIColorFieldDrawParams ColorField   = {};
+    };
+
+    struct ZUIDrawBatch
+    {
+        ZUIDrawPushConstant Push        = {};
+        VkRect2D            Scissor     = {};
+        uint32_t            IndexOffset = 0;
+        uint32_t            IndexCount  = 0;
     };
 
     /// @brief Final graphics pass that uploads and draws the ZUI draw list.
@@ -65,7 +78,7 @@ namespace ZEngine::Rendering::Renderers
         void                       Initialize(Hardwares::VulkanDevicePtr device);
 
         /// @brief Translates the ZUI box tree into a flat draw payload.
-        void                       PreparePayload(UI::ZUIContext* ctx, ZUIRenderPayload* out, Core::Memory::ArenaAllocator* payload_arena);
+        static void                PreparePayload(UI::ZUIContext* ctx, ZUIRenderPayload* out, Core::Memory::ArenaAllocator* payload_arena);
 
         /// @brief Selects the payload recorded by the graph in the current frame.
         void                       SetPayload(const ZUIRenderPayload* payload);
@@ -95,6 +108,7 @@ namespace ZEngine::Rendering::Renderers
         Hardwares::VulkanDevicePtr Device        = nullptr;
         const ZUIRenderPayload*    m_payload     = nullptr;
         bool                       m_initialized = false;
+        uint32_t                   m_frame_index = 0;
         uint32_t                   m_vtx_upload  = 0;
         uint32_t                   m_idx_upload  = 0;
     };

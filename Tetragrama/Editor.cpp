@@ -6,7 +6,10 @@
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/EditorSceneIO.h>
 #include <Tetragrama/Gizmo/GizmoDebugFrame.h>
+#include <Tetragrama/Layers/ZUIWindowHost.h>
+#include <Tetragrama/Panels/PanelHelpers.h>
 #include <Tetragrama/Panels/ZUIPanelManagerComponent.h>
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/CoreEvent.h>
 #include <ZEngine/Core/VFS/Registry/AssetRecord.h>
 #include <ZEngine/ECS/SceneRuntimeCamera.h>
@@ -22,24 +25,1423 @@
 #include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUIIcons.h>
 #include <ZEngine/UI/ZUIInput.h>
+#include <ZEngine/UI/ZUIInteraction.h>
 #include <ZEngine/UI/ZUIKey.h>
 #include <ZEngine/Windows/Events/KeyEvent.h>
+#include <ZEngine/Windows/Events/WindowEvent.h>
+#include <ZEngine/Windows/GLFWRuntime.h>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <new>
+#include <span>
 #include <utility>
+
+using ZEngine::Core::Containers::FixedArray;
 
 using namespace ZEngine;
 using namespace ZEngine::Core::Containers;
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Helpers;
 using namespace Tetragrama::Layers;
+using ZEngine::UI::ZUIDragPayloadKind;
 using PlayAdmissionOutcome = Tetragrama::EditorPlayAdmissionReport::Outcome;
 
 namespace Tetragrama
 {
+    struct EditorFloatingDockHost
+    {
+        ZEngine::Core::Memory::ArenaAllocator Arena                    = {};
+        Editor*                               Owner                    = nullptr;
+        cstring                               PendingTitle             = nullptr;
+        uint64_t                              ObservedWorkAreaRevision = 0;
+        DockWindowGeometry                    RequestedGeometry        = {};
+        DockWindowGeometry                    SavedGeometry            = {};
+        uint32_t                              SourceTab                = ZEngine::UI::kWholePanel;
+        Layers::ZUIWindowHost                 Host                     = {};
+        ZEngine::UI::ZUIContext               Context                  = {};
+        ZEngine::UI::ZUIWorkspaceHostId       HostId                   = {};
+        ZEngine::UI::ZUIWorkspacePanelId      Source                   = {};
+        bool                                  Active                   = false;
+        bool                                  ContextInitialized       = false;
+        bool                                  Shown                    = false;
+        bool                                  Closing                  = false;
+        bool                                  HasRequestedPosition     = false;
+    };
+
+    static ZEngine::UI::ZUIDockNode* FindDockAt(ZEngine::UI::ZUIDockNode* node, float x, float y)
+    {
+        if (!node || x < node->RectMin[0] || y < node->RectMin[1] || x >= node->RectMax[0] || y >= node->RectMax[1])
+        {
+            return nullptr;
+        }
+        if (!node->First)
+        {
+            return node->ContentKey ? node : nullptr;
+        }
+        for (auto* child = node->First; child; child = child->Next)
+        {
+            if (auto* result = FindDockAt(child, x, y))
+            {
+                return result;
+            }
+        }
+        return nullptr;
+    }
+
+    static bool SameDockHost(ZEngine::UI::ZUIWorkspaceHostId first, ZEngine::UI::ZUIWorkspaceHostId second)
+    {
+        return first.Slot == second.Slot && first.Generation == second.Generation;
+    }
+
+    static std::span<const uint64_t> DockSelection(const ZEngine::UI::ZUIWorkspacePanelId& panel, uint32_t tab)
+    {
+        if (tab == ZEngine::UI::kWholePanel)
+        {
+            return {panel.ViewKeys, panel.ViewCount};
+        }
+        if (tab < panel.ViewCount)
+        {
+            return {panel.ViewKeys + tab, 1};
+        }
+        return {};
+    }
+
+    static bool HasDockViews(const ZEngine::UI::ZUIPanelManager* manager)
+    {
+        if (manager)
+        {
+            for (uint32_t i = 0; i < manager->PanelCount; ++i)
+            {
+                if (manager->Panels[i].ViewCount)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void Editor::ProcessDockWindowDrag()
+    {
+        if (!m_panel_manager || !RenderPipeline || !RenderPipeline->ZUICtx || !CurrentWindow)
+        {
+            return;
+        }
+        m_panel_manager->Manager.ExternalDropPreview = {};
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (auto* manager = floating_host && floating_host->Active ? floating_host->Host.DockManager() : nullptr)
+            {
+                manager->ExternalDropPreview = {};
+            }
+        }
+        if (SceneChangePromptState().Visible())
+        {
+            return;
+        }
+#if defined(__linux__)
+        if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+        {
+            return;
+        }
+#endif
+        ProcessWindowDockDrag(m_panel_manager->MainHost, *RenderPipeline->ZUICtx, CurrentWindow->GetNativeWindow());
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && floating_host->Shown && !floating_host->Closing)
+            {
+                ProcessWindowDockDrag(floating_host->HostId, floating_host->Context, floating_host->Host.Window()->GetNativeWindow());
+            }
+        }
+    }
+
+    void Editor::ProcessWindowDockDrag(ZEngine::UI::ZUIWorkspaceHostId host, ZEngine::UI::ZUIContext& context, GLFWwindow* native)
+    {
+        auto&      workspace = m_panel_manager->Workspace;
+        auto*      manager   = workspace.FindHost(host);
+        const bool released  = context.MouseReleased[0];
+        if (!manager || !native || !manager->Drag.Active || !manager->Drag.SrcPanel)
+        {
+            return;
+        }
+        if (context.EscapePressed || (!released && !context.MouseDown[0]))
+        {
+            manager->Drag = {};
+            return;
+        }
+        int    origin_x = 0, origin_y = 0, width = 0, height = 0;
+        double cursor_x = 0, cursor_y = 0;
+        glfwGetWindowSize(native, &width, &height);
+        glfwGetCursorPos(native, &cursor_x, &cursor_y);
+        if (cursor_x >= 0 && cursor_y >= 0 && cursor_x < width && cursor_y < height)
+        {
+            return;
+        }
+        glfwGetWindowPos(native, &origin_x, &origin_y);
+        const double                     screen_x = origin_x + cursor_x;
+        const double                     screen_y = origin_y + cursor_y;
+
+        ZEngine::UI::ZUIWorkspacePanelId source   = {};
+        if (!workspace.CapturePanel(host, manager->Drag.SrcPanel->DockKey, &source))
+        {
+            return;
+        }
+        auto tab = manager->Drag.SrcTabIdx;
+        // Keep hidden tabs with the group if its last visible tab leaves.
+        if (tab < source.ViewCount && !SameDockHost(host, m_panel_manager->MainHost) && std::count(source.ViewVisibility, source.ViewVisibility + source.ViewCount, true) == 1)
+        {
+            tab = ZEngine::UI::kWholePanel;
+        }
+        const auto anchor_tab = tab == ZEngine::UI::kWholePanel ? source.ActiveTab : tab;
+        auto*      view       = anchor_tab < source.ViewCount ? manager->Drag.SrcPanel->Views[anchor_tab] : nullptr;
+        if (released)
+        {
+            manager->Drag = {};
+        }
+        if (!view)
+        {
+            return;
+        }
+
+        struct Destination
+        {
+            ZEngine::UI::ZUIWorkspaceHostId Host    = {};
+            ZEngine::UI::ZUIContext*        Context = nullptr;
+            GLFWwindow*                     Native  = nullptr;
+        };
+        FixedArray<Destination, MaxFloatingDockHosts + 1> destinations = {};
+        size_t                                            count        = 0;
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && floating_host->Shown && !floating_host->Closing && !SameDockHost(host, floating_host->HostId))
+            {
+                destinations[count++] = {floating_host->HostId, &floating_host->Context, floating_host->Host.Window()->GetNativeWindow()};
+            }
+        }
+        if (!SameDockHost(host, m_panel_manager->MainHost))
+        {
+            destinations[count++] = {m_panel_manager->MainHost, RenderPipeline->ZUICtx, CurrentWindow->GetNativeWindow()};
+        }
+        // Prefer the window the platform reports under the pointer. Some platforms
+        // keep hover on the drag owner during capture, so fall back to bounds.
+        for (const bool hovered : {true, false})
+        {
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto& destination = destinations[i];
+                if (!destination.Native || glfwGetWindowAttrib(destination.Native, GLFW_ICONIFIED) || (glfwGetWindowAttrib(destination.Native, GLFW_HOVERED) == GLFW_TRUE) != hovered)
+                {
+                    continue;
+                }
+                int x = 0, y = 0, w = 0, h = 0;
+                glfwGetWindowPos(destination.Native, &x, &y);
+                glfwGetWindowSize(destination.Native, &w, &h);
+                const auto local_x = static_cast<float>(screen_x - x);
+                const auto local_y = static_cast<float>(screen_y - y);
+                if (local_x < 0.f || local_y < 0.f || local_x >= w || local_y >= h)
+                {
+                    continue;
+                }
+                const float ui_x           = local_x * destination.Context->InputScale[0];
+                const float ui_y           = local_y * destination.Context->InputScale[1];
+                auto*       target_manager = workspace.FindHost(destination.Host);
+                if (!target_manager || !target_manager->DockTree || destination.Context->Disabled || destination.Context->ActiveModalKey || destination.Context->PopupStackSize)
+                {
+                    return;
+                }
+                const auto*                     leaf   = FindDockAt(target_manager->DockTree->Root, ui_x, ui_y);
+                ZEngine::UI::ZUIWorkspaceTarget target = {};
+                if (leaf && workspace.CapturePanel(destination.Host, leaf->ContentKey, &target.Panel))
+                {
+                    const float edge_x = std::min((leaf->RectMax[0] - leaf->RectMin[0]) * 0.25f, 80.f);
+                    const float edge_y = std::min((leaf->RectMax[1] - leaf->RectMin[1]) * 0.25f, 80.f);
+                    if (ui_y < leaf->RectMin[1] + 30.f && !target.Panel.IsCentral)
+                    {
+                        target.Zone = ZEngine::UI::ZUIDropZone::Center;
+                    }
+                    else if (ui_x < leaf->RectMin[0] + edge_x)
+                    {
+                        target.Zone = ZEngine::UI::ZUIDropZone::Left;
+                    }
+                    else if (ui_x > leaf->RectMax[0] - edge_x)
+                    {
+                        target.Zone = ZEngine::UI::ZUIDropZone::Right;
+                    }
+                    else if (ui_y < leaf->RectMin[1] + edge_y)
+                    {
+                        target.Zone = ZEngine::UI::ZUIDropZone::Top;
+                    }
+                    else if (ui_y > leaf->RectMax[1] - edge_y)
+                    {
+                        target.Zone = ZEngine::UI::ZUIDropZone::Bottom;
+                    }
+                }
+                else
+                {
+                    const auto* root = target_manager->DockTree->Root;
+                    if (!root || ui_x < root->RectMin[0] || ui_x >= root->RectMax[0] || ui_y < root->RectMin[1] || ui_y >= root->RectMax[1] || !workspace.CaptureEmptyHost(destination.Host, &target.Panel))
+                    {
+                        return;
+                    }
+                }
+                if (released)
+                {
+                    (void) MoveDockSelection(source, tab, target);
+                }
+                else if (workspace.CanMove(source, ZEngine::UI::ZUIDockWorkspace::ViewKey(view), tab == ZEngine::UI::kWholePanel, target) == ZEngine::UI::ZUIWorkspaceMoveResult::Success)
+                {
+                    target_manager->ExternalDropPreview = {target.Panel.DockKey, target.Panel.NodeGeneration, target.Zone};
+                }
+                return;
+            }
+        }
+        if (released)
+        {
+            const int position[] = {static_cast<int>(screen_x), static_cast<int>(screen_y)};
+            (void) QueuePanelDetach(source, tab, view->Title, position);
+        }
+    }
+
+    EditorFloatingDockHost* Editor::FindFreeFloatingDockHost() const
+    {
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && !floating_host->Active && !floating_host->PendingTitle)
+            {
+                return floating_host;
+            }
+        }
+        return nullptr;
+    }
+
+    bool Editor::QueuePanelDetach(const ZEngine::UI::ZUIWorkspacePanelId& source, uint32_t tab, cstring title, const int* position)
+    {
+        auto*      floating_host = FindFreeFloatingDockHost();
+        const auto keys          = DockSelection(source, tab);
+        if (!floating_host || !title || keys.empty())
+        {
+            return false;
+        }
+        for (const auto* window : m_floating_dock_hosts)
+        {
+            if (!window || window->Shown || window->Closing || (!window->PendingTitle && !window->Active))
+            {
+                continue;
+            }
+            const auto queued = DockSelection(window->Source, window->SourceTab);
+            if (std::any_of(keys.begin(), keys.end(), [&](uint64_t key) { return std::find(queued.begin(), queued.end(), key) != queued.end(); }))
+            {
+                return false;
+            }
+        }
+        floating_host->Source       = source;
+        floating_host->SourceTab    = tab;
+        floating_host->PendingTitle = title;
+        if (position)
+        {
+            floating_host->RequestedGeometry.X  = position[0];
+            floating_host->RequestedGeometry.Y  = position[1];
+            floating_host->HasRequestedPosition = true;
+        }
+        return true;
+    }
+
+    bool Editor::CanDetachPanel(cstring title) const
+    {
+        if (!title || !m_panel_manager || !FindFreeFloatingDockHost())
+        {
+            return false;
+        }
+        const auto                            key      = ZEngine::UI::ZUIDockHashName(title);
+        ZEngine::UI::ZUIWorkspaceViewLocation location = {};
+        if (!m_panel_manager->Workspace.FindView(key, &location) || !SameDockHost(location.Host, m_panel_manager->MainHost) || location.PanelHidden)
+        {
+            return false;
+        }
+        const auto* panel = m_panel_manager->Manager.FindPanel(location.DockKey);
+        return panel && panel->Views[location.TabIndex]->Visible;
+    }
+
+    void Editor::RequestDetachPanel(cstring title)
+    {
+        if (!CanDetachPanel(title))
+        {
+            return;
+        }
+        ZEngine::UI::ZUIWorkspaceViewLocation location  = {};
+        ZEngine::UI::ZUIWorkspacePanelId      source    = {};
+        auto&                                 workspace = m_panel_manager->Workspace;
+        if (workspace.FindView(ZEngine::UI::ZUIDockHashName(title), &location) && workspace.CapturePanel(location.Host, location.DockKey, &source))
+        {
+            (void) QueuePanelDetach(source, location.TabIndex, title);
+        }
+    }
+
+    bool Editor::IsPanelDetached(cstring title) const
+    {
+        ZEngine::UI::ZUIWorkspaceViewLocation location = {};
+        return title && m_panel_manager && m_panel_manager->Workspace.FindView(ZEngine::UI::ZUIDockHashName(title), &location) && !SameDockHost(location.Host, m_panel_manager->MainHost);
+    }
+
+    bool Editor::FindPanelWindowMove(cstring title, cstring destination, ZEngine::UI::ZUIWorkspaceViewLocation& source, ZEngine::UI::ZUIWorkspaceViewLocation& target) const
+    {
+        if (!m_panel_manager || !title || !destination)
+        {
+            return false;
+        }
+        const auto  key       = ZEngine::UI::ZUIDockHashName(title);
+        const auto& workspace = m_panel_manager->Workspace;
+        if (!workspace.FindView(key, &source) || !workspace.FindView(ZEngine::UI::ZUIDockHashName(destination), &target) || source.PanelHidden || target.PanelHidden || SameDockHost(source.Host, target.Host) || SameDockHost(target.Host, m_panel_manager->MainHost))
+        {
+            return false;
+        }
+        const auto* source_panel = workspace.FindHost(source.Host)->FindPanel(source.DockKey);
+        const auto* target_panel = workspace.FindHost(target.Host)->FindPanel(target.DockKey);
+        return source_panel->Views[source.TabIndex]->Visible && target_panel->Views[target.TabIndex]->Visible && target_panel->ViewCount < ZEngine::UI::kMaxTabsPerPanel;
+    }
+
+    bool Editor::CanMovePanelToWindow(cstring title, cstring destination) const
+    {
+        ZEngine::UI::ZUIWorkspaceViewLocation source = {};
+        ZEngine::UI::ZUIWorkspaceViewLocation target = {};
+        return FindPanelWindowMove(title, destination, source, target);
+    }
+
+    void Editor::MovePanelToWindow(cstring title, cstring destination)
+    {
+        ZEngine::UI::ZUIWorkspaceViewLocation from = {};
+        ZEngine::UI::ZUIWorkspaceViewLocation to   = {};
+        if (!FindPanelWindowMove(title, destination, from, to))
+        {
+            return;
+        }
+        auto&                            workspace = m_panel_manager->Workspace;
+        ZEngine::UI::ZUIWorkspacePanelId source    = {};
+        ZEngine::UI::ZUIWorkspaceTarget  target    = {};
+        if (workspace.CapturePanel(from.Host, from.DockKey, &source) && workspace.CapturePanel(to.Host, to.DockKey, &target.Panel))
+        {
+            target.InsertAt = to.TabIndex + 1;
+            (void) MoveDockSelection(source, from.TabIndex, target);
+        }
+    }
+
+    void Editor::RefreshLayoutSaveState()
+    {
+        m_panel_manager->Manager.LayoutSaveSuspended = m_persist_workspace || std::any_of(m_dock_return_placements.begin(), m_dock_return_placements.end(), [](const auto& placement) { return placement.ViewKey != 0; });
+    }
+
+    bool Editor::MoveDockSelection(const ZEngine::UI::ZUIWorkspacePanelId& source, uint32_t tab, const ZEngine::UI::ZUIWorkspaceTarget& target)
+    {
+        const auto keys          = DockSelection(source, tab);
+        const bool leaving_main  = SameDockHost(source.Host, m_panel_manager->MainHost);
+        const bool entering_main = SameDockHost(target.Panel.Host, m_panel_manager->MainHost);
+        if (keys.empty())
+        {
+            return false;
+        }
+        auto& workspace = m_panel_manager->Workspace;
+        auto* manager   = workspace.FindHost(source.Host);
+        auto* panel     = manager ? manager->FindPanel(source.DockKey) : nullptr;
+        if (!panel || panel->ViewCount != source.ViewCount)
+        {
+            return false;
+        }
+
+        DockReturnPlacement                                                   origin      = {};
+        const auto                                                            first_tab   = tab == ZEngine::UI::kWholePanel ? 0u : tab;
+        FixedArray<ZEngine::UI::ZUIPanelView*, ZEngine::UI::kMaxTabsPerPanel> moved_views = {};
+        std::copy_n(panel->Views + first_tab, keys.size(), moved_views.begin());
+        if (leaving_main)
+        {
+            const auto free_count = std::count_if(m_dock_return_placements.begin(), m_dock_return_placements.end(), [](const auto& placement) { return !placement.ViewKey; });
+            if (static_cast<size_t>(free_count) < keys.size())
+            {
+                return false;
+            }
+            origin.Dock          = source.DockKey;
+            const auto* leaf     = ZEngine::UI::ZUIDockFindLeaf(manager->DockTree, source.DockKey);
+            const auto* neighbor = leaf ? (leaf->Next ? leaf->Next : leaf->Prev) : nullptr;
+            if (neighbor && leaf->Parent)
+            {
+                const bool before = leaf->Next != nullptr;
+                origin.Zone       = leaf->Parent->SplitAxis == ZEngine::UI::ZUIAxis::X ? (before ? ZEngine::UI::ZUIDropZone::Left : ZEngine::UI::ZUIDropZone::Right) : (before ? ZEngine::UI::ZUIDropZone::Top : ZEngine::UI::ZUIDropZone::Bottom);
+                const float total = leaf->SizePx + neighbor->SizePx;
+                origin.Share      = std::clamp(total > 0.f ? leaf->SizePx / total : leaf->PctOfParent, 0.05f, 0.95f);
+                auto* first       = neighbor;
+                auto* last        = neighbor;
+                while (first->First)
+                {
+                    first = first->First;
+                }
+                while (last->Last)
+                {
+                    last = last->Last;
+                }
+                origin.Neighbor     = first->ContentKey;
+                origin.NeighborLast = first != last ? last->ContentKey : 0;
+            }
+        }
+
+        if (workspace.Move(source, keys.front(), tab == ZEngine::UI::kWholePanel, target) != ZEngine::UI::ZUIWorkspaceMoveResult::Success)
+        {
+            return false;
+        }
+        for (size_t i = 0; i < keys.size(); ++i)
+        {
+            auto* view = moved_views[i];
+            if (leaving_main)
+            {
+                auto free       = std::find_if(m_dock_return_placements.begin(), m_dock_return_placements.end(), [](const auto& placement) { return !placement.ViewKey; });
+                *free           = origin;
+                free->ViewKey   = keys[i];
+                free->Tab       = first_tab + static_cast<uint32_t>(i);
+                free->Closeable = view->Closeable;
+                view->Closeable = false;
+            }
+            else if (entering_main)
+            {
+                auto placement = std::find_if(m_dock_return_placements.begin(), m_dock_return_placements.end(), [key = keys[i]](const auto& entry) { return entry.ViewKey == key; });
+                if (placement != m_dock_return_placements.end())
+                {
+                    view->Closeable = placement->Closeable;
+                    *placement      = {};
+                }
+            }
+        }
+        RefreshViewportOwner();
+        RefreshLayoutSaveState();
+        RetireEmptyFloatingDockHosts();
+        return true;
+    }
+
+    ZEngine::Windows::CoreWindow* Editor::FrameInputWindow() const
+    {
+        return m_viewport_window ? m_viewport_window->Host.Window() : CurrentWindow;
+    }
+
+    ZEngine::UI::ZUIContext* Editor::ViewportContext() const
+    {
+        return m_viewport_window ? &m_viewport_window->Context : RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+    }
+
+    bool Editor::IsDetachedViewportContext(const ZEngine::UI::ZUIContext* context) const
+    {
+        return m_viewport_window && context == &m_viewport_window->Context;
+    }
+
+    bool Editor::IsDetachedViewportLiveResize(const ZEngine::UI::ZUIContext* context) const
+    {
+        return IsDetachedViewportContext(context) && m_viewport_window->Host.IsLiveResizeFrame();
+    }
+
+    void Editor::RefreshViewportOwner()
+    {
+        EditorFloatingDockHost*               next     = nullptr;
+        ZEngine::UI::ZUIWorkspaceViewLocation viewport = {};
+        if (m_panel_manager->Workspace.FindView(ZEngine::UI::ZUIDockHashName("Viewport"), &viewport) && !SameDockHost(viewport.Host, m_panel_manager->MainHost))
+        {
+            for (auto* window : m_floating_dock_hosts)
+            {
+                if (window && window->Active && SameDockHost(window->HostId, viewport.Host))
+                {
+                    next = window;
+                    break;
+                }
+            }
+        }
+        m_panel_manager->viewport.Chromeless = next == nullptr;
+        if (m_viewport_window == next)
+        {
+            return;
+        }
+        m_viewport_window = next;
+        GizmoViewport.Unbind();
+        CancelObjectPick();
+        CancelHoverPick();
+        m_focus_lost_pending = true;
+        if (CameraController)
+        {
+            CameraController->SetInputWindow(FrameInputWindow());
+        }
+        if (auto* engine = Engine::GetContext(); engine && engine->InputManager)
+        {
+            // Drop held keys and the cursor delta belonging to the previous window.
+            engine->InputManager->SetWindowFocused(false);
+        }
+        if (RenderPipeline)
+        {
+            RenderPipeline->SetAuxiliaryViewportEnabled(next != nullptr);
+        }
+    }
+
+    void Editor::RetireEmptyFloatingDockHosts()
+    {
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && floating_host->Shown && !floating_host->Closing && !HasDockViews(floating_host->Host.DockManager()))
+            {
+                floating_host->Closing = true;
+                floating_host->Host.RequestRenderClose();
+            }
+        }
+    }
+
+    void Editor::RequestDockPanelToMain(cstring title)
+    {
+        if (!IsPanelDetached(title))
+        {
+            return;
+        }
+        const auto                            key      = ZEngine::UI::ZUIDockHashName(title);
+        ZEngine::UI::ZUIWorkspaceViewLocation location = {};
+        if (!m_panel_manager->Workspace.FindView(key, &location))
+        {
+            return;
+        }
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && floating_host->Shown && SameDockHost(floating_host->HostId, location.Host))
+            {
+                (void) ReturnFloatingDockPanel(*floating_host, key);
+                return;
+            }
+        }
+    }
+
+    bool Editor::ReturnFloatingDockPanel(EditorFloatingDockHost& window, uint64_t view_key)
+    {
+        auto* manager = window.Host.DockManager();
+        if (!manager)
+        {
+            return true;
+        }
+        auto& workspace = m_panel_manager->Workspace;
+        manager->Drag   = {};
+        // Preserve each group on native close. A menu command returns the named tab.
+        for (uint32_t i = 0; i < manager->PanelCount; ++i)
+        {
+            const auto& panel = manager->Panels[i];
+            if (!panel.ViewCount)
+            {
+                continue;
+            }
+            uint32_t tab = ZEngine::UI::kWholePanel;
+            if (view_key)
+            {
+                ZEngine::UI::ZUIWorkspaceViewLocation location = {};
+                if (!workspace.FindView(view_key, &location) || location.DockKey != panel.DockKey)
+                {
+                    continue;
+                }
+                tab = location.TabIndex;
+            }
+            ZEngine::UI::ZUIWorkspacePanelId source = {};
+            if (!workspace.CapturePanel(window.HostId, panel.DockKey, &source, true))
+            {
+                return false;
+            }
+            if (tab < source.ViewCount && source.ViewVisibility[tab] && std::count(source.ViewVisibility, source.ViewVisibility + source.ViewCount, true) == 1)
+            {
+                tab = ZEngine::UI::kWholePanel;
+            }
+            const auto                      anchor           = source.ViewKeys[tab == ZEngine::UI::kWholePanel ? source.ActiveTab : tab];
+            const bool                      returning_hidden = source.Hidden || (tab < source.ViewCount && !source.ViewVisibility[tab]);
+            const auto                      entry            = std::find_if(m_dock_return_placements.begin(), m_dock_return_placements.end(), [anchor](const auto& placement) { return placement.ViewKey == anchor; });
+            const DockReturnPlacement       origin           = entry != m_dock_return_placements.end() ? *entry : DockReturnPlacement{};
+            ZEngine::UI::ZUIWorkspaceTarget target           = {};
+            if (origin.Dock && workspace.CapturePanel(m_panel_manager->MainHost, origin.Dock, &target.Panel) && !target.Panel.Hidden)
+            {
+                target.InsertAt = origin.Tab;
+            }
+            else
+            {
+                const auto capture_visible = [&](uint64_t key) { return key && workspace.CapturePanel(m_panel_manager->MainHost, key, &target.Panel) && !target.Panel.Hidden; };
+                const bool found_first     = capture_visible(origin.Neighbor);
+                if (found_first && origin.NeighborLast && !returning_hidden && ZEngine::UI::ZUIDockFindLeaf(m_panel_manager->Manager.DockTree, origin.NeighborLast))
+                {
+                    target.SplitLastDockKey = origin.NeighborLast;
+                }
+                else if (!found_first && !capture_visible(origin.NeighborLast))
+                {
+                    target           = {};
+                    const auto& main = m_panel_manager->Manager;
+                    for (uint32_t index = 0; index < main.PanelCount; ++index)
+                    {
+                        const auto& candidate = main.Panels[index];
+                        if (!candidate.Hidden && candidate.ViewCount && workspace.CapturePanel(m_panel_manager->MainHost, candidate.DockKey, &target.Panel))
+                        {
+                            break;
+                        }
+                    }
+                }
+                if (target.Panel.DockKey)
+                {
+                    target.Zone       = returning_hidden ? ZEngine::UI::ZUIDropZone::Center : origin.Zone;
+                    target.SplitShare = origin.Share;
+                }
+                else if (!workspace.CaptureEmptyHost(m_panel_manager->MainHost, &target.Panel))
+                {
+                    return false;
+                }
+            }
+            target.RestoreHiddenTabs = returning_hidden;
+            if (!MoveDockSelection(source, tab, target))
+            {
+                return false;
+            }
+            if (target.Zone != ZEngine::UI::ZUIDropZone::Center)
+            {
+                ZEngine::UI::ZUIWorkspaceViewLocation restored = {};
+                if (workspace.FindView(anchor, &restored))
+                {
+                    // Other detached tabs and neighboring splits may still refer
+                    // to the old dock key. It now belongs to the restored leaf.
+                    for (auto& placement : m_dock_return_placements)
+                    {
+                        if (!placement.ViewKey || !origin.Dock)
+                        {
+                            continue;
+                        }
+                        if (placement.Dock == origin.Dock)
+                        {
+                            placement.Dock = restored.DockKey;
+                        }
+                        if (placement.Neighbor == origin.Dock)
+                        {
+                            placement.Neighbor = restored.DockKey;
+                        }
+                        if (placement.NeighborLast == origin.Dock)
+                        {
+                            placement.NeighborLast = restored.DockKey;
+                        }
+                    }
+                }
+            }
+            if (view_key)
+            {
+                return true;
+            }
+        }
+        return !HasDockViews(manager);
+    }
+
+    static bool SupportsWindowPosition()
+    {
+#if defined(__linux__)
+        return glfwGetPlatform() != GLFW_PLATFORM_WAYLAND;
+#else
+        return true;
+#endif
+    }
+
+    bool Editor::RevealAssetImporter(bool focus)
+    {
+        if (!m_panel_manager)
+        {
+            return false;
+        }
+        ZEngine::UI::ZUIWorkspaceViewLocation location  = {};
+        auto&                                 workspace = m_panel_manager->Workspace;
+        const auto*                           title     = m_panel_manager->importer.Title;
+        if (!workspace.FindView(ZEngine::UI::ZUIDockHashName(title), &location))
+        {
+            return false;
+        }
+        auto* manager = workspace.FindHost(location.Host);
+        manager->SetPanelVisible(title, true, true);
+        if (!focus || !SupportsWindowPosition())
+        {
+            return true;
+        }
+        auto* window = SameDockHost(location.Host, m_panel_manager->MainHost) ? CurrentWindow : nullptr;
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && floating_host->Shown && !floating_host->Closing && SameDockHost(location.Host, floating_host->HostId))
+            {
+                window = floating_host->Host.Window();
+                break;
+            }
+        }
+        if (auto* native = window ? window->GetNativeWindow() : nullptr; native && !glfwGetWindowAttrib(native, GLFW_FOCUSED))
+        {
+            glfwFocusWindow(native);
+        }
+        return true;
+    }
+
+    bool Editor::HandleViewportDrop(cstring path, ZEngine::UI::ZUIDragPayloadKind kind)
+    {
+        if (!path || !path[0] || kind == ZEngine::UI::ZUIDragPayloadKind::Opaque)
+        {
+            return false;
+        }
+
+        ZEngine::Core::VFS::VFSPath logical = {};
+        std::string_view            name{};
+        if (kind == ZEngine::UI::ZUIDragPayloadKind::VFSPath)
+        {
+            const auto parsed = ZEngine::Core::VFS::VFSPath::Parse(path);
+            if (parsed.Failed())
+            {
+                return false;
+            }
+            logical             = parsed.Value();
+            const auto filename = logical.Filename();
+            name                = {filename.Data, filename.Length};
+        }
+        else
+        {
+            const std::string_view native = path;
+#if defined(_WIN32)
+            const auto separator = native.find_last_of("/\\");
+#else
+            const auto separator = native.find_last_of('/');
+#endif
+            name = separator == std::string_view::npos ? native : native.substr(separator + 1);
+        }
+
+        const auto dot = name.rfind('.');
+        if (dot == std::string_view::npos)
+        {
+            return false;
+        }
+        const auto extension     = name.substr(dot);
+        char       lowercase[12] = {};
+        if (extension.size() >= sizeof(lowercase))
+        {
+            return false;
+        }
+        for (size_t i = 0; i < extension.size(); ++i)
+        {
+            const char c = extension[i];
+            lowercase[i] = c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+        }
+        if (kind == ZEngine::UI::ZUIDragPayloadKind::VFSPath && secure_strcmp(lowercase, ".zescene") == 0)
+        {
+            return RequestSceneOpen(logical, Session.SceneEpoch());
+        }
+        if (kind == ZEngine::UI::ZUIDragPayloadKind::VFSPath && secure_strcmp(lowercase, ".zemesh") == 0)
+        {
+            return RequestMeshDrop(logical, Session.SceneEpoch());
+        }
+        if (Configuration && (secure_strcmp(lowercase, ".glb") == 0 || secure_strcmp(lowercase, ".gltf") == 0 || secure_strcmp(lowercase, ".fbx") == 0 || secure_strcmp(lowercase, ".obj") == 0))
+        {
+            auto* engine = Engine::GetContext();
+            auto& cfg    = *Configuration;
+            if (Panels::ResolveDroppedFile(path, kind, cfg.WorkingSpacePath.c_str(), engine ? engine->EngineAssetsNativeRoot : nullptr, cfg.PendingImportPath, sizeof(cfg.PendingImportPath)))
+            {
+                secure_strncpy(cfg.PendingImportName, sizeof(cfg.PendingImportName), name.data(), std::min(name.size(), sizeof(cfg.PendingImportName) - 1));
+                cfg.ShowImporter       = true;
+                cfg.PendingImportEpoch = Session.SceneEpoch();
+                cfg.FocusImporter      = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Editor::ProcessNativeViewportDrop(const ZEngine::Core::CoreEvent& event, ZEngine::UI::ZUIContext* context)
+    {
+        if (event.GetType() != Core::EventType::WindowFilesDropped || !context || context != ViewportContext() || !context->ViewportInputKey || SceneChangePromptState().Visible())
+        {
+            return;
+        }
+        const auto& drop      = static_cast<const ZEngine::Windows::Events::WindowFilesDroppedEvent&>(event);
+        const float pointer[] = {static_cast<float>(drop.X) * context->InputScale[0], static_cast<float>(drop.Y) * context->InputScale[1]};
+        const auto  query     = ZEngine::UI::ZUIQueryPointer(context, pointer);
+        if (query.BlocksDrop || !query.HotBox || query.HotBox->Key != context->ViewportInputKey)
+        {
+            return;
+        }
+        // The importer presents one confirmation, so accept the first supported file.
+        for (cstring path : drop.Paths)
+        {
+            if (HandleViewportDrop(path, ZEngine::UI::ZUIDragPayloadKind::NativePath))
+            {
+                break;
+            }
+        }
+    }
+
+    void Editor::ProcessCrossWindowViewportDrop()
+    {
+        if (!CurrentWindow || !RenderPipeline || !RenderPipeline->ZUICtx || !SupportsWindowPosition() || SceneChangePromptState().Visible())
+        {
+            return;
+        }
+        auto* context         = ViewportContext();
+        auto* viewport_window = FrameInputWindow();
+        auto* destination     = viewport_window ? viewport_window->GetNativeWindow() : nullptr;
+        if (!destination || !context || !context->ViewportInputKey || glfwGetWindowAttrib(destination, GLFW_ICONIFIED))
+        {
+            return;
+        }
+        const auto deliver = [&](ZEngine::UI::ZUIContext& drag, GLFWwindow* source) {
+            if (!source || source == destination || !drag.DragSourceKey || !drag.MouseReleased[0] || drag.DragPayloadKind != ZEngine::UI::ZUIDragPayloadKind::VFSPath || !drag.DragPayloadLen || drag.DragPayloadLen >= sizeof(drag.DragPayload) || drag.DragPayload[drag.DragPayloadLen] != '\0' || drag.InputScale[0] <= 0.f || drag.InputScale[1] <= 0.f)
+            {
+                return false;
+            }
+            const float x     = drag.MouseReleasePos[0][0] / drag.InputScale[0];
+            const float y     = drag.MouseReleasePos[0][1] / drag.InputScale[1];
+            int         width = 0, height = 0;
+            glfwGetWindowSize(source, &width, &height);
+            if (x >= 0 && y >= 0 && x < width && y < height)
+            {
+                return false;
+            }
+            // Screen-coordinate bounds also contain points covered by another window.
+            if (glfwGetWindowAttrib(destination, GLFW_HOVERED) == GLFW_TRUE)
+            {
+                int source_x = 0, source_y = 0, target_x = 0, target_y = 0;
+                glfwGetWindowPos(source, &source_x, &source_y);
+                glfwGetWindowPos(destination, &target_x, &target_y);
+                const float point[] = {
+                    (static_cast<float>(source_x) - target_x + x) * context->InputScale[0],
+                    (static_cast<float>(source_y) - target_y + y) * context->InputScale[1],
+                };
+                const auto query = ZEngine::UI::ZUIQueryPointer(context, point);
+                if (!query.BlocksDrop && query.HotBox && query.HotBox->Key == context->ViewportInputKey)
+                {
+                    HandleViewportDrop(drag.DragPayload, drag.DragPayloadKind);
+                }
+            }
+            // The source UI can retain the release while its overlay is backed up.
+            // Consume it even if the window under the pointer refused the drop.
+            drag.DragSourceKey   = 0;
+            drag.DragPayloadLen  = 0;
+            drag.DragPayload[0]  = '\0';
+            drag.DragPayloadKind = ZEngine::UI::ZUIDragPayloadKind::Opaque;
+            return true;
+        };
+        if (deliver(*RenderPipeline->ZUICtx, CurrentWindow->GetNativeWindow()))
+        {
+            return;
+        }
+        for (auto* window : m_floating_dock_hosts)
+        {
+            if (window && window->Shown && !window->Closing && deliver(window->Context, window->Host.Window()->GetNativeWindow()))
+            {
+                return;
+            }
+        }
+    }
+
+    void Editor::OnFloatingDockHostEvent(ZEngine::Core::CoreEvent& event, void* context)
+    {
+        auto& window = *static_cast<EditorFloatingDockHost*>(context);
+        auto& editor = *window.Owner;
+        if (!editor.SceneChangePromptState().Visible())
+        {
+            editor.ProcessEditorKeyEvent(event, &window.Context);
+            if (window.Shown && !window.Closing)
+            {
+                editor.ProcessNativeViewportDrop(event, &window.Context);
+            }
+        }
+        if (editor.m_viewport_window != &window)
+        {
+            return;
+        }
+        const auto type = event.GetType();
+        if (type == Core::EventType::WindowFocusLost || type == Core::EventType::WindowMinimized)
+        {
+            editor.m_focus_lost_pending = true;
+        }
+        if (type == Core::EventType::WindowResized || type == Core::EventType::WindowMinimized)
+        {
+            editor.GizmoViewport.Unbind();
+        }
+    }
+
+    void Editor::RefreshDockMonitorWorkAreas()
+    {
+        if (!SupportsWindowPosition())
+        {
+            return;
+        }
+        const auto revision = Windows::GLFWRuntime::MonitorConnectionRevision();
+        const auto now      = std::chrono::steady_clock::now();
+        if (revision == m_monitor_connection_revision && now < m_next_work_area_check)
+        {
+            return;
+        }
+        m_monitor_connection_revision = revision;
+        m_next_work_area_check        = now + std::chrono::milliseconds(500);
+
+        // GLFW reports connection changes, but a mode change, rearrangement
+        // or taskbar move can change work areas without a monitor callback.
+        int    count                  = 0;
+        auto** monitors               = glfwGetMonitors(&count);
+        m_dock_work_area_scratch.clear();
+        for (int i = 0; i < count; ++i)
+        {
+            DockWindowGeometry area = {};
+            glfwGetMonitorWorkarea(monitors[i], &area.X, &area.Y, &area.Width, &area.Height);
+            if (area.Width > 0 && area.Height > 0)
+            {
+                m_dock_work_area_scratch.push_back(area);
+            }
+        }
+        if (m_dock_work_area_scratch != m_dock_work_areas)
+        {
+            m_dock_work_area_scratch.swap(m_dock_work_areas);
+            ++m_dock_work_area_revision;
+        }
+    }
+
+    static DockWindowGeometry ReadWindowGeometry(EditorFloatingDockHost& window)
+    {
+        auto* native   = window.Host.Window()->GetNativeWindow();
+        auto  geometry = window.RequestedGeometry;
+        if (!glfwGetWindowAttrib(native, GLFW_ICONIFIED))
+        {
+            glfwGetWindowSize(native, &geometry.Width, &geometry.Height);
+            if (SupportsWindowPosition())
+            {
+                glfwGetWindowPos(native, &geometry.X, &geometry.Y);
+            }
+            if (geometry.Width > 0 && geometry.Height > 0)
+            {
+                window.RequestedGeometry = geometry;
+            }
+        }
+        return window.RequestedGeometry;
+    }
+
+    bool Editor::CreateFloatingDockHost(EditorFloatingDockHost& window, cstring title, DockWindowGeometry geometry, bool set_position)
+    {
+        geometry.Width  = geometry.Width ? geometry.Width : 900;
+        geometry.Height = geometry.Height ? geometry.Height : 650;
+        if (set_position)
+        {
+            RefreshDockMonitorWorkAreas();
+            geometry = FitDockWindowToWorkAreas(geometry, {.Top = 36}, m_dock_work_areas, false);
+        }
+        window.Arena.Initialize(ZMega(56), 0, "Editor/FloatingDockHost");
+        if (!window.Arena.m_memory)
+        {
+            return false;
+        }
+
+        ZEngine::UI::ZUIContextInit(&window.Context, &window.Arena, ZMega(16), ZMega(1), 4096, 8192);
+        window.ContextInitialized = true;
+        if (auto* main = RenderPipeline->ZUICtx)
+        {
+            window.Context.Atlas = main->Atlas;
+            window.Context.Style = main->Style;
+            window.Context.Theme = main->Theme;
+        }
+        ZEngine::Windows::WindowConfiguration config = {};
+        config.Width                                 = geometry.Width;
+        config.Height                                = geometry.Height;
+        config.Maximize                              = false;
+        VkSurfaceKHR surface                         = VK_NULL_HANDLE;
+        auto&        host                            = window.Host;
+        window.Active                                = true;
+        if (!config.Title.try_init(&window.Arena, title) || !host.Initialize(&window.Arena, this, &window.Context, config) || !host.AttachWorkspace(&m_panel_manager->Workspace, &window.HostId) || !host.ConfigureOverlayStorage(&window.Arena, ZMega(9)) || host.CreateSurface(RenderPipeline->Device->Instance, &surface) != VK_SUCCESS)
+        {
+            (void) DestroyFloatingDockHost(window);
+            return false;
+        }
+        window.Owner = this;
+        host.SetEventCallback(&OnFloatingDockHostEvent, &window);
+        window.RequestedGeometry        = geometry;
+        window.SavedGeometry            = {};
+        window.ObservedWorkAreaRevision = 0;
+        if (set_position && SupportsWindowPosition())
+        {
+            glfwSetWindowPos(host.Window()->GetNativeWindow(), geometry.X, geometry.Y);
+        }
+        return true;
+    }
+
+    bool Editor::DestroyFloatingDockHost(EditorFloatingDockHost& window)
+    {
+        auto& host = window.Host;
+        if (!host.DetachWorkspace())
+        {
+            return false;
+        }
+        host.RetireSurface();
+        if (!host.TryShutdown())
+        {
+            return false;
+        }
+        if (window.ContextInitialized)
+        {
+            ZEngine::UI::ZUIContextDestroy(&window.Context);
+            std::destroy_at(&window.Context);
+            std::construct_at(&window.Context);
+            window.ContextInitialized = false;
+        }
+        window.Arena.Shutdown();
+        window.RequestedGeometry = {};
+        window.Active            = false;
+        window.Shown             = false;
+        window.Closing           = false;
+        return true;
+    }
+
+    void Editor::PumpFloatingDockHost(EditorFloatingDockHost& window)
+    {
+        auto* floating_host = &window;
+        if (!m_panel_manager || !RenderPipeline || !RenderPipeline->Device)
+        {
+            return;
+        }
+        auto& host = floating_host->Host;
+        if (!floating_host->Active && floating_host->PendingTitle)
+        {
+            cstring    title              = std::exchange(floating_host->PendingTitle, nullptr);
+            const bool position_requested = std::exchange(floating_host->HasRequestedPosition, false);
+            if (!CreateFloatingDockHost(window, title, window.RequestedGeometry, position_requested) || !host.StartRendering())
+            {
+                if (window.Active)
+                {
+                    (void) DestroyFloatingDockHost(window);
+                }
+                ZENGINE_CORE_ERROR("[Editor] Could not create the detached window")
+                return;
+            }
+        }
+        if (!floating_host->Active)
+        {
+            return;
+        }
+        const auto state = host.GetRenderState();
+        if (state == Layers::ZUIWindowHost::RenderState::Ready && !floating_host->Shown && !floating_host->Closing)
+        {
+            ZEngine::UI::ZUIWorkspaceTarget target = {};
+            if (!HasDockViews(host.DockManager()) && (!m_panel_manager->Workspace.CaptureEmptyHost(floating_host->HostId, &target.Panel) || !MoveDockSelection(floating_host->Source, floating_host->SourceTab, target)))
+            {
+                floating_host->Closing = true;
+                host.RequestRenderClose();
+                return;
+            }
+            floating_host->Shown = true;
+            if (!host.Show())
+            {
+                (void) ReturnFloatingDockPanel(*floating_host);
+                floating_host->Closing = true;
+                host.RequestRenderClose();
+                return;
+            }
+        }
+        if (floating_host->Shown && !floating_host->Closing && !host.CloseRequested() && SupportsWindowPosition())
+        {
+            RefreshDockMonitorWorkAreas();
+            if (floating_host->ObservedWorkAreaRevision != m_dock_work_area_revision && !m_dock_work_areas.empty() && !host.Window()->IsMinimized())
+            {
+                floating_host->ObservedWorkAreaRevision = m_dock_work_area_revision;
+                auto*            native                 = host.Window()->GetNativeWindow();
+                const auto       current                = ReadWindowGeometry(window);
+                DockWindowInsets frame                  = {};
+                glfwGetWindowFrameSize(native, &frame.Left, &frame.Top, &frame.Right, &frame.Bottom);
+                const auto reachable = FitDockWindowToWorkAreas(current, frame, m_dock_work_areas, true);
+                if (reachable != current)
+                {
+                    glfwSetWindowPos(native, reachable.X, reachable.Y);
+                    if (reachable.Width != current.Width || reachable.Height != current.Height)
+                    {
+                        glfwSetWindowSize(native, reachable.Width, reachable.Height);
+                    }
+                }
+            }
+        }
+        if (host.CloseRequested())
+        {
+            if (ReturnFloatingDockPanel(*floating_host))
+            {
+                floating_host->Closing = true;
+                host.RequestRenderClose();
+            }
+            host.ClearCloseRequest();
+        }
+        if (state == Layers::ZUIWindowHost::RenderState::Closed || state == Layers::ZUIWindowHost::RenderState::Failed)
+        {
+            if (ReturnFloatingDockPanel(window))
+            {
+                (void) DestroyFloatingDockHost(window);
+            }
+        }
+    }
+
+    bool Editor::HasVisibleDetachedViewport() const
+    {
+        auto* window = m_viewport_window;
+        return window && window->Shown && !window->Closing && window->Host.GetRenderState() == Layers::ZUIWindowHost::RenderState::Ready && !window->Host.Window()->IsMinimized();
+    }
+
+    void Editor::RenderAuxiliaryWindows()
+    {
+        if (!RenderPipeline)
+        {
+            return;
+        }
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host)
+            {
+                floating_host->Host.RenderTick(RenderPipeline->Device, RenderPipeline->ZUIRenderPass);
+            }
+        }
+    }
+
+    bool Editor::ShutdownAuxiliaryWindows()
+    {
+        if (!RenderPipeline)
+        {
+            return true;
+        }
+        bool all_retired = true;
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (!floating_host)
+            {
+                continue;
+            }
+            auto&      host  = floating_host->Host;
+            const auto state = host.GetRenderState();
+            if (state == Layers::ZUIWindowHost::RenderState::Idle || state == Layers::ZUIWindowHost::RenderState::Closed || state == Layers::ZUIWindowHost::RenderState::Failed)
+            {
+                continue;
+            }
+            host.RequestRenderClose();
+            host.RenderTick(RenderPipeline->Device, RenderPipeline->ZUIRenderPass);
+            const auto retired  = host.GetRenderState();
+            all_retired        &= retired == Layers::ZUIWindowHost::RenderState::Closed || retired == Layers::ZUIWindowHost::RenderState::Failed;
+        }
+        return all_retired;
+    }
+
+    void Editor::RestoreDockWorkspace()
+    {
+        auto* engine = Engine::GetContext();
+        if (!m_panel_manager || !engine || !engine->VFS || !EditorDockLayout::Available(*engine->VFS))
+        {
+            return;
+        }
+        m_persist_workspace = true;
+        RefreshLayoutSaveState();
+        auto&                      panels  = *m_panel_manager;
+        ZEngine::UI::ZUIPanelView* views[] = {&panels.hierarchy, &panels.viewport, &panels.inspector, &panels.output, &panels.project, &panels.profiler, &panels.importer};
+        EditorDockLayout           layout  = {};
+        if (!layout.Read(*engine->VFS, views))
+        {
+            return;
+        }
+
+        const auto prepared = [&]() {
+            // Destroy this array first on failure, while the node pools still live.
+            FixedArray<PreparedDockHost, MaxFloatingDockHosts + 1> staging = {};
+            if (!staging[0].Prepare(panels.Manager, layout.Hosts[0], views))
+            {
+                return false;
+            }
+            for (uint32_t i = 1; i < layout.HostCount; ++i)
+            {
+                auto*       floating_host = m_floating_dock_hosts[i - 1];
+                const auto& host          = layout.Hosts[i];
+                const auto  visible_panel = std::find_if(host.Panels.begin(), host.Panels.begin() + host.PanelCount, [](const auto& panel) { return !panel.Hidden; });
+                if (visible_panel == host.Panels.begin() + host.PanelCount)
+                {
+                    return false;
+                }
+                const auto key    = visible_panel->Tabs[visible_panel->Active].View;
+                const auto active = std::find_if(std::begin(views), std::end(views), [key](const auto* view) { return ZEngine::UI::ZUIDockWorkspace::ViewKey(view) == key; });
+                if (!floating_host || active == std::end(views) || !RenderPipeline || !RenderPipeline->Device || !CreateFloatingDockHost(*floating_host, (*active)->Title, host.Geometry, true) || !staging[i].Prepare(*floating_host->Host.DockManager(), host, views))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t i = 0; i < layout.HostCount; ++i)
+            {
+                staging[i].Apply();
+            }
+            return true;
+        }();
+        if (!prepared)
+        {
+            for (auto* floating_host : m_floating_dock_hosts)
+            {
+                if (floating_host && floating_host->Active)
+                {
+                    (void) DestroyFloatingDockHost(*floating_host);
+                }
+            }
+            return;
+        }
+
+        m_dock_return_placements = layout.ReturnPlacements;
+        for (auto* view : views)
+        {
+            const auto key = ZEngine::UI::ZUIDockWorkspace::ViewKey(view);
+            if (std::any_of(m_dock_return_placements.begin(), m_dock_return_placements.end(), [key](const auto& placement) { return placement.ViewKey == key; }))
+            {
+                view->Closeable = false;
+            }
+        }
+        for (uint32_t i = 1; i < layout.HostCount; ++i)
+        {
+            auto& floating_host = *m_floating_dock_hosts[i - 1];
+            if (!floating_host.Host.StartRendering())
+            {
+                if (ReturnFloatingDockPanel(floating_host))
+                {
+                    (void) DestroyFloatingDockHost(floating_host);
+                }
+            }
+        }
+        RefreshViewportOwner();
+    }
+
+    void Editor::SaveDockWorkspace(float dt, bool force)
+    {
+        if (!m_persist_workspace || !m_panel_manager)
+        {
+            return;
+        }
+        m_workspace_save_delay = std::max(0.f, m_workspace_save_delay - dt);
+        if (!force && m_workspace_save_delay > 0.f)
+        {
+            return;
+        }
+        auto& main = m_panel_manager->Manager;
+        if (main.PendingCloseCount)
+        {
+            return;
+        }
+        bool dirty = main.LayoutDirty;
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            auto* manager = floating_host && floating_host->Active ? floating_host->Host.DockManager() : nullptr;
+            if (!HasDockViews(manager))
+            {
+                continue;
+            }
+            if (manager->PendingCloseCount)
+            {
+                return;
+            }
+            const auto geometry  = ReadWindowGeometry(*floating_host);
+            dirty               |= manager->LayoutDirty || geometry != floating_host->SavedGeometry;
+        }
+        if (!dirty)
+        {
+            return;
+        }
+        auto* engine = Engine::GetContext();
+        if (!engine || !engine->VFS)
+        {
+            return;
+        }
+        m_workspace_save_delay  = 0.5f;
+        EditorDockLayout layout = {};
+        if (!CaptureDockHost(main, layout.Hosts[layout.HostCount++]))
+        {
+            return;
+        }
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            auto* manager = floating_host && floating_host->Active ? floating_host->Host.DockManager() : nullptr;
+            if (HasDockViews(manager))
+            {
+                auto& host    = layout.Hosts[layout.HostCount++];
+                host.Geometry = floating_host->RequestedGeometry;
+                if (!CaptureDockHost(*manager, host))
+                {
+                    return;
+                }
+            }
+        }
+        layout.ReturnPlacements = m_dock_return_placements;
+        if (layout.Write(*engine->VFS))
+        {
+            main.LayoutDirty = false;
+            for (auto* floating_host : m_floating_dock_hosts)
+            {
+                if (auto* manager = floating_host && floating_host->Active ? floating_host->Host.DockManager() : nullptr)
+                {
+                    manager->LayoutDirty         = false;
+                    floating_host->SavedGeometry = floating_host->RequestedGeometry;
+                }
+            }
+        }
+        else
+        {
+            m_workspace_save_delay = 5.f;
+            ZENGINE_CORE_WARN("[Editor] Could not save the dock workspace")
+        }
+    }
+
+    void Editor::ResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager)
+    {
+        if (!m_panel_manager || &m_panel_manager->Manager != &manager)
+        {
+            manager.ResetLayout();
+            return;
+        }
+        m_panel_manager->Manager.Drag = {};
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (!floating_host)
+            {
+                continue;
+            }
+            floating_host->PendingTitle         = nullptr;
+            floating_host->HasRequestedPosition = false;
+            if (floating_host->Active)
+            {
+                if (!ReturnFloatingDockPanel(*floating_host))
+                {
+                    return;
+                }
+                floating_host->Closing = true;
+                floating_host->Host.RequestRenderClose();
+            }
+        }
+        m_panel_manager->RestoreDefaultLayout();
+        SaveDockWorkspace(0.f, true);
+    }
+
+    void Editor::FinishFloatingDockHosts()
+    {
+        SaveDockWorkspace(0.f, true);
+        if (m_panel_manager)
+        {
+            m_panel_manager->Manager.Drag              = {};
+            m_panel_manager->Manager.PendingCloseCount = 0;
+        }
+        for (auto*& floating_host : m_floating_dock_hosts)
+        {
+            if (!floating_host)
+            {
+                continue;
+            }
+            if (floating_host->Active)
+            {
+                const bool returned = ReturnFloatingDockPanel(*floating_host);
+                const bool closed   = returned && DestroyFloatingDockHost(*floating_host);
+                ZENGINE_VALIDATE_ASSERT(closed, "Detached windows must retire before editor shutdown")
+            }
+            delete floating_host;
+            floating_host = nullptr;
+        }
+        if (m_panel_manager && !m_persist_workspace)
+        {
+            auto& manager = m_panel_manager->Manager;
+            if (manager.LayoutDirty && manager.LayoutPath[0] && !manager.LayoutSaveSuspended)
+            {
+                ZEngine::UI::ZUIDockSave(&manager, manager.LayoutPath);
+                manager.LayoutDirty = false;
+            }
+        }
+    }
+
     bool Editor::BeginObjectPick(void* context)
     {
         if (!context)
@@ -469,6 +1871,11 @@ namespace Tetragrama
         // It owns the dock tree, tab bars, and all panel views.
         auto* pm = ZPushStructCtor<Tetragrama::Panels::ZUIPanelManagerComponent>(&EditorArena);
         pm->Initialize(ZUIUILayer, "PanelManager");
+        m_panel_manager = pm;
+        for (auto*& floating_host : m_floating_dock_hosts)
+        {
+            floating_host = new (std::nothrow) EditorFloatingDockHost{};
+        }
         AssetThumbnails = &pm->thumbnails;
         AssetImporter   = &pm->importer;
         ContentBrowser  = &pm->project;
@@ -635,6 +2042,8 @@ namespace Tetragrama
             }
         }
 
+        RestoreDockWorkspace();
+
         // Scene instance creation is handled directly in SceneViewportUIComponent::OnDrop
         // via ImportCoordinator::Enqueue's returned UUID — no callback needed here.
     }
@@ -662,16 +2071,23 @@ namespace Tetragrama
             }
         }
 
-        if (e.GetType() == Core::EventType::WindowResized || e.GetType() == Core::EventType::WindowMinimized)
+        if (!m_viewport_window && (e.GetType() == Core::EventType::WindowResized || e.GetType() == Core::EventType::WindowMinimized))
         {
             GizmoViewport.Unbind(); // retained layout is no longer valid after resize or minimization
         }
 
-        if (e.GetType() == ZEngine::Windows::Events::KeyPressedEvent::GetStaticType())
+        auto* context = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+        ProcessEditorKeyEvent(e, context);
+        ProcessNativeViewportDrop(e, context);
+        OnEvent(e);
+    }
+
+    void Editor::ProcessEditorKeyEvent(const ZEngine::Core::CoreEvent& event, ZEngine::UI::ZUIContext* ctx)
+    {
+        if (event.GetType() == ZEngine::Windows::Events::KeyPressedEvent::GetStaticType())
         {
-            const auto& key     = static_cast<const ZEngine::Windows::Events::KeyPressedEvent&>(e);
+            const auto& key     = static_cast<const ZEngine::Windows::Events::KeyPressedEvent&>(event);
             const int   keycode = static_cast<int>(key.GetKeyCode());
-            auto*       ctx     = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
             // Consume each scene-history edge after the UI modifier adapter,
             // not a pair of boolean flags on the next update. Counts, ordering
             // and ownership must survive an arbitrarily backpressured overlay.
@@ -705,11 +2121,12 @@ namespace Tetragrama
                         shortcut = ZEngine::UI::ZUIKey::R;
                         break;
                 }
-                (void) ProcessGizmoShortcut(ctx, shortcut);
+                if (ctx == ViewportContext())
+                {
+                    (void) ProcessGizmoShortcut(ctx, shortcut);
+                }
             }
         }
-
-        OnEvent(e);
     }
 
     bool Editor::BeginPlayCapture(ZEngine::EngineContext& engine, ZEngine::ECS::SceneDiagnostics* diagnostics)
@@ -1026,6 +2443,16 @@ namespace Tetragrama
 
     void Editor::OnUpdate(float dt)
     {
+        ProcessDockWindowDrag();
+        ProcessCrossWindowViewportDrop();
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (floating_host && (floating_host->Active || floating_host->PendingTitle))
+            {
+                PumpFloatingDockHost(*floating_host);
+            }
+        }
+        SaveDockWorkspace(dt);
         if (m_play_capture.Status() != EditorPlayCaptureHost::State::Idle)
         {
             ZENGINE_PROFILE_SCOPE("SceneLoad.Play.Main.Transition");
@@ -1391,9 +2818,25 @@ namespace Tetragrama
                 }
             }
         }
-        auto*      ctx     = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
-        auto*      eng     = ZEngine::Engine::GetContext();
-        const bool focused = (!eng || !eng->InputManager || eng->InputManager->IsWindowFocused()) && !m_focus_lost_pending;
+        auto*                    ctx               = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+        auto*                    eng               = ZEngine::Engine::GetContext();
+        auto*                    main_native       = CurrentWindow ? CurrentWindow->GetNativeWindow() : nullptr;
+        const bool               main_focused      = (!main_native || glfwGetWindowAttrib(main_native, GLFW_FOCUSED) == GLFW_TRUE) && !m_focus_lost_pending;
+        auto*                    viewport_context  = ViewportContext();
+        ZEngine::UI::ZUIContext* auxiliary_context = nullptr;
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (!floating_host || !floating_host->Shown || floating_host->Closing || SceneChangePromptState().Visible())
+            {
+                continue;
+            }
+            auto* native = floating_host->Host.Window()->GetNativeWindow();
+            if (native && glfwGetWindowAttrib(native, GLFW_FOCUSED) == GLFW_TRUE)
+            {
+                auxiliary_context = &floating_host->Context;
+                break;
+            }
+        }
         PollSceneSaveDialog();
         PollSceneOpenDialog();
         if (AssetImporter)
@@ -1401,20 +2844,35 @@ namespace Tetragrama
             ZENGINE_PROFILE_SCOPE("SceneLoad.Main.ImportPanelPoll");
             AssetImporter->Poll(eng);
         }
-        UpdateSessionInput(ctx, focused, eng);
+        UpdateSessionInput(auxiliary_context ? auxiliary_context : ctx, main_focused || auxiliary_context, eng);
 
         if (ZUIUILayer)
         {
             ZUIUILayer->Update(dt);
         }
 
-        UpdateGizmoInput(ctx, focused);
+        const bool prompt_visible   = SceneChangePromptState().Visible();
+        const bool viewport_focused = m_viewport_window ? !prompt_visible && viewport_context == auxiliary_context : main_focused;
+        UpdateGizmoInput(viewport_context, viewport_focused);
 
         if (CameraController)
         {
-            const auto capture = ZEngine::UI::ZUIGetInputCapture(ctx);
+            const auto capture = ZEngine::UI::ZUIGetInputCapture(viewport_context);
             const bool runtime = m_play_capture.RuntimeActive();
-            CameraController->SetInputCapture(capture.Pointer || runtime, capture.Keyboard || runtime);
+            CameraController->SetInputCapture(capture.Pointer || runtime || !viewport_focused, capture.Keyboard || runtime || !viewport_focused);
+        }
+        for (auto* floating_host : m_floating_dock_hosts)
+        {
+            if (!floating_host || !floating_host->Active)
+            {
+                continue;
+            }
+            floating_host->Host.SetInputBlocked(prompt_visible);
+            if (floating_host->Shown && !floating_host->Closing && floating_host->Host.GetRenderState() == Layers::ZUIWindowHost::RenderState::Ready)
+            {
+                floating_host->Host.UpdateRenderExtent();
+                (void) floating_host->Host.ProduceOverlay(dt);
+            }
         }
     }
 
@@ -1425,7 +2883,7 @@ namespace Tetragrama
             m_play_capture.RouteRuntimeInput(ZEngine::Input::InputFrame{}, false);
             return;
         }
-        const auto* ctx     = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+        const auto* ctx     = ViewportContext();
         const auto  capture = ZEngine::UI::ZUIGetInputCapture(ctx);
         uint32_t    x = 0, y = 0;
         const bool  viewport = ctx && ctx->ViewportInputKey && ctx->HotKey == ctx->ViewportInputKey && GizmoViewport.ToRenderPixel(ctx->MousePos, 1, 1, x, y) && !capture.Pointer && !capture.Keyboard && !ctx->TextInputActive && !ctx->DragSourceKey;
@@ -1796,11 +3254,13 @@ namespace Tetragrama
                 m_cooked_runtime_width  = ctx->ScreenW;
                 m_cooked_runtime_height = ctx->ScreenH;
             }
-            const auto texture  = RenderPipeline->SceneRenderer->GetFrameOutput();
-            auto*      image    = ZEngine::UI::ZUIBeginColumn(ctx, "##cooked_runtime", ZEngine::UI::ZPx(static_cast<float>(ctx->ScreenW)), ZEngine::UI::ZPx(static_cast<float>(ctx->ScreenH)));
-            image->Flags        = image->Flags | ZEngine::UI::ZUI_DrawBackground;
-            image->TextureIndex = texture.Valid() ? static_cast<uint32_t>(texture.Index) : 0xFFFFFFFFu;
-            image->EdgeSoftness = 0.f;
+            const auto texture          = RenderPipeline->SceneRenderer->GetFrameOutput();
+            auto*      image            = ZEngine::UI::ZUIBeginColumn(ctx, "##cooked_runtime", ZEngine::UI::ZPx(static_cast<float>(ctx->ScreenW)), ZEngine::UI::ZPx(static_cast<float>(ctx->ScreenH)));
+            image->Flags                = image->Flags | ZEngine::UI::ZUI_DrawBackground;
+            image->TextureIndex         = texture.Valid() ? static_cast<uint32_t>(texture.Index) : 0xFFFFFFFFu;
+            image->TextureGeneration    = texture.Generation;
+            image->TextureIdentityKnown = texture.Valid();
+            image->EdgeSoftness         = 0.f;
             ZUIBoxSetColor(image, 1.f, 1.f, 1.f, texture.Valid() ? 1.f : 0.f);
             ZEngine::UI::ZUIEndColumn(ctx);
             return;
@@ -1941,7 +3401,7 @@ namespace Tetragrama
         }
         else
         {
-            GizmoViewport.BuildRender(Session, state.Camera, RenderPipeline ? RenderPipeline->ZUICtx : nullptr, m_gizmo_focused, state.RenderTargetW, state.RenderTargetH, state.Gizmo);
+            GizmoViewport.BuildRender(Session, state.Camera, ViewportContext(), m_gizmo_focused, state.RenderTargetW, state.RenderTargetH, state.Gizmo);
         }
     }
 

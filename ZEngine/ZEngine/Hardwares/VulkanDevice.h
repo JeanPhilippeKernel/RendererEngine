@@ -183,6 +183,15 @@ namespace ZEngine::Hardwares
 
     struct CommandBuffer
     {
+        CommandBuffer() = default;
+        // Wraps an already-recording buffer without taking ownership.
+        explicit CommandBuffer(VkCommandBuffer recording);
+        // Allocates a primary buffer from a caller-owned pool without an engine recording arena.
+        [[nodiscard]] VkResult Initialize(VkDevice device, VkCommandPool pool);
+        [[nodiscard]] VkResult TryReset();
+        [[nodiscard]] VkResult TryBegin();
+        [[nodiscard]] VkResult TryEnd();
+
         /// @brief Creates a Vulkan command buffer and its transient recording arena.
         /// @param parent_arena Optional persistent arena for the recording arena.
         /// @details Render-graph buffers pass a manager-owned arena because they
@@ -190,7 +199,7 @@ namespace ZEngine::Hardwares
         CommandBuffer(Hardwares::VulkanDevice* device, VkCommandPool command_pool, Rendering::QueueType type, bool primary, Core::Memory::ArenaAllocator* parent_arena = nullptr);
         ~CommandBuffer();
 
-        Rendering::QueueType              QueueType;
+        Rendering::QueueType              QueueType  = Rendering::QueueType::GRAPHIC_QUEUE;
         CommandBufferType                 BufferType = CommandBufferType::Primary;
         Hardwares::VulkanDevice*          Device     = nullptr;
         Core::Memory::ArenaAllocator      LocalArena = {};
@@ -227,6 +236,9 @@ namespace ZEngine::Hardwares
         void                              EndRenderPass();
         void                              BindDescriptorSets(uint32_t frame_index = 0, const uint32_t* dynamic_offsets = nullptr, uint32_t dynamic_offset_count = 0);
         void                              BindDescriptorSet(const VkDescriptorSet& descriptor);
+        // The caller keeps the pipeline and its layout alive through execution.
+        void                              BindGraphicsPipeline(VkPipeline pipeline, VkPipelineLayout layout);
+        void                              BindGraphicsDescriptorSets(uint32_t count, const VkDescriptorSet* sets);
         void                              BindPipeline(Rendering::Renderers::Pipelines::IPipeline* const pipeline);
         void                              DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count);
         void                              DrawIndexedIndirect(VkBuffer buffer, uint32_t offset, uint32_t count);
@@ -260,6 +272,7 @@ namespace ZEngine::Hardwares
         void                              CopyBuffer(VkBuffer source, VkBuffer destination, VkDeviceSize size, VkDeviceSize source_offset = 0, VkDeviceSize destination_offset = 0);
         /// @brief Copies one image region to a transfer-destination buffer.
         /// @details Synchronization and source layout are declared by the caller's render graph pass.
+        void                              CopyImage(VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, const VkImageCopy& region);
         void                              CopyImageToBuffer(VkImage source, VkImageLayout source_layout, VkBuffer destination, const VkBufferImageCopy& region);
         void                              CopyBufferToImage(const Hardwares::BufferView& source, Hardwares::BufferImage& destination, uint32_t width, uint32_t height, uint32_t layer_count, VkImageLayout new_layout, uint32_t source_offset = 0, uint32_t depth = 1);
         void                              BindVertexBuffer(const Core::Memory::BufferView& buffer);
@@ -272,12 +285,15 @@ namespace ZEngine::Hardwares
         void                              ExecuteSecondaryCommandBuffers(Core::Containers::ArrayView<CommandBuffer> buffers);
 
     private:
-        std::atomic_uint8_t                         m_command_buffer_state{CommandBufferState::Idle};
+        [[nodiscard]] VkResult                      Allocate();
         VkCommandBuffer                             m_command_buffer{VK_NULL_HANDLE};
+        VkDevice                                    m_allocation_device = VK_NULL_HANDLE;
         VkCommandPool                               m_command_pool{VK_NULL_HANDLE};
-        Rendering::Primitives::Fence*               m_signal_fence                = nullptr;
-        Rendering::Primitives::Semaphore*           m_signal_semaphore            = nullptr;
-        Rendering::Renderers::Pipelines::IPipeline* m_active_pipeline             = nullptr;
+        Rendering::Primitives::Fence*               m_signal_fence             = nullptr;
+        Rendering::Primitives::Semaphore*           m_signal_semaphore         = nullptr;
+        Rendering::Renderers::Pipelines::IPipeline* m_active_pipeline          = nullptr;
+        VkPipelineLayout                            m_graphics_pipeline_layout = VK_NULL_HANDLE;
+        std::atomic_uint8_t                         m_command_buffer_state{CommandBufferState::Idle};
         bool                                        m_in_render_pass              = false;
         bool                                        m_in_dynamic_rendering        = false;
         bool                                        m_dynamic_swapchain_rendering = false;
@@ -363,6 +379,8 @@ namespace ZEngine::Hardwares
         ///        Set by Engine::Initialize from project.json
         ///        rendering.environment_lighting_budget_mb.
         VkDeviceSize                                                                                                                 EnvironmentLightingMemoryBudget                                             = Rendering::DefaultEnvironmentLightingMemoryBudget;
+        /// Optional WSI presentation fences and acquired-image release support.
+        bool                                                                                                                         PhysicalDeviceSupportSwapchainMaintenance1                                  = false;
         VkInstance                                                                                                                   Instance                                                                    = VK_NULL_HANDLE;
         VkSurfaceKHR                                                                                                                 Surface                                                                     = VK_NULL_HANDLE;
         VkSurfaceFormatKHR                                                                                                           SurfaceFormat                                                               = {};
@@ -440,6 +458,9 @@ namespace ZEngine::Hardwares
         Rendering::SceneTextureDescriptorState                                                                                       PrepareSceneTextureDescriptor(Rendering::Textures::TextureHandle texture, Helpers::Handle<ImageBuffer> image, uint64_t* publication) override;
         bool                                                                                                                         IsSceneTextureDescriptorCurrent(Rendering::Textures::TextureHandle texture, Helpers::Handle<ImageBuffer> image, uint64_t publication) override;
         QueueView                                                                                                                    GetQueue(Rendering::QueueType type);
+        QueueView                                                                                                                    AcquireAuxiliaryPresentationQueue(VkSurfaceKHR surface);
+        void                                                                                                                         ReleaseAuxiliaryPresentationQueue(VkQueue queue);
+        bool                                                                                                                         EnableAuxiliaryPresentation = false;
         void                                                                                                                         QueueWait(Rendering::QueueType type);
         void                                                                                                                         QueueWaitAll();
         // Optional VK_EXT_debug_utils instrumentation. These are no-ops when the
@@ -531,6 +552,10 @@ namespace ZEngine::Hardwares
         Rendering::Renderers::RenderPasses::RenderPass* CreateRenderPass(Rendering::Specifications::RenderPassSpecification spec);
 
     private:
+        static constexpr uint32_t AuxiliaryQueueCount                           = 3;
+        QueueView                 m_auxiliary_queues[AuxiliaryQueueCount]       = {};
+        bool                      m_auxiliary_queue_in_use[AuxiliaryQueueCount] = {};
+
         friend struct CommandBuffer;
         friend struct ::RRMUploadBatchTestHelper;
         friend class Rendering::RenderResourceManager;

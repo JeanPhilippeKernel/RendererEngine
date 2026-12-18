@@ -141,7 +141,7 @@ namespace ZEngine
         ZENGINE_VALIDATE_ASSERT(Helpers::secure_memcpy(g_engine_ctx->EngineAssetsNativeRoot, engine_assets_path.size() + 1, engine_assets_path.c_str(), engine_assets_path.size() + 1) == Helpers::MEMORY_OP_SUCCESS, "Engine::Initialize: failed to persist engine asset root")
 
         auto window = ZPushStructCtor<Windows::GameWindow>(&arena);
-        window->SetCallbackFunction(std::bind(&Applications::GameApplication::ProcessEvent, app, std::placeholders::_1));
+        window->SetCallbackFunction([](Core::CoreEvent& event, void* context) { static_cast<Applications::GameApplication*>(context)->ProcessEvent(event); }, app);
         window->Initialize(&arena, *window_cfg_ptr);
         g_engine_ctx->Window = window;
 
@@ -149,8 +149,9 @@ namespace ZEngine
         // swapchain state) must consume the declared VulkanDevice budget rather
         // than silently taking unbounded capacity from the bootstrap owner.
         memory->CreateBudgetedArena(memory->Budget.VulkanDevice, &g_engine_ctx->VulkanDeviceArena);
-        g_engine_ctx->Device         = ZPushStructCtor<Hardwares::VulkanDevice>(&g_engine_ctx->VulkanDeviceArena);
-        uint32_t worker_thread_count = Helpers::ThreadPoolHelper::RenderWorkerCount();
+        g_engine_ctx->Device                              = ZPushStructCtor<Hardwares::VulkanDevice>(&g_engine_ctx->VulkanDeviceArena);
+        uint32_t worker_thread_count                      = Helpers::ThreadPoolHelper::RenderWorkerCount();
+        g_engine_ctx->Device->EnableAuxiliaryPresentation = app->EnableRenderOverlay;
         g_engine_ctx->Device->Initialize(&g_engine_ctx->VulkanDeviceArena, window, worker_thread_count);
 
         memory->CreateBudgetedArena(memory->Budget.VirtualFS, &g_engine_ctx->VFSArena);
@@ -270,11 +271,6 @@ namespace ZEngine
 
             static_cast<Core::VFS::VFSContext*>(g_engine_ctx->VFS)->InitWatcher(app->WorkingSpacePath, &g_engine_ctx->VFSDirectoryCache, &g_engine_ctx->VFSScanner, Managers::AssetManager::Instance()->Registry, g_engine_ctx->ImportCoordinator, &Engine::OnWatchedFileChanged, g_engine_ctx);
         }
-
-        glfwSetScrollCallback(static_cast<GLFWwindow*>(window->GetNativeWindow()), [](GLFWwindow*, double, double yoffset) {
-            if (g_engine_ctx && g_engine_ctx->InputManager)
-                g_engine_ctx->InputManager->AccumulateScroll(yoffset);
-        });
 
         Core::MainThreadScheduler::Initialize(&arena);
 
@@ -548,7 +544,8 @@ namespace ZEngine
                 static_cast<Core::VFS::VFSContext*>(g_engine_ctx->VFS)->Tick();
             }
 
-            if (window->IsMinimized())
+            const bool primary_minimized = window->IsMinimized();
+            if (primary_minimized && !g_engine_ctx->App->HasVisibleDetachedViewport())
             {
                 accumulator.Reset(); // hidden time must never become simulation debt
                 // Input/lifecycle cancellation and async save consent must keep
@@ -603,11 +600,11 @@ namespace ZEngine
             // UI is presentation-paced and double-buffered independently from
             // camera state. It may retain its previous frame without delaying
             // input, simulation, or the state read by the render thread.
-            if (g_engine_ctx->App->EnableRenderOverlay)
+            if (!primary_minimized && g_engine_ctx->App->EnableRenderOverlay)
             {
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Main.OverlayBuild");
-                uint32_t                      overlay_slot = 0;
-                Applications::OverlayPayload* overlay      = nullptr;
+                uint32_t                        overlay_slot = 0;
+                Applications::OverlayPayloadPtr overlay      = nullptr;
                 if (pipeline->BeginOverlayWrite(overlay, overlay_slot))
                 {
                     pipeline->BeginOverlayFrame(raw_dt);
@@ -633,9 +630,10 @@ namespace ZEngine
             }
             state.SceneGeneration = g_engine_ctx->ScenePublication.Generation();
             g_engine_ctx->App->PrepareScenePublication(state);
-            state.FramebufferW  = window->GetWidth();
-            state.FramebufferH  = window->GetHeight();
-            state.RenderOverlay = g_engine_ctx->App->EnableRenderOverlay;
+            state.FramebufferW         = primary_minimized ? 0 : window->GetWidth();
+            state.FramebufferH         = primary_minimized ? 0 : window->GetHeight();
+            state.RenderWithoutPrimary = primary_minimized && g_engine_ctx->App->HasVisibleDetachedViewport();
+            state.RenderOverlay        = !primary_minimized && g_engine_ctx->App->EnableRenderOverlay;
             // Transient mailbox pressure is expected; the consumer retains its valid frame.
             {
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Main.PublishFrame");
@@ -670,12 +668,12 @@ namespace ZEngine
 
         kern_return_t kr   = thread_policy_set(thread_port, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t) &policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
 #endif
-        uint32_t                       retained_overlay_slot   = Applications::AppRenderPipeline::MaxOverlayBufferCount;
-        Applications::OverlayPayload*  retained_overlay        = nullptr;
-        Applications::RenderFrameState retained_frame_state    = {};
-        bool                           has_frame_state         = false;
-        uint64_t                       applied_resize_sequence = 0;
-        auto                           previous_render_end     = std::chrono::steady_clock::now();
+        uint32_t                        retained_overlay_slot   = Applications::AppRenderPipeline::MaxOverlayBufferCount;
+        Applications::OverlayPayloadPtr retained_overlay        = nullptr;
+        Applications::RenderFrameState  retained_frame_state    = {};
+        bool                            has_frame_state         = false;
+        uint64_t                        applied_resize_sequence = 0;
+        auto                            previous_render_end     = std::chrono::steady_clock::now();
 
         while (true)
         {
@@ -686,12 +684,11 @@ namespace ZEngine
 
             auto pipeline = g_engine_ctx->App->RenderPipeline;
 
-            // Once the GPU device is lost (see VulkanDevice::CheckDeviceLost), continuing to
-            // call into Vulkan is undefined behaviour and has been observed to segfault inside
-            // the loader rather than return an error. Freeze the render loop instead of
-            // crashing — there is no recovery path yet, so this is a safe stop, not a resume.
+            // Stop submitting Vulkan work after device loss. Auxiliary windows
+            // still need their render owner to retire their swapchains and leases.
             if (pipeline->Device && pipeline->Device->IsDeviceLost.load(std::memory_order_acquire))
             {
+                g_engine_ctx->App->RenderAuxiliaryWindows();
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
@@ -707,11 +704,11 @@ namespace ZEngine
             }
 
             ZENGINE_PROFILE_SCOPE("ThumbnailProfile.RenderFrame");
-            const auto                     render_work_start = std::chrono::steady_clock::now();
-            uint32_t                       next_overlay_slot = 0;
-            Applications::OverlayPayload*  next_overlay      = nullptr;
-            const bool                     has_next_overlay  = pipeline->BeginOverlayRead(next_overlay, next_overlay_slot);
-            Applications::RenderFrameState state             = retained_frame_state;
+            const auto                      render_work_start = std::chrono::steady_clock::now();
+            uint32_t                        next_overlay_slot = 0;
+            Applications::OverlayPayloadPtr next_overlay      = nullptr;
+            const bool                      has_next_overlay  = pipeline->BeginOverlayRead(next_overlay, next_overlay_slot);
+            Applications::RenderFrameState  state             = retained_frame_state;
             // Do not overwrite the retained latest mailbox view. Once the first
             // prepared frame records, its newer resize sequence must still apply.
             pipeline->ResolvePreparedSceneView(state);
@@ -725,7 +722,7 @@ namespace ZEngine
             // Cancellation drains existing work without recording uploads. Service it before
             // acquisition, which can wait on the presentation system or have no valid frame.
             const bool cancellation_pumped = !pipeline->Device->IsDeviceLost.load(std::memory_order_acquire) && pipeline->CookedSceneUploads.PumpOne(0, pipeline->RenderMainThreadIndex, true);
-            const bool frame_valid         = pipeline->BeginFrame();
+            const bool frame_valid         = pipeline->BeginFrame(state.RenderWithoutPrimary);
             if (frame_valid && !cancellation_pumped)
             {
                 (void) pipeline->CookedSceneUploads.PumpOne(pipeline->Device->SwapchainPtr->CurrentFrame->Index, pipeline->RenderMainThreadIndex);
@@ -736,12 +733,21 @@ namespace ZEngine
                 pipeline->RenderScene(state, overlay);
             }
             pipeline->EndFrame();
+            g_engine_ctx->App->RenderAuxiliaryWindows();
             const auto render_end = std::chrono::steady_clock::now();
             ZENGINE_PROFILE_VALUE("SceneLoad.Render.FrameWorkMs", (std::chrono::duration<double, std::milli>(render_end - render_work_start).count()));
             ZENGINE_PROFILE_VALUE("SceneLoad.Render.FrameIntervalMs", (std::chrono::duration<double, std::milli>(render_end - previous_render_end).count()));
             previous_render_end = render_end;
-            if (!frame_valid)
+            if (state.RenderWithoutPrimary)
+            {
+                // There is no primary present to pace scene graphics submissions.
+                constexpr auto frame_period = std::chrono::nanoseconds(1'000'000'000 / 60);
+                std::this_thread::sleep_until(render_work_start + frame_period);
+            }
+            else if (!frame_valid)
+            {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
 
             // Update SmoothedDeltaTime with the render thread's smoothed frame time.
             // End() is called after EndFrame() so the vsync wait is included in the sample.
@@ -762,6 +768,10 @@ namespace ZEngine
             pipeline->CurrentFrameContextIndex  = buffered_frame_count > 0 ? (pipeline->CurrentFrameContextIndex + 1) % buffered_frame_count : 0;
         }
 
+        while (!g_engine_ctx->App->ShutdownAuxiliaryWindows())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         if (retained_overlay)
             g_engine_ctx->App->RenderPipeline->EndOverlayRead(retained_overlay_slot);
         g_engine_ctx->App->RenderPipeline->ReleaseFrameState();

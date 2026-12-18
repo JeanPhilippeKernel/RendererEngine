@@ -87,6 +87,137 @@ protected:
     }
 };
 
+TEST_F(ZUIBehaviorTest, TextCompositionPreviewsSelectionReplacementAndClearsOnFocusChange)
+{
+    constexpr char field[]  = "filter";
+    const uint64_t key      = ZUIHashStr(field, sizeof(field) - 1);
+    char           text[32] = "abc";
+    ctx.FocusKey            = key;
+
+    Begin();
+    ZUITextField(&ctx, field, text, sizeof(text), 100.f);
+    End();
+    ASSERT_EQ(ZUIGetTextFieldTarget(&ctx).Key, key);
+    auto* state = ZUIStateGetOrInsert(&ctx.StateStore, key);
+    ASSERT_NE(state, nullptr);
+    state->UserData           = 2.f;
+    state->SelectStart        = 1;
+
+    constexpr char cursor[]   = "##composition_cursor";
+    const auto     cursor_key = ZUIHashStr(cursor, sizeof(cursor) - 1);
+    ZUISetTextComposition(&ctx, key, "é", 1, 2);
+    EXPECT_TRUE(ZUIGetTextFieldTarget(&ctx).HasComposition);
+    EXPECT_EQ(ctx.TextCompositionCursorBegin, 0);
+    EXPECT_EQ(ctx.TextCompositionCursorEnd, 2);
+    Begin();
+    EXPECT_FALSE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    EXPECT_EQ(Label(Find(ctx.Root, key)), "aéc");
+    EXPECT_EQ(Label(Find(ctx.Root, cursor_key)), "é");
+    EXPECT_STREQ(text, "abc");
+    End();
+
+    ZUISetTextComposition(&ctx, key, "é", 2, 2);
+    Begin();
+    EXPECT_FALSE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    const auto* caret = Find(ctx.Root, cursor_key);
+    ASSERT_NE(caret, nullptr);
+    EXPECT_FALSE(caret->Flags & ZUI_DrawText);
+    EXPECT_FLOAT_EQ(caret->Size[0].Value, 1.5f);
+    End();
+
+    ZUISetTextComposition(&ctx, 0, {});
+    ZUIFeedText(&ctx, "é");
+    Begin();
+    EXPECT_TRUE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    EXPECT_STREQ(text, "aéc");
+    End();
+
+    ZUISetTextComposition(&ctx, key, "draft");
+    ASSERT_EQ(ctx.TextCompositionKey, key);
+    ctx.FocusKey    = ZUIHashStr("second", 6);
+    char second[32] = "untouched";
+    Begin();
+    ZUITextField(&ctx, field, text, sizeof(text), 100.f);
+    EXPECT_FALSE(ZUITextField(&ctx, "second", second, sizeof(second), 100.f));
+    End();
+    EXPECT_STREQ(second, "untouched");
+    EXPECT_EQ(ctx.TextCompositionLen, 0u);
+    EXPECT_FALSE(ZUIGetTextFieldTarget(&ctx).HasComposition);
+}
+
+TEST_F(ZUIBehaviorTest, NativeTextReplacementUsesUtf8OffsetsAndOneUndoEntry)
+{
+    constexpr char field[]  = "filter";
+    const auto     key      = ZUIHashStr(field, sizeof(field) - 1);
+    char           text[32] = "aé日z";
+    ctx.FocusKey            = key;
+    auto* state             = ZUIStateGetOrInsert(&ctx.StateStore, key);
+    ASSERT_NE(state, nullptr);
+    state->UserData    = 6.f;
+    state->SelectStart = 3;
+
+    Begin();
+    ZUITextField(&ctx, field, text, sizeof(text), 100.f);
+    End();
+    const auto target = ZUIGetTextFieldTarget(&ctx);
+    EXPECT_STREQ(target.SurroundingText, "aé日z");
+    EXPECT_EQ(target.Cursor, 6u);
+    EXPECT_EQ(target.Anchor, 3u);
+    EXPECT_FALSE(ZUIQueueTextReplacement(&ctx, key, 1, 1, "X"));
+    ASSERT_TRUE(ZUIQueueTextReplacement(&ctx, key, 2, 1, "X"));
+
+    Begin();
+    EXPECT_TRUE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "aX");
+    EXPECT_TRUE(ZUIGetTextFieldTarget(&ctx).ChangedByInputMethod);
+
+    ctx.CtrlZPressed = true;
+    Begin();
+    EXPECT_TRUE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "aé日z");
+
+    ASSERT_TRUE(ZUIQueueTextReplacement(&ctx, key, 3, 0, "Y"));
+    text[0] = 'b';
+    Begin();
+    EXPECT_FALSE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "bé日z");
+}
+
+TEST_F(ZUIBehaviorTest, NumericInputWithTheSameKeyKeepsADraftPerWindow)
+{
+    ZEngine::Core::Memory::MemoryManager other_memory = {};
+    other_memory.Initialize(ZMega(8), {});
+    ZUIContext other = {};
+    ZUIContextInit(&other, &other_memory.MainArena, ZMega(4), ZMega(1), 1024, 1024);
+    other.ScreenW   = 400;
+    other.ScreenH   = 300;
+    other.Atlas     = &atlas;
+
+    const auto edit = [](ZUIContext& context, int& value, uint32_t digit) {
+        context.FocusKey = ZUIHashStr("integer", 7);
+        ZUIFeedText(&context, digit);
+        ZUIBeginFrame(&context, 1.f / 60.f);
+        ZUIBeginColumn(&context, "root", ZPx(400.f), ZPx(300.f));
+        const bool changed = ZUIInputInt(&context, "integer", &value);
+        ZUIEndColumn(&context);
+        ZUIEndFrame(&context);
+        return changed;
+    };
+
+    int main_value  = 1;
+    int other_value = 7;
+    EXPECT_TRUE(edit(ctx, main_value, '2'));
+    EXPECT_TRUE(edit(other, other_value, '3'));
+    EXPECT_TRUE(edit(ctx, main_value, '0'));
+    EXPECT_EQ(main_value, 120);
+    EXPECT_EQ(other_value, 73);
+
+    ZUIContextDestroy(&other);
+}
+
 TEST_F(ZUIBehaviorTest, CollapsingHeaderUsesLucideChevronAndUpdatesItOnKeyboardToggle)
 {
     bool open = true;

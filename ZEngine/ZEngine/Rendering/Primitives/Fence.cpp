@@ -5,24 +5,51 @@ namespace ZEngine::Rendering::Primitives
 {
     Fence::Fence(Hardwares::VulkanDevice* const device, bool as_signaled)
     {
-        Device                                    = device;
-        VkFenceCreateInfo frame_fence_create_info = {};
-        frame_fence_create_info.sType             = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        if (as_signaled)
-        {
-            frame_fence_create_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        }
-
+        Device          = device;
         auto retirement = Device->PendingFree.Reserve();
         ZENGINE_VALIDATE_ASSERT(retirement, "No retirement capacity for fence")
-        ZENGINE_VALIDATE_ASSERT(vkCreateFence(Device->LogicalDevice, &frame_fence_create_info, nullptr, &m_handle) == VK_SUCCESS, "Failed to create Fence")
+        ZENGINE_VALIDATE_ASSERT(Initialize(device->LogicalDevice, as_signaled) == VK_SUCCESS, "Failed to create Fence")
         m_retirement_reservation = retirement.Detach();
     }
 
     Fence::~Fence()
     {
+        Release();
+    }
+
+    VkResult Fence::Initialize(VkDevice device, bool as_signaled)
+    {
+        if (!device || m_handle)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        VkFenceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (as_signaled)
+        {
+            info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        }
+        VkFence        handle = VK_NULL_HANDLE;
+        const VkResult result = vkCreateFence(device, &info, nullptr, &handle);
+        if (result == VK_SUCCESS)
+        {
+            m_device = device;
+            m_handle = handle;
+        }
+        return result;
+    }
+
+    void Fence::Release()
+    {
         if (!m_handle)
         {
+            return;
+        }
+        if (!Device)
+        {
+            vkDestroyFence(m_device, m_handle, nullptr);
+            m_device      = VK_NULL_HANDLE;
+            m_handle      = VK_NULL_HANDLE;
+            m_fence_state = FenceState::Idle;
             return;
         }
 
@@ -38,19 +65,34 @@ namespace ZEngine::Rendering::Primitives
 
     bool Fence::IsSignaled()
     {
-        return vkGetFenceStatus(Device->LogicalDevice, m_handle) == VK_SUCCESS;
+        return GetStatus() == VK_SUCCESS;
     }
 
     bool Fence::Wait(uint64_t timeout)
     {
-        auto wait = vkWaitForFences(Device->LogicalDevice, 1, &m_handle, VK_TRUE, timeout);
-        return wait == VK_SUCCESS;
+        return WaitResult(timeout) == VK_SUCCESS;
     }
 
-    void Fence::Reset()
+    void Fence::Reset(){ZENGINE_VALIDATE_ASSERT(TryReset() == VK_SUCCESS, "Failed to reset Fence")}
+
+    VkResult Fence::GetStatus() const
     {
-        ZENGINE_VALIDATE_ASSERT(vkResetFences(Device->LogicalDevice, 1, &m_handle) == VK_SUCCESS, "Failed to reset Fence")
-        m_fence_state = FenceState::Idle;
+        return vkGetFenceStatus(m_device, m_handle);
+    }
+
+    VkResult Fence::WaitResult(uint64_t timeout) const
+    {
+        return vkWaitForFences(m_device, 1, &m_handle, VK_TRUE, timeout);
+    }
+
+    VkResult Fence::TryReset()
+    {
+        const VkResult result = vkResetFences(m_device, 1, &m_handle);
+        if (result == VK_SUCCESS)
+        {
+            m_fence_state = FenceState::Idle;
+        }
+        return result;
     }
 
     void Fence::SetState(FenceState state)

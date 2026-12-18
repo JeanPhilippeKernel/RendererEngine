@@ -1,4 +1,5 @@
 #pragma once
+#include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Rendering/Renderers/Readback/RGReadbackRing.h>
 #include <chrono>
@@ -12,23 +13,25 @@ namespace
 {
     struct DelayedReadbackGpuFixture : ::testing::Test
     {
-        HeadlessVulkan                                             Vulkan{};
-        MemoryManager                                              Memory{};
-        ArenaAllocator                                             LoggerArena{};
-        ZEngine::Hardwares::DeviceSwapchain                        Swapchain{};
-        std::unique_ptr<ZEngine::Hardwares::VulkanDevice>          Device = std::make_unique<ZEngine::Hardwares::VulkanDevice>();
-        ZEngine::Rendering::Renderers::RGReadbackRing              Ring{};
-        std::unique_ptr<ZEngine::Rendering::Primitives::Semaphore> Gate{}, Completion{};
-        VkCommandPool                                              Pool           = VK_NULL_HANDLE;
-        VkQueue                                                    Queue          = VK_NULL_HANDLE;
-        bool                                                       AllocatorReady = false;
-        bool                                                       LoggerReady    = false;
-        bool                                                       Submitted      = false;
-        bool                                                       Released       = false;
-        uint32_t                                                   Deliveries = 0, Cancellations = 0, Pixel = 0;
-        static constexpr uint32_t                                  ExpectedPixel = 0x12345678;
+        HeadlessVulkan                                                     Vulkan{};
+        MemoryManager                                                      Memory{};
+        ArenaAllocator                                                     LoggerArena{};
+        ZEngine::Hardwares::DeviceSwapchain                                Swapchain{};
+        ZEngine::Helpers::Scope<ZEngine::Hardwares::VulkanDevice>          Device = ZEngine::Helpers::CreateScope<ZEngine::Hardwares::VulkanDevice>();
+        ZEngine::Helpers::Scope<ZEngine::Rendering::RenderResourceManager> PreviewResources{};
+        ZEngine::Rendering::Textures::TextureHandle                        PreviewTexture = {};
+        ZEngine::Rendering::Renderers::RGReadbackRing                      Ring{};
+        ZEngine::Helpers::Scope<ZEngine::Rendering::Primitives::Semaphore> Gate{}, Completion{};
+        VkCommandPool                                                      Pool           = VK_NULL_HANDLE;
+        VkQueue                                                            Queue          = VK_NULL_HANDLE;
+        bool                                                               AllocatorReady = false;
+        bool                                                               LoggerReady    = false;
+        bool                                                               Submitted      = false;
+        bool                                                               Released       = false;
+        uint32_t                                                           Deliveries = 0, Cancellations = 0, Pixel = 0;
+        static constexpr uint32_t                                          ExpectedPixel = 0x12345678;
 
-        static void                                                Delivered(const void* data, size_t size, void* context)
+        static void                                                        Delivered(const void* data, size_t size, void* context)
         {
             auto& self = *static_cast<DelayedReadbackGpuFixture*>(context);
             ++self.Deliveries;
@@ -62,8 +65,8 @@ namespace
             Device->GpuMem.Initialize(Vulkan.PhysicalDevice, Vulkan.Device, Vulkan.Instance, false, false);
             AllocatorReady = true;
             Ring.Initialize(Device.get());
-            Gate       = std::make_unique<ZEngine::Rendering::Primitives::Semaphore>(Device.get(), true);
-            Completion = std::make_unique<ZEngine::Rendering::Primitives::Semaphore>(Device.get(), true);
+            Gate       = ZEngine::Helpers::CreateScope<ZEngine::Rendering::Primitives::Semaphore>(Device.get(), true);
+            Completion = ZEngine::Helpers::CreateScope<ZEngine::Rendering::Primitives::Semaphore>(Device.get(), true);
             vkGetDeviceQueue(Vulkan.Device, Vulkan.QueueFamily, 0, &Queue);
             const VkCommandPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = Vulkan.QueueFamily};
             ASSERT_EQ(vkCreateCommandPool(Vulkan.Device, &pool, nullptr, &Pool), VK_SUCCESS);
@@ -87,11 +90,24 @@ namespace
                 ReleaseGate();
             if (Vulkan.Device)
                 EXPECT_EQ(vkDeviceWaitIdle(Vulkan.Device), VK_SUCCESS);
+            if (PreviewTexture.Valid())
+            {
+                auto image = Device->GlobalTextures.Access(PreviewTexture)->BufferHandle;
+                Device->ImageBufferManager.Access(image)->Dispose();
+                Device->ImageBufferManager.Remove(image);
+                Device->GlobalTextures.Remove(PreviewTexture);
+            }
             Ring.Dispose();
             Gate.reset();
             Completion.reset();
             if (Vulkan.Device)
                 Device->PendingFree.Drain(&Device->GpuMem, Vulkan.Device, UINT64_MAX);
+            if (PreviewResources)
+            {
+                Device->RRM = nullptr;
+                PreviewResources.reset();
+                Device->ImageViewCacheSlab.Shutdown();
+            }
             if (Pool)
                 vkDestroyCommandPool(Vulkan.Device, Pool, nullptr);
             if (AllocatorReady)
@@ -147,10 +163,17 @@ namespace
         ASSERT_NE(index, UINT32_MAX);
         SubmitBlockedCopy(index);
         ASSERT_FALSE(HasFatalFailure());
-        // The handle is an identity only: this test exercises the preview's
-        // production completion polling, not a second draw or target allocation.
-        const ZEngine::Rendering::Textures::TextureHandle texture = {.Index = 7, .Generation = 2};
-        ZEngine::Rendering::Renderers::AssetPreviewPass   preview{};
+        // Completion now publishes a live image for detached graphics sampling.
+        PreviewResources = ZEngine::Helpers::CreateScope<ZEngine::Rendering::RenderResourceManager>();
+        Device->GlobalTextures.Initialize(Device->Arena, 1);
+        Device->ImageBufferManager.Initialize(Device->Arena, 1);
+        Device->ImageViewCacheSlab.Init(Device->Arena, ZKilo(32));
+        RRMUploadBatchTestHelper::InitializeHostWrites(*PreviewResources, *Device);
+        Device->RRM    = PreviewResources.get();
+        PreviewTexture = Device->TryCreateTexture({.Width = 1, .Height = 1, .Format = ZEngine::Rendering::Specifications::ImageFormat::R8G8B8A8_UNORM}, "preview completion target");
+        ASSERT_TRUE(PreviewTexture.Valid());
+        const auto                                      texture = PreviewTexture;
+        ZEngine::Rendering::Renderers::AssetPreviewPass preview{};
         ZEngine::Rendering::Renderers::AssetPreviewPassTestAccess::Arm(preview, texture, Device.get());
         ZEngine::Rendering::Renderers::AssetPreviewPassTestAccess::Submitted(preview, Completion.get(), 3);
         const VkSemaphoreSignalInfo partial = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore = Completion->GetHandle(), .value = 2};

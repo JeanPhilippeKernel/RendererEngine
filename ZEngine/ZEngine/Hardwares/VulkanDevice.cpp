@@ -152,24 +152,34 @@ namespace ZEngine::Hardwares
             }
         }
 
+        // Use the extension names directly with SDKs that predate the KHR promotion.
+        constexpr char surface_maintenance_khr[]       = "VK_KHR_surface_maintenance1";
+        constexpr char swapchain_maintenance_khr[]     = "VK_KHR_swapchain_maintenance1";
+        bool           surface_maintenance_ext_enabled = false;
+        bool           surface_maintenance_khr_enabled = false;
         // GPU debug labels are useful independently of validation layers (for
         // RenderDoc, Xcode GPU Frame Capture, and RenderDoc on Linux/Windows).
         // Enable the instance extension only when the loader advertises it.
-        uint32_t global_extension_count = 0;
+        uint32_t       global_extension_count          = 0;
         if (vkEnumerateInstanceExtensionProperties(nullptr, &global_extension_count, nullptr) == VK_SUCCESS && global_extension_count > 0)
         {
             Array<VkExtensionProperties> global_extensions;
             global_extensions.init(scratch.Arena, global_extension_count, global_extension_count);
             if (vkEnumerateInstanceExtensionProperties(nullptr, &global_extension_count, global_extensions.data()) == VK_SUCCESS)
             {
-                bool debug_utils_available = false;
+                bool debug_utils_available             = false;
+                bool surface_capabilities2_available   = false;
+                bool surface_maintenance_ext_available = false;
+                bool surface_maintenance_khr_available = false;
                 for (const auto& extension : global_extensions)
                 {
                     if (Helpers::secure_strcmp(extension.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0)
                     {
                         debug_utils_available = true;
-                        break;
                     }
+                    surface_capabilities2_available   |= Helpers::secure_strcmp(extension.extensionName, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0;
+                    surface_maintenance_ext_available |= Helpers::secure_strcmp(extension.extensionName, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME) == 0;
+                    surface_maintenance_khr_available |= Helpers::secure_strcmp(extension.extensionName, surface_maintenance_khr) == 0;
                 }
 
                 bool debug_utils_enabled = false;
@@ -183,6 +193,31 @@ namespace ZEngine::Hardwares
                 }
                 if (debug_utils_available && !debug_utils_enabled)
                     enabled_extension_layer_name_collection.push(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
+                if (surface_capabilities2_available && (surface_maintenance_ext_available || surface_maintenance_khr_available))
+                {
+                    const auto enable_instance_extension = [&](cstring name) {
+                        for (cstring extension : enabled_extension_layer_name_collection)
+                        {
+                            if (Helpers::secure_strcmp(extension, name) == 0)
+                            {
+                                return;
+                            }
+                        }
+                        enabled_extension_layer_name_collection.push(name);
+                    };
+                    enable_instance_extension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+                    if (surface_maintenance_ext_available)
+                    {
+                        enable_instance_extension(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+                        surface_maintenance_ext_enabled = true;
+                    }
+                    if (surface_maintenance_khr_available)
+                    {
+                        enable_instance_extension(surface_maintenance_khr);
+                        surface_maintenance_khr_enabled = true;
+                    }
+                }
             }
         }
 
@@ -223,20 +258,35 @@ namespace ZEngine::Hardwares
         // MoltenVK 1.4 does not mark all textures in a large bindless array as used on the encoder,
         // causing MTLResourceUsage faults when sampling textures added after the first draw.
         // Disable argument buffers to use the explicit resource-binding path.
-        VkBool32          mvk_arg_buffers = VK_FALSE;
-        VkLayerSettingEXT mvk_settings[]  = {
+        VkBool32          mvk_arg_buffers      = VK_FALSE;
+        const VkBool32    validate_submissions = VK_FALSE;
+        VkLayerSettingEXT mvk_settings[]       = {
             {
              .pLayerName   = "MoltenVK",
              .pSettingName = "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS",
              .type         = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
              .valueCount   = 1,
              .pValues      = &mvk_arg_buffers,
-             }
+             },
+            {
+             .pLayerName   = "VK_LAYER_KHRONOS_validation",
+             .pSettingName = "syncval_submit_time_validation",
+             .type         = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+             .valueCount   = 1,
+             .pValues      = &validate_submissions,
+             },
         };
+        // The 1.4.335 macOS layer can crash in RegisterAsyncContexts when
+        // independent queues present concurrently. Keep its other checks.
+        const bool affected_validation_layer = EnableAuxiliaryPresentation && std::any_of(selected_layer_property_collection.begin(), selected_layer_property_collection.end(), [](const LayerProperty* layer) { return Helpers::secure_strcmp(layer->Properties.layerName, "VK_LAYER_KHRONOS_validation") == 0 && layer->Properties.specVersion == VK_MAKE_API_VERSION(0, 1, 4, 335); });
+        if (affected_validation_layer)
+        {
+            ZENGINE_CORE_INFO("[GPU] Skipping submit-time synchronization validation for concurrent presentation on Khronos validation 1.4.335")
+        }
         VkLayerSettingsCreateInfoEXT mvk_layer_settings_create_info = {
             .sType        = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
             .pNext        = instance_create_info.pNext,
-            .settingCount = 1,
+            .settingCount = affected_validation_layer ? 2u : 1u,
             .pSettings    = mvk_settings,
         };
         instance_create_info.pNext = &mvk_layer_settings_create_info;
@@ -272,7 +322,7 @@ namespace ZEngine::Hardwares
             __createDebugMessengerPtr(Instance, &messenger_create_info, nullptr, &m_debug_messenger);
         }
 
-        ZENGINE_VALIDATE_ASSERT(window->CreateSurface(Instance, reinterpret_cast<void**>(&Surface)), "Failed Window Surface from GLFW")
+        ZENGINE_VALIDATE_ASSERT(window->CreateSurface(Instance, &Surface), "Failed Window Surface from GLFW")
 
         /*Create Vulkan Device*/
         ZENGINE_VALIDATE_ASSERT(Instance != VK_NULL_HANDLE, "A Vulkan Instance must be created first!")
@@ -456,6 +506,30 @@ namespace ZEngine::Hardwares
                 ZENGINE_VALIDATE_ASSERT(request_device_extension(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME), "Failed to enable VK_EXT_conditional_rendering")
         }
 
+        PhysicalDeviceSupportSwapchainMaintenance1 = false;
+        cstring swapchain_maintenance_extension    = nullptr;
+        if (surface_maintenance_khr_enabled && device_extension_is_supported(swapchain_maintenance_khr))
+        {
+            swapchain_maintenance_extension = swapchain_maintenance_khr;
+        }
+        else if (surface_maintenance_ext_enabled && device_extension_is_supported(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+        {
+            swapchain_maintenance_extension = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        }
+        if (swapchain_maintenance_extension)
+        {
+            VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance_features = {};
+            maintenance_features.sType                                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
+            VkPhysicalDeviceFeatures2 features_query                              = {};
+            features_query.sType                                                  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features_query.pNext                                                  = &maintenance_features;
+            vkGetPhysicalDeviceFeatures2(PhysicalDevice, &features_query);
+            if (maintenance_features.swapchainMaintenance1 == VK_TRUE)
+            {
+                PhysicalDeviceSupportSwapchainMaintenance1 = request_device_extension(swapchain_maintenance_extension);
+            }
+        }
+
         uint32_t physical_device_queue_family_count{0};
         vkGetPhysicalDeviceQueueFamilyProperties(PhysicalDevice, &physical_device_queue_family_count, nullptr);
 
@@ -561,17 +635,62 @@ namespace ZEngine::Hardwares
         if (PhysicalDeviceProperties.properties.limits.timestampComputeAndGraphics != VK_TRUE)
             QueueTimestampValidBits[static_cast<uint32_t>(QueueType::TRANSFER_QUEUE)] = 0;
 
-        const float     queue_priorities[]         = {1.0f, 1.0f, 1.0f};
-        const uint32_t  requested_queue_families[] = {GraphicFamilyIndex, TransferFamilyIndex, ComputeFamilyIndex};
-        const uint32_t  requested_queue_indices[]  = {GraphicQueueIndex, TransferQueueIndex, ComputeQueueIndex};
-        Array<uint32_t> family_index_collection    = {};
-        Array<uint32_t> family_queue_counts        = {};
-        family_index_collection.init(scratch.Arena, 3);
-        family_queue_counts.init(scratch.Arena, 3);
-        for (uint32_t request_index = 0; request_index < 3; ++request_index)
+        struct QueueRequest
         {
-            const uint32_t candidate         = requested_queue_families[request_index];
-            const uint32_t requested_count   = requested_queue_indices[request_index] + 1;
+            uint32_t Family = 0;
+            uint32_t Index  = 0;
+        };
+        const float  queue_priorities[3 + AuxiliaryQueueCount] = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+        QueueRequest requests[3 + AuxiliaryQueueCount]         = {
+            { GraphicFamilyIndex,  GraphicQueueIndex},
+            {TransferFamilyIndex, TransferQueueIndex},
+            { ComputeFamilyIndex,  ComputeQueueIndex}
+        };
+        uint32_t request_count = 3;
+        if (EnableAuxiliaryPresentation && Surface)
+        {
+            const auto reserve_presentation_queues = [&](uint32_t family) {
+                constexpr VkQueueFlags copy_capable = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+                const auto&            props        = physical_device_queue_family_collection[family];
+                VkBool32               supported    = VK_FALSE;
+                if (!(props.queueFlags & copy_capable) || vkGetPhysicalDeviceSurfaceSupportKHR(PhysicalDevice, family, Surface, &supported) != VK_SUCCESS || !supported)
+                {
+                    return;
+                }
+                uint32_t first_free = 0;
+                for (uint32_t i = 0; i < request_count; ++i)
+                {
+                    if (requests[i].Family == family)
+                    {
+                        first_free = std::max(first_free, requests[i].Index + 1);
+                    }
+                }
+                for (uint32_t index = first_free; index < props.queueCount && request_count < std::size(requests); ++index)
+                {
+                    requests[request_count++] = {family, index};
+                }
+            };
+
+            // Prefer the graphics family to avoid cross-family sharing of the
+            // composed image. A detached presenter only copies and presents,
+            // so spare compute or transfer queues can also isolate that WSI.
+            reserve_presentation_queues(GraphicFamilyIndex);
+            for (uint32_t family = 0; family < physical_device_queue_family_count && request_count < std::size(requests); ++family)
+            {
+                if (family != GraphicFamilyIndex)
+                {
+                    reserve_presentation_queues(family);
+                }
+            }
+        }
+        Array<uint32_t> family_index_collection = {};
+        Array<uint32_t> family_queue_counts     = {};
+        family_index_collection.init(scratch.Arena, request_count);
+        family_queue_counts.init(scratch.Arena, request_count);
+        for (uint32_t request_index = 0; request_index < request_count; ++request_index)
+        {
+            const uint32_t candidate         = requests[request_index].Family;
+            const uint32_t requested_count   = requests[request_index].Index + 1;
             bool           already_requested = false;
             for (uint32_t existing_index = 0; existing_index < family_index_collection.size(); ++existing_index)
             {
@@ -630,6 +749,14 @@ namespace ZEngine::Hardwares
         conditional_rendering_features.conditionalRendering                            = PhysicalDeviceSupportConditionalRendering ? VK_TRUE : VK_FALSE;
         if (PhysicalDeviceSupportConditionalRendering)
             vulkan_1_1_features.pNext = &conditional_rendering_features;
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance_features = {};
+        maintenance_features.sType                                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
+        maintenance_features.swapchainMaintenance1                            = PhysicalDeviceSupportSwapchainMaintenance1 ? VK_TRUE : VK_FALSE;
+        if (PhysicalDeviceSupportSwapchainMaintenance1)
+        {
+            maintenance_features.pNext = vulkan_1_1_features.pNext;
+            vulkan_1_1_features.pNext  = &maintenance_features;
+        }
         vulkan_1_2_features.pNext                            = &vulkan_1_1_features;
 
         VkPhysicalDeviceFeatures2 device_features_2          = {};
@@ -700,6 +827,7 @@ namespace ZEngine::Hardwares
         /*Create Vulkan Graphic Queue*/
         VkQueue graphic_queue = VK_NULL_HANDLE;
         vkGetDeviceQueue(LogicalDevice, GraphicFamilyIndex, GraphicQueueIndex, &graphic_queue);
+        SetDebugObjectName(VK_OBJECT_TYPE_QUEUE, reinterpret_cast<uint64_t>(graphic_queue), "Primary graphics queue");
         m_queue_map.insert(Rendering::QueueType::GRAPHIC_QUEUE, std::move(graphic_queue));
 
         /*Create Vulkan Transfer Queue*/
@@ -715,6 +843,17 @@ namespace ZEngine::Hardwares
             VkQueue compute_queue = VK_NULL_HANDLE;
             vkGetDeviceQueue(LogicalDevice, ComputeFamilyIndex, ComputeQueueIndex, &compute_queue);
             m_queue_map.insert(Rendering::QueueType::COMPUTE_QUEUE, std::move(compute_queue));
+        }
+
+        for (uint32_t i = 3; i < request_count; ++i)
+        {
+            auto& queue       = m_auxiliary_queues[i - 3];
+            queue.FamilyIndex = requests[i].Family;
+            vkGetDeviceQueue(LogicalDevice, queue.FamilyIndex, requests[i].Index, &queue.Handle);
+            if (queue.Handle)
+            {
+                SetDebugObjectName(VK_OBJECT_TYPE_QUEUE, reinterpret_cast<uint64_t>(queue.Handle), "Auxiliary presentation queue");
+            }
         }
 
         ZENGINE_CORE_INFO("[GPU] Queue topology: graphics={}:{}; compute={}:{} (async={}); transfer={}:{} (async={})", GraphicFamilyIndex, GraphicQueueIndex, ComputeFamilyIndex, ComputeQueueIndex, HasSeparateComputeQueue, TransferFamilyIndex, TransferQueueIndex, HasSeparateTransferQueue)
@@ -1289,7 +1428,8 @@ namespace ZEngine::Hardwares
         }
         if (type == QueueType::COMPUTE_QUEUE && !HasSeparateComputeQueue)
             type = QueueType::GRAPHIC_QUEUE;
-        ZENGINE_VALIDATE_ASSERT(vkQueueWaitIdle(m_queue_map.at(type)) == VK_SUCCESS, "Failed to wait on queue")
+        const VkResult result = vkQueueWaitIdle(m_queue_map.at(type));
+        ZENGINE_VALIDATE_ASSERT(result == VK_SUCCESS || CheckDeviceLost(result, "QueueWait"), "Failed to wait on queue")
     }
 
     QueueView VulkanDevice::GetQueue(Rendering::QueueType type)
@@ -1322,6 +1462,34 @@ namespace ZEngine::Hardwares
         return QueueView{.FamilyIndex = queue_family_index, .Handle = m_queue_map.at(type)};
     }
 
+    QueueView VulkanDevice::AcquireAuxiliaryPresentationQueue(VkSurfaceKHR surface)
+    {
+        for (uint32_t i = 0; i < AuxiliaryQueueCount; ++i)
+        {
+            const auto queue = m_auxiliary_queues[i];
+            VkBool32 supported = VK_FALSE;
+            if (queue.Handle && !m_auxiliary_queue_in_use[i] &&
+                vkGetPhysicalDeviceSurfaceSupportKHR(PhysicalDevice, queue.FamilyIndex, surface, &supported) == VK_SUCCESS && supported)
+            {
+                m_auxiliary_queue_in_use[i] = true;
+                return queue;
+            }
+        }
+        return {};
+    }
+
+    void VulkanDevice::ReleaseAuxiliaryPresentationQueue(VkQueue queue)
+    {
+        for (uint32_t i = 0; i < AuxiliaryQueueCount; ++i)
+        {
+            if (queue && m_auxiliary_queues[i].Handle == queue)
+            {
+                m_auxiliary_queue_in_use[i] = false;
+                return;
+            }
+        }
+    }
+
     void VulkanDevice::QueueWaitAll()
     {
         constexpr QueueType queue_types[] = {QueueType::TRANSFER_QUEUE, QueueType::COMPUTE_QUEUE, QueueType::GRAPHIC_QUEUE};
@@ -1343,7 +1511,8 @@ namespace ZEngine::Hardwares
             if (already_waited)
                 continue;
 
-            ZENGINE_VALIDATE_ASSERT(vkQueueWaitIdle(queue) == VK_SUCCESS, "Failed to wait on queue")
+            const VkResult result = vkQueueWaitIdle(queue);
+            ZENGINE_VALIDATE_ASSERT(result == VK_SUCCESS || CheckDeviceLost(result, "QueueWaitAll"), "Failed to wait on queue")
             waited_queues[waited_count++] = queue;
         }
     }
@@ -1958,12 +2127,32 @@ namespace ZEngine::Hardwares
     /*
      * CommandBufferManager impl
      */
-    CommandBuffer::CommandBuffer(Hardwares::VulkanDevice* device, VkCommandPool command_pool, Rendering::QueueType type, bool primary, Core::Memory::ArenaAllocator* parent_arena) : Device(device), QueueType(type), m_command_pool(command_pool)
+    CommandBuffer::CommandBuffer(Hardwares::VulkanDevice* device, VkCommandPool command_pool, Rendering::QueueType type, bool primary, Core::Memory::ArenaAllocator* parent_arena) : QueueType(type), Device(device), m_allocation_device(device->LogicalDevice), m_command_pool(command_pool)
     {
         Core::Memory::ArenaAllocator* const arena = parent_arena ? parent_arena : Device->Arena;
         arena->CreateSubArena(ZKilo(120), &LocalArena, "VulkanDevice/CommandBuffer");
         BufferType = primary ? CommandBufferType::Primary : CommandBufferType::Secondary;
         Create();
+    }
+
+    CommandBuffer::CommandBuffer(VkCommandBuffer recording) : m_command_buffer(recording), m_command_buffer_state(CommandBufferState::Recording) {}
+
+    VkResult CommandBuffer::Initialize(VkDevice device, VkCommandPool pool)
+    {
+        if (!device || !pool || m_command_buffer)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        m_allocation_device = device;
+        m_command_pool = pool;
+        BufferType = CommandBufferType::Primary;
+        const VkResult result = Allocate();
+        if (result != VK_SUCCESS)
+        {
+            m_allocation_device = VK_NULL_HANDLE;
+            m_command_pool = VK_NULL_HANDLE;
+        }
+        return result;
     }
 
     CommandBuffer::~CommandBuffer()
@@ -1974,15 +2163,25 @@ namespace ZEngine::Hardwares
     void CommandBuffer::Create()
     {
         ZENGINE_VALIDATE_ASSERT(m_command_pool != VK_NULL_HANDLE, "Command Pool cannot be null")
+        ZENGINE_VALIDATE_ASSERT(Allocate() == VK_SUCCESS, "Failed to allocate command buffer!")
+    }
 
+    VkResult CommandBuffer::Allocate()
+    {
         VkCommandBufferAllocateInfo command_buffer_allocation_info = {};
         command_buffer_allocation_info.sType                       = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         command_buffer_allocation_info.level                       = (BufferType == CommandBufferType::Primary) ? VK_COMMAND_BUFFER_LEVEL_PRIMARY : VK_COMMAND_BUFFER_LEVEL_SECONDARY;
         command_buffer_allocation_info.commandBufferCount          = 1;
         command_buffer_allocation_info.commandPool                 = m_command_pool;
 
-        ZENGINE_VALIDATE_ASSERT(vkAllocateCommandBuffers(Device->LogicalDevice, &command_buffer_allocation_info, &m_command_buffer) == VK_SUCCESS, "Failed to allocate command buffer!")
-        m_command_buffer_state = CommandBufferState::Idle;
+        VkCommandBuffer handle = VK_NULL_HANDLE;
+        const VkResult result = vkAllocateCommandBuffers(m_allocation_device, &command_buffer_allocation_info, &handle);
+        if (result == VK_SUCCESS)
+        {
+            m_command_buffer = handle;
+            ResetState();
+        }
+        return result;
     }
 
     void CommandBuffer::Free()
@@ -1990,7 +2189,7 @@ namespace ZEngine::Hardwares
         if (m_command_pool && m_command_buffer)
         {
             VkCommandBuffer buffers[] = {m_command_buffer};
-            vkFreeCommandBuffers(Device->LogicalDevice, m_command_pool, 1, buffers);
+            vkFreeCommandBuffers(m_allocation_device, m_command_pool, 1, buffers);
             m_command_buffer = VK_NULL_HANDLE;
         }
     }
@@ -2005,12 +2204,30 @@ namespace ZEngine::Hardwares
         ZENGINE_VALIDATE_ASSERT(m_command_buffer_state == CommandBufferState::Idle, "command buffer must be in Idle state")
         ZENGINE_VALIDATE_ASSERT(BufferType == CommandBufferType::Primary, "command buffer must be Primary Buffer Type")
 
+        ZENGINE_VALIDATE_ASSERT(TryBegin() == VK_SUCCESS, "Failed to begin the Command Buffer")
+    }
+
+    VkResult CommandBuffer::TryReset()
+    {
+        const VkResult result = vkResetCommandBuffer(m_command_buffer, 0);
+        if (result == VK_SUCCESS)
+        {
+            ResetState();
+        }
+        return result;
+    }
+
+    VkResult CommandBuffer::TryBegin()
+    {
         VkCommandBufferBeginInfo command_buffer_begin_info = {};
         command_buffer_begin_info.sType                    = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         command_buffer_begin_info.flags                    = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        ZENGINE_VALIDATE_ASSERT(vkBeginCommandBuffer(m_command_buffer, &command_buffer_begin_info) == VK_SUCCESS, "Failed to begin the Command Buffer")
-
-        m_command_buffer_state = CommandBufferState::Recording;
+        const VkResult result = vkBeginCommandBuffer(m_command_buffer, &command_buffer_begin_info);
+        if (result == VK_SUCCESS)
+        {
+            m_command_buffer_state = CommandBufferState::Recording;
+        }
+        return result;
     }
 
     void CommandBuffer::BeginSecondary(Rendering::Renderers::RenderPasses::GraphicPass* const render_pass, VkFramebuffer framebuffer)
@@ -2076,9 +2293,17 @@ namespace ZEngine::Hardwares
     void CommandBuffer::End()
     {
         ZENGINE_VALIDATE_ASSERT(m_command_buffer_state == CommandBufferState::Recording, "command buffer must be in Idle state")
-        ZENGINE_VALIDATE_ASSERT(vkEndCommandBuffer(m_command_buffer) == VK_SUCCESS, "Failed to end recording command buffer!")
+        ZENGINE_VALIDATE_ASSERT(TryEnd() == VK_SUCCESS, "Failed to end recording command buffer!")
+    }
 
-        m_command_buffer_state = CommandBufferState::Executable;
+    VkResult CommandBuffer::TryEnd()
+    {
+        const VkResult result = vkEndCommandBuffer(m_command_buffer);
+        if (result == VK_SUCCESS)
+        {
+            m_command_buffer_state = CommandBufferState::Executable;
+        }
+        return result;
     }
 
     bool CommandBuffer::Completed()
@@ -2106,7 +2331,8 @@ namespace ZEngine::Hardwares
         m_command_buffer_state = CommandBufferState::Idle;
         m_signal_fence         = {};
         m_signal_semaphore     = {};
-        m_active_pipeline               = nullptr;
+        m_active_pipeline = nullptr;
+        m_graphics_pipeline_layout = VK_NULL_HANDLE;
         m_in_render_pass                = false;
         m_in_dynamic_rendering          = false;
         m_dynamic_swapchain_rendering   = false;
@@ -2178,7 +2404,8 @@ namespace ZEngine::Hardwares
         ZENGINE_VALIDATE_ASSERT(Device->PhysicalDeviceSupportDynamicRendering && Device->__endRenderingPtr != nullptr, "Dynamic rendering is unavailable")
 
         Device->__endRenderingPtr(m_command_buffer);
-        m_active_pipeline      = nullptr;
+        m_active_pipeline = nullptr;
+        m_graphics_pipeline_layout = VK_NULL_HANDLE;
         m_in_render_pass       = false;
         m_in_dynamic_rendering = false;
     }
@@ -2254,7 +2481,9 @@ namespace ZEngine::Hardwares
 
         VkImageMemoryBarrier2 transition = {};
         transition.sType                  = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        transition.srcStageMask           = layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_NONE;
+        // On a frame with no UI draw, the first transition still has to wait
+        // for the swapchain acquisition before it can discard the old layout.
+        transition.srcStageMask           = layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         transition.srcAccessMask          = layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0;
         // vkQueuePresentKHR waits on the binary semaphore signalled by this
         // submission.  Give the layout transition a destination memory scope
@@ -2475,6 +2704,7 @@ namespace ZEngine::Hardwares
             }
             vkCmdEndRenderPass(m_command_buffer);
             m_active_pipeline = nullptr;
+            m_graphics_pipeline_layout = VK_NULL_HANDLE;
             m_in_render_pass  = false;
         }
     }
@@ -2549,6 +2779,21 @@ namespace ZEngine::Hardwares
         }
     }
 
+    void CommandBuffer::BindGraphicsPipeline(VkPipeline pipeline, VkPipelineLayout layout)
+    {
+        vkCmdBindPipeline(m_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        m_active_pipeline = nullptr;
+        m_graphics_pipeline_layout = layout;
+    }
+
+    void CommandBuffer::BindGraphicsDescriptorSets(uint32_t count, const VkDescriptorSet* sets)
+    {
+        if (m_graphics_pipeline_layout && count)
+        {
+            vkCmdBindDescriptorSets(m_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_graphics_pipeline_layout, 0, count, sets, 0, nullptr);
+        }
+    }
+
     void CommandBuffer::BindPipeline(Rendering::Renderers::Pipelines::IPipeline* const pipeline)
     {
         ZENGINE_VALIDATE_ASSERT(m_command_buffer != nullptr, "Command buffer can't be null")
@@ -2556,11 +2801,13 @@ namespace ZEngine::Hardwares
         if (!pipeline->EnsureCurrent())
         {
             m_active_pipeline = nullptr;
+            m_graphics_pipeline_layout = VK_NULL_HANDLE;
             return;
         }
 
         vkCmdBindPipeline(m_command_buffer, pipeline->GetBindPoint(), pipeline->Handle);
         m_active_pipeline = pipeline;
+        m_graphics_pipeline_layout = VK_NULL_HANDLE;
     }
 
     void CommandBuffer::DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count)
@@ -2592,8 +2839,10 @@ namespace ZEngine::Hardwares
     {
         ZENGINE_VALIDATE_ASSERT(m_command_buffer != nullptr, "Command buffer can't be null")
 
-        if (m_active_pipeline)
+        if (m_active_pipeline || m_graphics_pipeline_layout)
+        {
             vkCmdDrawIndexed(m_command_buffer, index_count, instanceCount, first_index, vertex_offset, first_instance);
+        }
     }
 
     void CommandBuffer::Draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_index, uint32_t first_instance)
@@ -2727,6 +2976,15 @@ namespace ZEngine::Hardwares
         vkCmdCopyBuffer(m_command_buffer, source, destination, 1, &region);
     }
 
+    void CommandBuffer::CopyImage(VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, const VkImageCopy& region)
+    {
+        ZENGINE_VALIDATE_ASSERT(m_command_buffer && source && destination, "CopyImage requires a command buffer and two valid images")
+        if (source && destination)
+        {
+            vkCmdCopyImage(m_command_buffer, source, source_layout, destination, destination_layout, 1, &region);
+        }
+    }
+
     void CommandBuffer::CopyImageToBuffer(VkImage source, VkImageLayout source_layout, VkBuffer destination, const VkBufferImageCopy& region)
     {
         ZENGINE_VALIDATE_ASSERT(m_command_buffer != VK_NULL_HANDLE, "Copy image command buffer is null")
@@ -2801,9 +3059,10 @@ namespace ZEngine::Hardwares
     {
         ZENGINE_VALIDATE_ASSERT(m_command_buffer != nullptr, "Command buffer can't be null")
 
-        if (m_active_pipeline)
+        const VkPipelineLayout layout = m_active_pipeline ? m_active_pipeline->Layout : m_graphics_pipeline_layout;
+        if (layout)
         {
-            vkCmdPushConstants(m_command_buffer, m_active_pipeline->Layout, stage_flags, offset, size, data);
+            vkCmdPushConstants(m_command_buffer, layout, stage_flags, offset, size, data);
         }
     }
 

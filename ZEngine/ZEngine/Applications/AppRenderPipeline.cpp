@@ -11,10 +11,12 @@
 #include <ZEngine/Profiling/Profiling.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GbufferPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/ViewportExportPass.h>
 #include <ZEngine/Rendering/Renderers/Pipelines/PSOCache.h>
 #include <ZEngine/Rendering/Specifications/FormatSpecification.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/Windows/CoreWindow.h>
+#include <ZEngine/Windows/GLFWRuntime.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -76,23 +78,18 @@ namespace ZEngine::Applications
 
         ZUIRenderPass->Initialize(Device);
         SceneRenderer->Initialize(Device);
+        m_viewport_export = ZPushStructCtor<Rendering::Renderers::ViewportExportPass>(Device->Arena);
+        m_viewport_export->AddToGraph(*SceneRenderer->RenderGraph);
         SceneRenderer->RenderGraph->AddCallbackPass("ZUI Draw Pass", ZUIRenderPass);
 
         m_next_frame_state_sequence = 1;
-        m_next_overlay_sequence     = 1;
-        OverlayBuildAvailable.value.store(true, std::memory_order_relaxed);
+        ZENGINE_VALIDATE_ASSERT(OverlayMailbox.Reset(), "UI overlay mailbox has outstanding readers or writers")
         for (uint32_t slot = 0; slot < MaxFrameStateBufferCount; ++slot)
         {
             FrameStates[slot] = {};
             FrameStateSlots[slot].value.store(static_cast<uint32_t>(PayloadSlotState::Free), std::memory_order_relaxed);
             FrameStateSequences[slot].value.store(0, std::memory_order_relaxed);
         }
-        for (uint32_t slot = 0; slot < MaxOverlayBufferCount; ++slot)
-        {
-            OverlayPayloads[slot] = {};
-            OverlayPayloadStates[slot].value.store(static_cast<uint32_t>(PayloadSlotState::Free), std::memory_order_relaxed);
-        }
-
         // UIContext arena: created by Engine::Initialize via MemoryBudgetConfig::Editor().UIContext
         // (128 MB budgeted: UI arenas ~60 MB, immutable scene-instance slots ~15 MB).
         auto* ui_arena = &Engine::GetContext()->UIContextArena;
@@ -117,9 +114,14 @@ namespace ZEngine::Applications
     void AppRenderPipeline::Shutdown()
     {
         ZENGINE_VALIDATE_ASSERT(m_prepared_frame_count == 0, "Prepared frames must retire before pipeline shutdown")
+        ZENGINE_VALIDATE_ASSERT(OverlayMailbox.Reset(), "UI overlay mailbox has outstanding readers or writers")
         SceneRenderer->Deinitialize();
         if (ZUICtx)
         {
+            if (Device && Device->CurrentWindow)
+            {
+                Windows::GLFWRuntime::ResetZUITextInput(Device->CurrentWindow->GetNativeWindow());
+            }
             ZEngine::UI::ZUIContextDestroy(ZUICtx);
         }
         for (uint32_t i = 0; i < MaxOverlayBufferCount; ++i)
@@ -182,7 +184,7 @@ namespace ZEngine::Applications
         return true;
     }
 
-    bool AppRenderPipeline::BeginFrame()
+    bool AppRenderPipeline::BeginFrame(bool render_without_primary)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.BeginFrame");
         PumpReturnViewRefresh();
@@ -194,9 +196,20 @@ namespace ZEngine::Applications
 
         auto swapchain = Device->SwapchainPtr;
 
-        swapchain->AcquireNextImage(CurrentFrameContextIndex);
+        if (render_without_primary)
+        {
+            swapchain->BeginFrameWithoutImage(CurrentFrameContextIndex);
+        }
+        else
+        {
+            swapchain->AcquireNextImage(CurrentFrameContextIndex);
+        }
         if (!swapchain->IsFrameValid())
         {
+            if (Device->IsDeviceLost.load(std::memory_order_acquire))
+            {
+                return false;
+            }
             if (Device->RRM)
             {
                 static_cast<Rendering::RenderResourceManager*>(Device->RRM)->PollFrameResources();
@@ -337,7 +350,10 @@ namespace ZEngine::Applications
 
         // A frame without UI geometry never enters dynamic rendering. The acquired
         // image must still be in PRESENT_SRC_KHR before the presentation bridge.
-        CurrentCmdBuf->TransitionSwapchainImageToPresent();
+        if (!Device->SwapchainPtr->IsRenderingWithoutImage())
+        {
+            CurrentCmdBuf->TransitionSwapchainImageToPresent();
+        }
         Device->CommandBufferMgr->EnqueueBuffer(CurrentCmdBuf);
         Device->CommandBufferMgr->EndEnqueuedBuffers();
 
@@ -663,6 +679,10 @@ namespace ZEngine::Applications
             SceneRenderer->RequestSceneColorCapture(state.SceneCapture.Complete, state.SceneCapture.Cancelled, state.SceneCapture.Context);
         }
         auto* const recorded = SceneRenderer->DrawScene(frame_index, thread_index, CurrentCmdBuf, camera, use_initial_frame ? &initial_frame : nullptr);
+        if (m_viewport_export)
+        {
+            m_viewport_export->FinishRecording(*Device, recorded != nullptr);
+        }
         if (recorded)
         {
             CurrentCmdBuf = recorded;
@@ -684,6 +704,19 @@ namespace ZEngine::Applications
             Device->SwapchainPtr->EnqueueRenderWorkSubmittedCallback(&AppRenderPipeline::OnSceneFrameSubmitted, this);
         }
         ZUIRenderPass->SetPayload(nullptr);
+    }
+
+    void AppRenderPipeline::SetAuxiliaryViewportEnabled(bool enabled)
+    {
+        if (m_viewport_export)
+        {
+            m_viewport_export->SetEnabled(enabled);
+        }
+    }
+
+    Rendering::Textures::TextureHandle AppRenderPipeline::GetAuxiliaryViewportTexture() const
+    {
+        return m_viewport_export ? m_viewport_export->GetPublishedTexture() : Rendering::Textures::TextureHandle{};
     }
 
     void AppRenderPipeline::OnSceneFrameSubmitted(void* context, Rendering::Primitives::Semaphore* timeline, uint64_t timeline_value)
@@ -715,7 +748,7 @@ namespace ZEngine::Applications
             // the physical swapchain, while input is converted to the same UI space.
             if (Device->CurrentWindow)
             {
-                auto* native        = static_cast<GLFWwindow*>(Device->CurrentWindow->GetNativeWindow());
+                auto* native        = Device->CurrentWindow->GetNativeWindow();
                 float content_scale = 1.f;
                 if (native)
                 {
@@ -743,20 +776,12 @@ namespace ZEngine::Applications
                     glfwGetFramebufferSize(native, &fb_w, &fb_h);
                 }
 
-                win_w                           = win_w > 0 ? win_w : 1;
-                win_h                           = win_h > 0 ? win_h : 1;
-                fb_w                            = fb_w > 0 ? fb_w : win_w;
-                fb_h                            = fb_h > 0 ? fb_h : win_h;
+                win_w = win_w > 0 ? win_w : 1;
+                win_h = win_h > 0 ? win_h : 1;
+                fb_w  = fb_w > 0 ? fb_w : win_w;
+                fb_h  = fb_h > 0 ? fb_h : win_h;
 
-                const float framebuffer_scale_x = (float) fb_w / (float) win_w;
-                const float framebuffer_scale_y = (float) fb_h / (float) win_h;
-                const float ui_scale            = fmaxf(0.5f, fmaxf(content_scale, fmaxf(framebuffer_scale_x, framebuffer_scale_y)));
-
-                ZUICtx->ScreenW                 = (uint32_t) fmaxf(1.f, roundf((float) fb_w / ui_scale));
-                ZUICtx->ScreenH                 = (uint32_t) fmaxf(1.f, roundf((float) fb_h / ui_scale));
-                ZUICtx->UIScale                 = (float) fb_w / (float) ZUICtx->ScreenW;
-                ZUICtx->InputScale[0]           = (float) ZUICtx->ScreenW / (float) win_w;
-                ZUICtx->InputScale[1]           = (float) ZUICtx->ScreenH / (float) win_h;
+                ZEngine::UI::ZUIUpdateWindowMetrics(ZUICtx, win_w, win_h, fb_w, fb_h, content_scale);
                 if (!ZUICtx->UIScaleLogged || previous_screen_w != ZUICtx->ScreenW || previous_screen_h != ZUICtx->ScreenH || previous_scale != ZUICtx->UIScale)
                 {
                     ZENGINE_CORE_INFO("[ZUI] UIScale={:.2f} Screen={}x{} Window={}x{} Framebuffer={}x{} ContentScale={:.2f} InputScale={:.2f}x{:.2f}", ZUICtx->UIScale, ZUICtx->ScreenW, ZUICtx->ScreenH, win_w, win_h, fb_w, fb_h, content_scale, ZUICtx->InputScale[0], ZUICtx->InputScale[1]);
@@ -779,7 +804,9 @@ namespace ZEngine::Applications
     {
         ZENGINE_VALIDATE_ASSERT(payload_slot < MaxOverlayBufferCount, "AppRenderPipeline::FillOverlayPayload: invalid payload slot")
 
-        payload.ZUIOverlay = {};
+        payload.ZUIOverlay        = {};
+        payload.FramebufferWidth  = Device && Device->CurrentWindow ? Device->CurrentWindow->GetWidth() : 0;
+        payload.FramebufferHeight = Device && Device->CurrentWindow ? Device->CurrentWindow->GetHeight() : 0;
         if (ZUIRenderPass && ZUICtx && ZUICtx->Root)
         {
             ZUIPayloadArenas[payload_slot].Clear();
@@ -1125,111 +1152,29 @@ namespace ZEngine::Applications
         }
     }
 
-    bool AppRenderPipeline::BeginOverlayWrite(OverlayPayload*& payload, uint32_t& payload_slot)
+    bool AppRenderPipeline::BeginOverlayWrite(OverlayPayloadPtr& payload, uint32_t& payload_slot)
     {
-        constexpr uint32_t free_state     = static_cast<uint32_t>(PayloadSlotState::Free);
-        constexpr uint32_t write_state    = static_cast<uint32_t>(PayloadSlotState::Writing);
-
-        // The render thread releases one token after each completed frame. This
-        // keeps costly UI generation presentation-paced while retaining a
-        // dedicated latest-state mailbox for input and camera updates.
-        bool               expected_token = true;
-        if (!OverlayBuildAvailable.value.compare_exchange_strong(expected_token, false, std::memory_order_acq_rel, std::memory_order_acquire))
-        {
-            payload      = nullptr;
-            payload_slot = 0;
-            return false;
-        }
-
-        for (uint32_t slot = 0; slot < MaxOverlayBufferCount; ++slot)
-        {
-            uint32_t expected = free_state;
-            if (OverlayPayloadStates[slot].value.compare_exchange_strong(expected, write_state, std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                payload      = &OverlayPayloads[slot];
-                payload_slot = slot;
-                return true;
-            }
-        }
-
-        // A token with no free slot is transient (for example while a frame is
-        // handing an overlay over). Return it rather than suppressing the next
-        // eligible UI build.
-        OverlayBuildAvailable.value.store(true, std::memory_order_release);
-        payload      = nullptr;
-        payload_slot = 0;
-        return false;
+        return OverlayMailbox.BeginWrite(payload, payload_slot);
     }
 
     void AppRenderPipeline::PublishOverlay(uint32_t payload_slot)
     {
-        ZENGINE_VALIDATE_ASSERT(payload_slot < MaxOverlayBufferCount, "AppRenderPipeline::PublishOverlay: invalid payload slot")
-        ZENGINE_VALIDATE_ASSERT(OverlayPayloadStates[payload_slot].value.load(std::memory_order_relaxed) == static_cast<uint32_t>(PayloadSlotState::Writing), "AppRenderPipeline::PublishOverlay: slot is not being written")
-
-        OverlayPayloads[payload_slot].Sequence = m_next_overlay_sequence++;
-        OverlayPayloadStates[payload_slot].value.store(static_cast<uint32_t>(PayloadSlotState::Ready), std::memory_order_release);
+        ZENGINE_VALIDATE_ASSERT(OverlayMailbox.Publish(payload_slot), "AppRenderPipeline::PublishOverlay: slot is not being written")
     }
 
-    bool AppRenderPipeline::BeginOverlayRead(OverlayPayload*& payload, uint32_t& payload_slot)
+    bool AppRenderPipeline::BeginOverlayRead(OverlayPayloadPtr& payload, uint32_t& payload_slot)
     {
-        constexpr uint32_t ready_state = static_cast<uint32_t>(PayloadSlotState::Ready);
-        constexpr uint32_t read_state  = static_cast<uint32_t>(PayloadSlotState::Reading);
-        constexpr uint32_t free_state  = static_cast<uint32_t>(PayloadSlotState::Free);
-
-        // Select the latest payload and recycle older unread payloads.
-        for (;;)
-        {
-            uint32_t newest_slot     = MaxOverlayBufferCount;
-            uint64_t newest_sequence = 0;
-            for (uint32_t slot = 0; slot < MaxOverlayBufferCount; ++slot)
-            {
-                if (OverlayPayloadStates[slot].value.load(std::memory_order_acquire) == ready_state && OverlayPayloads[slot].Sequence > newest_sequence)
-                {
-                    newest_slot     = slot;
-                    newest_sequence = OverlayPayloads[slot].Sequence;
-                }
-            }
-
-            if (newest_slot == MaxOverlayBufferCount)
-            {
-                payload      = nullptr;
-                payload_slot = 0;
-                return false;
-            }
-
-            uint32_t expected = ready_state;
-            if (OverlayPayloadStates[newest_slot].value.compare_exchange_strong(expected, read_state, std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                // The selected slot is now immutable. Any older ready overlay
-                // can be safely recycled; its arena is never cleared until a
-                // later writer claims that slot.
-                for (uint32_t slot = 0; slot < MaxOverlayBufferCount; ++slot)
-                {
-                    if (slot == newest_slot)
-                    {
-                        continue;
-                    }
-                    expected = ready_state;
-                    OverlayPayloadStates[slot].value.compare_exchange_strong(expected, free_state, std::memory_order_acq_rel, std::memory_order_acquire);
-                }
-
-                payload      = &OverlayPayloads[newest_slot];
-                payload_slot = newest_slot;
-                return true;
-            }
-        }
+        return OverlayMailbox.BeginRead(payload, payload_slot);
     }
 
     void AppRenderPipeline::EndOverlayRead(uint32_t payload_slot)
     {
-        ZENGINE_VALIDATE_ASSERT(payload_slot < MaxOverlayBufferCount, "AppRenderPipeline::EndOverlayRead: invalid payload slot")
-        ZENGINE_VALIDATE_ASSERT(OverlayPayloadStates[payload_slot].value.load(std::memory_order_relaxed) == static_cast<uint32_t>(PayloadSlotState::Reading), "AppRenderPipeline::EndOverlayRead: slot is not being read")
-        OverlayPayloadStates[payload_slot].value.store(static_cast<uint32_t>(PayloadSlotState::Free), std::memory_order_release);
+        ZENGINE_VALIDATE_ASSERT(OverlayMailbox.EndRead(payload_slot), "AppRenderPipeline::EndOverlayRead: slot is not being read")
     }
 
     void AppRenderPipeline::NotifyOverlayFrameComplete()
     {
-        OverlayBuildAvailable.value.store(true, std::memory_order_release);
+        OverlayMailbox.NotifyFrameComplete();
     }
 
     void AppRenderPipeline::EndOverlayFrame()
@@ -1239,52 +1184,9 @@ namespace ZEngine::Applications
             ZEngine::UI::ZUIEndFrame(ZUICtx);
         }
 
-        // Resolve the semantic cursor selected by this UI frame and flush
-        // clipboard writes. Cursor handles remain process-lifetime GLFW objects.
         if (Device && Device->CurrentWindow)
         {
-            auto* gw = static_cast<GLFWwindow*>(Device->CurrentWindow->GetNativeWindow());
-            if (gw)
-            {
-                // Flush Ctrl+C clipboard write (set by ZUITextField when focused)
-                if (ZUICtx && ZUICtx->ClipboardWrite[0] != '\0')
-                {
-                    glfwSetClipboardString(gw, ZUICtx->ClipboardWrite);
-                    ZUICtx->ClipboardWrite[0] = '\0';
-                }
-                const auto         request     = ZUICtx ? ZUICtx->Cursor : ZEngine::UI::ZUICursor::Default;
-                static GLFWcursor* s_crosshair = nullptr;
-                static GLFWcursor* s_hresize   = nullptr;
-                static GLFWcursor* s_vresize   = nullptr;
-                if (!s_crosshair)
-                {
-                    s_crosshair = glfwCreateStandardCursor(GLFW_CROSSHAIR_CURSOR);
-                }
-                if (!s_hresize)
-                {
-                    s_hresize = glfwCreateStandardCursor(GLFW_HRESIZE_CURSOR);
-                }
-                if (!s_vresize)
-                {
-                    s_vresize = glfwCreateStandardCursor(GLFW_VRESIZE_CURSOR);
-                }
-                if (request == ZEngine::UI::ZUICursor::Crosshair && s_crosshair)
-                {
-                    glfwSetCursor(gw, s_crosshair);
-                }
-                else if (request == ZEngine::UI::ZUICursor::HorizontalResize && s_hresize)
-                {
-                    glfwSetCursor(gw, s_hresize);
-                }
-                else if (request == ZEngine::UI::ZUICursor::VerticalResize && s_vresize)
-                {
-                    glfwSetCursor(gw, s_vresize);
-                }
-                else
-                {
-                    glfwSetCursor(gw, nullptr); // restore default
-                }
-            }
+            Windows::GLFWRuntime::ApplyZUIOutput(Device->CurrentWindow->GetNativeWindow(), ZUICtx);
         }
     }
 } // namespace ZEngine::Applications

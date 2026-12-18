@@ -4,43 +4,30 @@
 
 namespace ZEngine::Windows
 {
+    using WindowEventCallback = void (*)(Core::CoreEvent& event, void* context);
+
     struct WindowProperty
     {
-    public:
-        unsigned int                          Width{0}, Height{0};
-        const char*                           Title{};
-        bool                                  VSync{true};
-        float                                 AspectRatio{0.0f};
-        bool                                  IsMinimized{false};
-        int                                   Dpi{0};
-        float                                 DpiScale{0};
-        std::function<void(Core::CoreEvent&)> CallbackFn;
+        cstring             Title{};
+        WindowEventCallback CallbackFn{nullptr};
+        void*               CallbackContext{nullptr};
+        double              LastCursorX{0.0};
+        double              LastCursorY{0.0};
+        unsigned int        Width{0}, Height{0};
+        int                 Dpi{0};
+        float               AspectRatio{0.0f};
+        float               DpiScale{0};
+        bool                VSync{true};
+        bool                IsMinimized{false};
 
-    public:
-        WindowProperty(unsigned int width = 1080, unsigned int height = 800, const char* title = "Engine Window") : Width(width), Height(height)
-        {
-            Title = title;
-            UpdateAspectRatio();
-        }
+        WindowProperty(unsigned int width = 1080, unsigned int height = 800, cstring title = "Engine Window");
+        ~WindowProperty();
 
-        ~WindowProperty() = default;
-
-        void SetWidth(unsigned int w)
-        {
-            Width = w;
-            UpdateAspectRatio();
-        }
-
-        void SetHeight(unsigned int h)
-        {
-            Height = h;
-            UpdateAspectRatio();
-        }
+        void SetWidth(unsigned int w);
+        void SetHeight(unsigned int h);
+        void DispatchEvent(Core::CoreEvent& event) const;
 
     private:
-        void UpdateAspectRatio()
-        {
-            AspectRatio = (float) Width / (float) Height;
-        }
+        void UpdateAspectRatio();
     };
 } // namespace ZEngine::Windows
