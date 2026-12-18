@@ -77,6 +77,86 @@ TEST_F(ZUIPanelTest, LayoutRoundtripPreservesSpacedTitlesVisibilityAndActiveTab)
     EXPECT_EQ(panel->ViewCount, 2u);
 }
 
+TEST_F(ZUIPanelTest, RepeatedSplitAndCollapseReuseNodeStorage)
+{
+    auto*          tree = manager.DockTree;
+    const uint64_t key  = panel->DockKey;
+    ZUIDockSplitH(tree, tree->Root, .5f, key, 123);
+    auto* removed = ZUIDockFindLeaf(tree, 123);
+    ASSERT_NE(removed, nullptr);
+    const uint64_t generation = removed->Generation;
+    tree->Focused             = removed;
+    ZUIDockCollapseLeaf(tree, removed);
+    EXPECT_EQ(tree->Focused, nullptr);
+    const auto bytes = memory.MainArena.m_current_offset;
+    for (uint32_t i = 0; i < 1000; ++i)
+    {
+        ZUIDockSplitH(tree, tree->Root, .5f, key, 123);
+        auto* extra = ZUIDockFindLeaf(tree, 123);
+        ASSERT_NE(extra, nullptr);
+        if (i == 0)
+        {
+            EXPECT_EQ(extra, removed);
+            EXPECT_NE(extra->Generation, generation);
+        }
+        ZUIDockCollapseLeaf(tree, extra);
+        EXPECT_EQ(memory.MainArena.m_current_offset, bytes);
+        ASSERT_NE(tree->Root, nullptr);
+        EXPECT_EQ(tree->Root->ContentKey, key);
+    }
+}
+
+TEST_F(ZUIPanelTest, SplitAllocationFailurePreservesTheOriginalLeaf)
+{
+    alignas(16) unsigned char             storage[sizeof(ZUIDockNode) + 16] = {};
+    ZEngine::Core::Memory::ArenaAllocator arena                             = {};
+    ASSERT_TRUE(arena.InitializeBorrowed(storage, sizeof(storage), "DockAllocationFailure"));
+    ZUIDockNode root = {};
+    root.ContentKey  = 42;
+    root.IsCentral   = true;
+    ZUIDockTree tree = {};
+    tree.Arena       = &arena;
+    tree.Root        = &root;
+    EXPECT_EQ(ZUIDockSplitH(&tree, &root, .5f, 42, 43), nullptr);
+    const auto bytes = arena.m_current_offset;
+    EXPECT_EQ(ZUIDockSplitV(&tree, &root, .5f, 42, 43), nullptr);
+    EXPECT_EQ(arena.m_current_offset, bytes);
+    EXPECT_EQ(tree.Root, &root);
+    EXPECT_EQ(root.ContentKey, 42u);
+    EXPECT_TRUE(root.IsCentral);
+    EXPECT_EQ(root.First, nullptr);
+    EXPECT_EQ(root.Last, nullptr);
+    EXPECT_EQ(root.ChildCount, 0u);
+}
+
+TEST_F(ZUIPanelTest, RepeatedLayoutLoadsReuseRetiredTrees)
+{
+    ZUIDockSave(&manager, path.c_str());
+    ASSERT_TRUE(Load());
+    ASSERT_TRUE(Load()); // Warm both the current and replacement trees.
+    const auto bytes = memory.MainArena.m_current_offset;
+    for (uint32_t i = 0; i < 100; ++i)
+    {
+        ASSERT_TRUE(Load());
+        EXPECT_EQ(memory.MainArena.m_current_offset, bytes);
+        EXPECT_EQ(ZUIDockFindLeaf(manager.DockTree, panel->DockKey), manager.DockTree->Root);
+        EXPECT_EQ(panel->ViewCount, 2u);
+    }
+}
+
+TEST_F(ZUIPanelTest, InvalidLayoutTreePreservesCurrentLayout)
+{
+    auto* original = manager.DockTree->Root;
+    FILE* file     = fopen(path.c_str(), "w");
+    ASSERT_NE(file, nullptr);
+    fprintf(file, "# ZUI Layout v4\nnode 0 -1 0 0 1\nnode 1 1 1 0 1 7b 0 0\n");
+    fclose(file);
+    EXPECT_FALSE(Load());
+    EXPECT_EQ(manager.DockTree->Root, original);
+    EXPECT_EQ(original->ContentKey, panel->DockKey);
+    EXPECT_EQ(panel->ViewCount, 2u);
+}
+
 TEST_F(ZUIPanelTest, OldSingleWordAndTitleOnlyRecordsStillLoad)
 {
     FILE* file = fopen(path.c_str(), "w");
@@ -745,6 +825,38 @@ TEST_F(DockSplittersTest, OversizedTreesBoundTrackingAndDiscardStaleSlotsAfterCo
         EXPECT_EQ(Divider(i, true), nullptr);
 }
 
+TEST_F(DockSplittersTest, ReusedNodeDoesNotInheritAnOldDividerDrag)
+{
+    Build(true);
+    Hover();
+    const auto* hit = Divider(0, true);
+    ASSERT_NE(hit, nullptr);
+    ctx.HotKey = ctx.ActiveKey = hit->Key;
+    ctx.MousePressed[0] = ctx.MouseDown[0] = true;
+    ctx.PrevMousePos[0]                    = ctx.MousePos[0];
+    ctx.PrevMousePos[1]                    = ctx.MousePos[1];
+    Build(true);
+    ASSERT_NE(Divider(), nullptr);
+
+    auto*      tree           = manager.DockTree;
+    auto*      old_root       = tree->Root;
+    const auto old_generation = old_root->Generation;
+    ZUIDockCollapseLeaf(tree, old_root->Last);
+    auto* reused = ZUIDockSplitH(tree, tree->Root, .5f, panel->DockKey, 200);
+    ASSERT_EQ(reused, old_root);
+    ASSERT_NE(reused->Generation, old_generation);
+    ASSERT_NE(ZUIDockSplitV(tree, reused, .5f, panel->DockKey, 300), nullptr);
+    manager.AddView(manager.AddPanel(300), &nested);
+
+    ctx.MousePressed[0] = false;
+    ctx.MousePos[0] = ctx.MousePos[1] = 0.f;
+    ctx.PrevMousePos[0] = ctx.PrevMousePos[1] = 0.f;
+    Build(true);
+    EXPECT_EQ(Divider(0), nullptr);
+    EXPECT_EQ(Divider(1), nullptr);
+    EXPECT_EQ(ctx.Cursor, ZUICursor::Default);
+}
+
 TEST_F(DockSplittersTest, RepeatedHoverAndIdleFramesDoNotGrowPersistentStorage)
 {
     Build(true);
@@ -1045,6 +1157,34 @@ TEST_F(DocumentTabsTest, ExhaustedPanelPoolRejectsSplitWithoutMutatingDockTree)
     EXPECT_EQ(destination->ViewCount, 1u);
     EXPECT_EQ(manager.PanelCount, kMaxPanels);
     EXPECT_FALSE(manager.LayoutDirty);
+}
+
+TEST_F(DocumentTabsTest, FailedSplitAllocationKeepsTheViewsAndPanelSlotsUnchanged)
+{
+    View                                  destination_view{"Destination"};
+    auto*                                 destination                       = AddDestination(&destination_view);
+    alignas(16) unsigned char             storage[sizeof(ZUIDockNode) + 16] = {};
+    ZEngine::Core::Memory::ArenaAllocator limited                           = {};
+    ASSERT_TRUE(limited.InitializeBorrowed(storage, sizeof(storage), "DockMoveFailure"));
+    auto* tree             = manager.DockTree;
+    auto* original_arena   = tree->Arena;
+    auto* original_free    = tree->FreeNodes;
+    tree->Arena            = &limited;
+    tree->FreeNodes        = nullptr;
+    auto*      root        = tree->Root;
+    const auto sequence    = manager.DragKeySeq;
+    const auto panel_count = manager.PanelCount;
+    manager.LayoutDirty    = false;
+    Drop(panel, 2, 395.f, 350.f);
+    EXPECT_EQ(tree->Root, root);
+    EXPECT_EQ(panel->ViewCount, 4u);
+    EXPECT_EQ(panel->Views[2], &importer);
+    EXPECT_EQ(destination->ViewCount, 1u);
+    EXPECT_EQ(manager.PanelCount, panel_count);
+    EXPECT_EQ(manager.DragKeySeq, sequence);
+    EXPECT_FALSE(manager.LayoutDirty);
+    tree->Arena     = original_arena;
+    tree->FreeNodes = original_free;
 }
 
 TEST_F(DocumentTabsTest, RemovingTheOnlyVisibleSourceTabKeepsHiddenViewsRestorable)

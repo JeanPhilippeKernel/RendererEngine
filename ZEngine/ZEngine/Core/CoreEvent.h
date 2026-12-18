@@ -57,7 +57,8 @@ namespace ZEngine::Core
         SceneViewportResized,
         SceneViewportFocused,
         SceneViewportUnfocused,
-        SceneTextureAvailable
+        SceneTextureAvailable,
+        WindowFilesDropped
     };
 
     class CoreEvent

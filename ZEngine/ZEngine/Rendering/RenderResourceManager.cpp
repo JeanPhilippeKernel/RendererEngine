@@ -868,34 +868,21 @@ namespace ZEngine::Rendering
 
     void RenderResourceManager::InitGlobalBuffers()
     {
-        VkDeviceSize vtx_capacity = 0;
-        VkDeviceSize idx_capacity = 0;
+        const bool         project_override = m_device->GeometryStreamingBudget != 0;
+        const VkDeviceSize requested        = project_override ? std::clamp(m_device->GeometryStreamingBudget / 2, GLOBAL_VTX_MIN, GLOBAL_VTX_CAPACITY) : DeriveGeometryBudget(m_device->PhysicalDeviceMemoryProperties);
+        // Scene shaders bind each pool as a single storage-buffer descriptor.
+        const auto         range_limit      = m_device->PhysicalDeviceProperties.properties.limits.maxStorageBufferRange;
+        const auto         capacity         = std::min(requested, static_cast<VkDeviceSize>(range_limit));
+        ZENGINE_LOG_RENDER_INFO("[RRM] Geometry pool: {} MiB vertex + {} MiB index ({}, storage descriptor limit {} MiB)", capacity >> 20, capacity >> 20, project_override ? "project override" : "device-local budget", range_limit >> 20)
 
-        if (m_device->GeometryStreamingBudget != 0)
-        {
-            // Explicit project.json override: split evenly, clamp to [min, max].
-            VkDeviceSize half = m_device->GeometryStreamingBudget / 2;
-            half              = std::max(half, GLOBAL_VTX_MIN);
-            half              = std::min(half, GLOBAL_VTX_CAPACITY);
-            vtx_capacity      = half;
-            idx_capacity      = half;
-            ZENGINE_LOG_RENDER_INFO("[RRM] Geometry pool: project override {} MB vtx + {} MB idx", vtx_capacity >> 20, idx_capacity >> 20)
-        }
-        else
-        {
-            vtx_capacity = DeriveGeometryBudget(m_device->PhysicalDeviceMemoryProperties);
-            idx_capacity = vtx_capacity;
-            ZENGINE_LOG_RENDER_INFO("[RRM] Geometry pool: auto-detected {} MB vtx + {} MB idx (15% of largest device-local heap)", vtx_capacity >> 20, idx_capacity >> 20)
-        }
-
-        m_pool.VertexBuffer = m_device->GpuMem.AllocateBuffer(vtx_capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemoryDomain::DeviceGeometry, "RRM::GlobalVertexBuffer");
-        m_pool.IndexBuffer  = m_device->GpuMem.AllocateBuffer(idx_capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemoryDomain::DeviceGeometry, "RRM::GlobalIndexBuffer");
+        m_pool.VertexBuffer = m_device->GpuMem.AllocateBuffer(capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemoryDomain::DeviceGeometry, "RRM::GlobalVertexBuffer");
+        m_pool.IndexBuffer  = m_device->GpuMem.AllocateBuffer(capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemoryDomain::DeviceGeometry, "RRM::GlobalIndexBuffer");
         ZENGINE_VALIDATE_ASSERT(m_pool.VertexBuffer, "RRM: global vertex buffer allocation failed")
         ZENGINE_VALIDATE_ASSERT(m_pool.IndexBuffer, "RRM: global index buffer allocation failed")
         // Live slots plus at most MAX_BUFFERS detached pinned versions can each
         // contribute a hole on both axes. Spare nodes cover edge holes and transient
         // insertion/coalescing during replacement. Admission remains entirely bounded.
-        m_pool.Initialize(m_device->Arena, vtx_capacity, idx_capacity, MAX_BUFFERS * 4 + 8);
+        m_pool.Initialize(m_device->Arena, capacity, capacity, MAX_BUFFERS * 4 + 8);
 
         m_builtin_vertex_buf = m_device->GpuMem.AllocateBuffer(BUILTIN_VTX_CAPACITY, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemoryDomain::DeviceGeometry, "RRM::BuiltinVertexBuffer");
         m_builtin_index_buf  = m_device->GpuMem.AllocateBuffer(BUILTIN_IDX_CAPACITY, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemoryDomain::DeviceGeometry, "RRM::BuiltinIndexBuffer");
@@ -2185,6 +2172,13 @@ namespace ZEngine::Rendering
         }
         std::lock_guard lock(m_texture_version_mutex);
         m_untracked_texture_writes[handle.Index] = handle;
+        auto& producer                           = m_texture_producer_completions[handle.Index];
+        if (producer.Texture == handle)
+        {
+            // A direct write has no completion proof until its owner supplies one.
+            producer.ConsumerAcquired  = false;
+            producer.ConsumerDiscarded = true;
+        }
     }
 
     RenderResourceManager::TextureVersionPin::~TextureVersionPin()
@@ -2382,6 +2376,14 @@ namespace ZEngine::Rendering
             return false;
         }
         record.PreviouslyAdmitted = false;
+        auto& mutable_producer    = m_texture_producer_completions[handle.Index];
+        if (mutable_producer.Texture == handle)
+        {
+            // Reconstruction and other writes invalidate old contents even if
+            // the texture and image handles are reused. Preserve queue history.
+            mutable_producer.ConsumerAcquired  = false;
+            mutable_producer.ConsumerDiscarded = true;
+        }
         return true;
     }
 
@@ -3112,6 +3114,92 @@ namespace ZEngine::Rendering
             return SceneTextureDescriptorState::Pending;
         }
         return record.ConsumerFamily == m_device->GraphicFamilyIndex ? SceneTextureDescriptorState::Ready : SceneTextureDescriptorState::Failed;
+    }
+
+    bool RenderResourceManager::PublishGraphTextureForGraphicsSampling(Textures::TextureHandle handle)
+    {
+        if (!m_device || !handle.Valid() || handle.Index >= TextureVersionCapacity || m_device->IsDeviceLost.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        const auto* texture = GetTexture(handle);
+        auto*       image   = texture ? m_device->ImageBufferManager.Access(texture->BufferHandle) : nullptr;
+        if (!texture || texture->Specification.IsAliasable || !image || !image->GetBuffer().OwnsAllocation || !image->GetImageViewHandle())
+        {
+            return false;
+        }
+        std::lock_guard lock(m_texture_version_mutex);
+        auto&           producer = m_texture_producer_completions[handle.Index];
+        const auto&     version  = m_texture_versions[handle.Index];
+        if ((version.Snapshot.Handle == handle && version.DestroyRequested) || (producer.Texture.Valid() && producer.Texture.Generation >= handle.Generation))
+        {
+            return false;
+        }
+        // The render graph tracks transitions separately from ImageBuffer's
+        // layout cache. Publish the sampled layout established by submission.
+        image->Layout = Specifications::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        producer      = {.Texture = handle, .ConsumerFamily = m_device->GraphicFamilyIndex, .ConsumerAcquired = true};
+        return true;
+    }
+
+    VkResult RenderResourceManager::ResolveAuxiliaryTexture(const TextureVersionPin& retained, VkDescriptorImageInfo* output)
+    {
+        const auto* snapshot = retained.Get();
+        if (!output || retained.m_owner != this || !snapshot || !m_device || !m_device->LogicalDevice || snapshot->Handle.Index >= TextureVersionCapacity || m_scene_resources_sealed.load(std::memory_order_acquire))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if (m_device->IsDeviceLost.load(std::memory_order_acquire))
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
+        const auto handle = snapshot->Handle;
+        if (TextureReleaseRequested(handle))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const auto* texture = GetTexture(handle);
+        auto*       image   = texture ? m_device->ImageBufferManager.Access(snapshot->Image) : nullptr;
+        if (!texture || texture->BufferHandle != snapshot->Image || texture->Specification.IsAliasable || !image || !image->GetBuffer().OwnsAllocation)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const auto decode = GetTextureDecodeState(handle);
+        if (decode == TextureDecodeState::Failed)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if (decode == TextureDecodeState::Pending)
+        {
+            return VK_NOT_READY;
+        }
+        bool failed = false;
+        if (!TextureProducerComplete(handle, &failed) || !TextureConsumerWorkRetired(handle, &failed))
+        {
+            return m_device->IsDeviceLost.load(std::memory_order_acquire) ? VK_ERROR_DEVICE_LOST : failed ? VK_ERROR_INITIALIZATION_FAILED : VK_NOT_READY;
+        }
+        {
+            std::lock_guard lock(m_texture_version_mutex);
+            const auto&     producer = m_texture_producer_completions[handle.Index];
+            if (producer.Texture != handle || producer.ConsumerDiscarded)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            if (producer.PendingSubmission || producer.Timeline || producer.AcquirePending || producer.ConsumerTimeline || !producer.ConsumerAcquired)
+            {
+                return VK_NOT_READY;
+            }
+            if (producer.ConsumerFamily != m_device->GraphicFamilyIndex)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+        }
+        if (image->Layout != Specifications::ImageLayout::SHADER_READ_ONLY_OPTIMAL || !image->GetImageViewHandle())
+        {
+            return VK_NOT_READY;
+        }
+        *output = image->GetDescriptorImageInfo();
+        return VK_SUCCESS;
     }
 
     bool RenderResourceManager::GetFrameTextureVersion(const TextureVersionPin& retained, TextureVersionSnapshot* snapshot)
@@ -6437,8 +6525,18 @@ namespace ZEngine::Rendering
         submit.commandBufferCount = 1;
         submit.pCommandBuffers    = &raw;
 
-        vkQueueSubmit(gfx_queue, 1, &submit, fence->GetHandle());
-        fence->Wait(UINT64_MAX);
+        const VkResult submitted  = vkQueueSubmit(gfx_queue, 1, &submit, fence->GetHandle());
+        const bool     completed  = submitted == VK_SUCCESS && fence->Wait(UINT64_MAX);
+        if (completed && (staging || ring_offset != std::numeric_limits<uint32_t>::max()) && handle.Index < TextureVersionCapacity)
+        {
+            std::lock_guard lock(m_texture_version_mutex);
+            auto&           producer    = m_texture_producer_completions[handle.Index];
+            producer                    = {};
+            producer.Texture            = handle;
+            producer.GraphicsUploadOnly = true;
+            producer.ConsumerFamily     = m_device->GraphicFamilyIndex;
+            producer.ConsumerAcquired   = true;
+        }
         cmd->ResetState();
 
         // Gated on the render timeline's own progress rather than marked safe at value 0 —

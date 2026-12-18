@@ -1,4 +1,5 @@
 #include <ZEngine/Engine.h>
+#include <ZEngine/Helpers/UTF8.h>
 #include <ZEngine/Windows/Platform/DesktopFileDialog.h>
 #include <stb/stb_image.h>
 #include <chrono>
@@ -25,6 +26,7 @@ extern "C" int ZEngineWindowOcclusionVisible(void* window);
 #include <ZEngine/Windows/GameWindow.h>
 #include <ZEngine/Windows/Inputs/IDevice.h>
 #include <ZEngine/Windows/Inputs/KeyCode.h>
+#include <limits>
 
 #if defined(__linux__)
 #include <ZEngine/Windows/Platform/WaylandPortalFileDialog.h>
@@ -42,6 +44,17 @@ using namespace ZEngine::Rendering::Renderers;
 
 namespace ZEngine::Windows
 {
+    static ZEngine::Input::InputManager* FrameInputFor(GLFWwindow* window)
+    {
+        auto* context      = Engine::GetContext();
+        auto* input_window = context ? (context->App ? context->App->FrameInputWindow() : context->Window) : nullptr;
+        if (!input_window || input_window->GetNativeWindow() != window)
+        {
+            return nullptr;
+        }
+        return context->InputManager;
+    }
+
     uint32_t GameWindow::GetWidth() const
     {
         return m_property.Width;
@@ -59,16 +72,43 @@ namespace ZEngine::Windows
 
     void GameWindow::RequestRestore()
     {
-        if (m_native_window && m_property.IsMinimized)
+        if (!m_native_window)
+        {
+            return;
+        }
+        if (m_property.IsMinimized)
         {
             glfwRestoreWindow(m_native_window);
+        }
+        if (glfwGetWindowAttrib(m_native_window, GLFW_FOCUSED) != GLFW_TRUE)
+        {
             glfwFocusWindow(m_native_window);
         }
     }
 
     void GameWindow::SetTitle(Core::Containers::StringView title)
     {
-        m_property.Title = title.data();
+        if (!m_native_window)
+        {
+            return;
+        }
+        if (m_is_auxiliary)
+        {
+            if ((!title.data() && title.size()) || title.size() >= sizeof(m_auxiliary_title))
+            {
+                return;
+            }
+            if (title.size() && ZEngine::Helpers::secure_memmove(m_auxiliary_title, sizeof(m_auxiliary_title), title.data(), title.size()) != ZEngine::Helpers::MEMORY_OP_SUCCESS)
+            {
+                return;
+            }
+            m_auxiliary_title[title.size()] = '\0';
+            m_property.Title                = m_auxiliary_title;
+        }
+        else
+        {
+            m_property.Title = title.data();
+        }
         glfwSetWindowTitle(m_native_window, m_property.Title);
     }
 
@@ -90,14 +130,15 @@ namespace ZEngine::Windows
         }
     }
 
-    void GameWindow::SetCallbackFunction(const EventCallbackFn& callback)
+    void GameWindow::SetCallbackFunction(EventCallbackFn callback, void* context)
     {
-        m_property.CallbackFn = callback;
+        m_property.CallbackFn      = callback;
+        m_property.CallbackContext = context;
     }
 
-    void* GameWindow::GetNativeWindow() const
+    GLFWwindow* GameWindow::GetNativeWindow() const
     {
-        return reinterpret_cast<void*>(m_native_window);
+        return m_native_window;
     }
 
     const WindowProperty& GameWindow::GetWindowProperty() const
@@ -114,12 +155,7 @@ namespace ZEngine::Windows
         m_property.Title  = cfg.Title.c_str();
         m_property.VSync  = cfg.EnableVsync;
 
-        // GLFW and the engine must use the same loader instance. Debug builds
-        // can link a differently named loader from the one GLFW would dlopen.
-        glfwInitVulkanLoader(vkGetInstanceProcAddr);
-
-        int glfw_init = glfwInit();
-        if (glfw_init == GLFW_FALSE)
+        if (!m_glfw.Acquire())
         {
             ZENGINE_CORE_CRITICAL("Unable to initialize glfw..")
             ZENGINE_EXIT_FAILURE();
@@ -128,10 +164,7 @@ namespace ZEngine::Windows
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         glfwWindowHint(GLFW_RESIZABLE, cfg.Resizable ? GLFW_TRUE : GLFW_FALSE);
 
-        glfwSetErrorCallback([](int error, const char* description) {
-            ZENGINE_CORE_CRITICAL("{}", description)
-            ZENGINE_EXIT_FAILURE();
-        });
+        glfwSetErrorCallback([](int error, const char* description) { ZENGINE_CORE_ERROR("GLFW error {}: {}", error, description) });
 
         m_native_window = glfwCreateWindow(m_property.Width, m_property.Height, m_property.Title, NULL, NULL);
 
@@ -146,9 +179,7 @@ namespace ZEngine::Windows
             const auto  icon_path      = engine_context && engine_context->EngineAssetsNativeRoot ? (std::filesystem::path(engine_context->EngineAssetsNativeRoot) / "Settings/Icons/AppIconBadge.png").string() : std::string{};
 #if !defined(__APPLE__)
 #if defined(__linux__)
-            // GLFW reports this as an error on Wayland, and this application's GLFW
-            // error callback is intentionally fatal. Wayland has no window-icon API;
-            // the compositor selects the application icon instead.
+            // Wayland has no window-icon API; the compositor selects the icon.
             if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND)
 #endif
             {
@@ -197,22 +228,7 @@ namespace ZEngine::Windows
 
         ZENGINE_CORE_INFO("Input devices initialized")
 
-        glfwSetWindowUserPointer(m_native_window, &m_property);
-
-        glfwSetFramebufferSizeCallback(m_native_window, GameWindow::__OnGlfwFrameBufferSizeChanged);
-
-        glfwSetWindowCloseCallback(m_native_window, GameWindow::__OnGlfwWindowClose);
-        glfwSetWindowSizeCallback(m_native_window, GameWindow::__OnGlfwWindowResized);
-        glfwSetWindowMaximizeCallback(m_native_window, GameWindow::__OnGlfwWindowMaximized);
-        glfwSetWindowIconifyCallback(m_native_window, GameWindow::__OnGlfwWindowMinimized);
-        glfwSetWindowFocusCallback(m_native_window, GameWindow::__OnGlfwWindowFocus);
-
-        glfwSetMouseButtonCallback(m_native_window, GameWindow::__OnGlfwMouseButtonRaised);
-        glfwSetScrollCallback(m_native_window, GameWindow::__OnGlfwMouseScrollRaised);
-        glfwSetKeyCallback(m_native_window, GameWindow::__OnGlfwKeyboardRaised);
-
-        glfwSetCursorPosCallback(m_native_window, GameWindow::__OnGlfwCursorMoved);
-        glfwSetCharCallback(m_native_window, GameWindow::__OnGlfwTextInputRaised);
+        InstallEventCallbacks();
 
         if (cfg.Maximize)
             glfwMaximizeWindow(m_native_window);
@@ -242,9 +258,91 @@ namespace ZEngine::Windows
 #endif
     }
 
+    bool GameWindow::TryInitializeAuxiliary(const WindowConfiguration& cfg)
+    {
+        cstring title = cfg.Title.c_str();
+        if (m_native_window || !cfg.Width || !cfg.Height || cfg.Width > static_cast<uint32_t>(std::numeric_limits<int>::max()) || cfg.Height > static_cast<uint32_t>(std::numeric_limits<int>::max()) || !title || ZEngine::Helpers::secure_strlen(title) >= sizeof(m_auxiliary_title))
+        {
+            return false;
+        }
+        if (!m_glfw.Acquire())
+        {
+            return false;
+        }
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        glfwWindowHint(GLFW_RESIZABLE, cfg.Resizable ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        m_native_window = glfwCreateWindow(static_cast<int>(cfg.Width), static_cast<int>(cfg.Height), title, nullptr, nullptr);
+        glfwDefaultWindowHints();
+        if (!m_native_window)
+        {
+            m_glfw.Release();
+            return false;
+        }
+        const auto title_length = ZEngine::Helpers::secure_strlen(title);
+        ZEngine::Helpers::secure_memcpy(m_auxiliary_title, sizeof(m_auxiliary_title), title, title_length + 1);
+        m_property.Title       = m_auxiliary_title;
+        m_property.VSync       = cfg.EnableVsync;
+        m_property.IsMinimized = false;
+        m_property.LastCursorX = 0.0;
+        m_property.LastCursorY = 0.0;
+        m_last_frame_time      = 0.f;
+        m_is_auxiliary         = true;
+        int width              = 0;
+        int height             = 0;
+        glfwGetFramebufferSize(m_native_window, &width, &height);
+        m_property.SetWidth(static_cast<uint32_t>(width));
+        m_property.SetHeight(static_cast<uint32_t>(height));
+        float x_scale = 1.f;
+        float y_scale = 1.f;
+        glfwGetWindowContentScale(m_native_window, &x_scale, &y_scale);
+        m_property.DpiScale = x_scale;
+#ifdef _WIN32
+        m_property.Dpi = GetDpiForWindow(glfwGetWin32Window(m_native_window));
+#endif
+        InstallEventCallbacks();
+        return true;
+    }
+
+    bool GameWindow::ShowAuxiliary()
+    {
+        if (!m_is_auxiliary || !m_native_window)
+        {
+            return false;
+        }
+        glfwShowWindow(m_native_window);
+        return true;
+    }
+
+    void GameWindow::InstallEventCallbacks()
+    {
+        glfwSetWindowUserPointer(m_native_window, &m_property);
+
+        glfwSetFramebufferSizeCallback(m_native_window, GameWindow::__OnGlfwFrameBufferSizeChanged);
+
+        glfwSetWindowCloseCallback(m_native_window, GameWindow::__OnGlfwWindowClose);
+        glfwSetWindowSizeCallback(m_native_window, GameWindow::__OnGlfwWindowResized);
+        glfwSetWindowMaximizeCallback(m_native_window, GameWindow::__OnGlfwWindowMaximized);
+        glfwSetWindowIconifyCallback(m_native_window, GameWindow::__OnGlfwWindowMinimized);
+        glfwSetWindowFocusCallback(m_native_window, GameWindow::__OnGlfwWindowFocus);
+
+        glfwSetMouseButtonCallback(m_native_window, GameWindow::__OnGlfwMouseButtonRaised);
+        glfwSetScrollCallback(m_native_window, GameWindow::__OnGlfwMouseScrollRaised);
+        glfwSetKeyCallback(m_native_window, GameWindow::__OnGlfwKeyboardRaised);
+
+        glfwSetCursorPosCallback(m_native_window, GameWindow::__OnGlfwCursorMoved);
+        glfwSetCharCallback(m_native_window, GameWindow::__OnGlfwTextInputRaised);
+        glfwSetDropCallback(m_native_window, GameWindow::__OnGlfwFilesDropped);
+    }
+
     void GameWindow::PollEvent()
     {
-        glfwPollEvents();
+        if (!m_native_window)
+        {
+            return;
+        }
+        GLFWRuntime::PollEvents();
 #if defined(__APPLE__) && ZENGINE_PROFILING
         const int visible = ZEngineWindowOcclusionVisible(glfwGetCocoaWindow(m_native_window));
         if (visible != m_previous_occlusion)
@@ -268,11 +366,9 @@ namespace ZEngine::Windows
 
     float GameWindow::GetDeltaTime()
     {
-        static float last_frame_time = 0.f;
-
-        float        time            = GetTime();
-        m_delta_time                 = time - last_frame_time;
-        last_frame_time              = time;
+        float time        = GetTime();
+        m_delta_time      = time - m_last_frame_time;
+        m_last_frame_time = time;
         return m_delta_time;
     }
 
@@ -283,72 +379,84 @@ namespace ZEngine::Windows
         {
             property->SetWidth(width);
             property->SetHeight(height);
-
-            ZENGINE_CORE_INFO("Window size updated, Width = {0}, Height = {1}", property->Width, property->Height)
         }
     }
 
     void GameWindow::__OnGlfwWindowClose(GLFWwindow* window)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (property)
+        if (property && property->CallbackFn)
         {
             WindowClosedEvent e;
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
+        }
+    }
+
+    void GameWindow::__OnGlfwFilesDropped(GLFWwindow* window, int count, const char** paths)
+    {
+        auto* property = static_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
+        if (property && property->CallbackFn && count > 0 && paths)
+        {
+            double x = 0.0, y = 0.0;
+            glfwGetCursorPos(window, &x, &y);
+            Events::WindowFilesDroppedEvent event({paths, static_cast<size_t>(count)}, x, y);
+            property->DispatchEvent(event);
         }
     }
 
     void GameWindow::__OnGlfwWindowResized(GLFWwindow* window, int width, int height)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (property)
+        if (property && property->CallbackFn)
         {
             WindowResizedEvent e{static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
     }
 
     void GameWindow::__OnGlfwWindowMaximized(GLFWwindow* window, int maximized)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (property)
+        if (property && property->CallbackFn)
         {
             if (maximized == GLFW_TRUE)
             {
                 WindowMaximizedEvent e;
-                property->CallbackFn(e);
+                property->DispatchEvent(e);
                 return;
             }
 
             WindowRestoredEvent e;
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
     }
 
     void GameWindow::__OnGlfwWindowMinimized(GLFWwindow* window, int minimized)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (property)
+        if (property && property->CallbackFn)
         {
             if (minimized == GLFW_TRUE)
             {
-                auto* engine_context = Engine::GetContext();
-                if (engine_context && engine_context->InputManager)
-                    engine_context->InputManager->SetWindowFocused(false);
+                if (auto* input = FrameInputFor(window))
+                {
+                    input->SetWindowFocused(false);
+                }
                 WindowMinimizedEvent e;
-                property->CallbackFn(e);
+                property->DispatchEvent(e);
                 return;
             }
             WindowRestoredEvent e;
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
     }
 
     void GameWindow::__OnGlfwWindowFocus(GLFWwindow* window, int focused)
     {
-        auto* engine_context = Engine::GetContext();
-        if (engine_context && engine_context->InputManager)
-            engine_context->InputManager->SetWindowFocused(focused == GLFW_TRUE);
+        if (auto* input = FrameInputFor(window))
+        {
+            input->SetWindowFocused(focused == GLFW_TRUE);
+        }
         // Preserve the edge as well as the current level. A loss and regain can
         // both arrive inside one glfwPollEvents call, before the next app update.
         auto* property = static_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
@@ -357,29 +465,29 @@ namespace ZEngine::Windows
         if (focused == GLFW_TRUE)
         {
             WindowFocusGainedEvent event = {};
-            property->CallbackFn(event);
+            property->DispatchEvent(event);
         }
         else
         {
             WindowFocusLostEvent event = {};
-            property->CallbackFn(event);
+            property->DispatchEvent(event);
         }
     }
 
     void GameWindow::__OnGlfwMouseButtonRaised(GLFWwindow* window, int button, int action, int mods)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (property)
+        if (property && property->CallbackFn)
         {
             if (action == GLFW_PRESS)
             {
                 MouseButtonPressedEvent e{static_cast<Inputs::GlfwKeyCode>(button)};
-                property->CallbackFn(e);
+                property->DispatchEvent(e);
                 return;
             }
 
             MouseButtonReleasedEvent e{static_cast<Inputs::GlfwKeyCode>(button)};
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
     }
 
@@ -388,46 +496,59 @@ namespace ZEngine::Windows
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
         if (property)
         {
+            if (auto* input = FrameInputFor(window))
+            {
+                input->AccumulateScroll(yoffset);
+            }
             MouseButtonWheelEvent e{xoffset, yoffset};
-            property->CallbackFn(e);
+            if (property->CallbackFn)
+            {
+                property->DispatchEvent(e);
+            }
         }
     }
 
     void GameWindow::__OnGlfwCursorMoved(GLFWwindow* window, double xpos, double ypos)
     {
-        static double   lastX = 0, lastY = 0; // Initial center
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
         if (property)
         {
-            auto* engine_context = Engine::GetContext();
-            if (engine_context && engine_context->InputManager)
-                engine_context->InputManager->AccumulateCursorPosition(xpos, ypos);
+            if (auto* input = FrameInputFor(window))
+            {
+                input->AccumulateCursorPosition(xpos, ypos);
+            }
 
-            double xoffset = (xpos - lastX);
-            double yoffset = (ypos - lastY);
-            lastX          = xpos;
-            lastY          = ypos;
+            double xoffset        = xpos - property->LastCursorX;
+            double yoffset        = ypos - property->LastCursorY;
+            property->LastCursorX = xpos;
+            property->LastCursorY = ypos;
             MouseButtonMovedEvent e{xpos, ypos, xoffset, yoffset};
-            property->CallbackFn(e);
+            if (property->CallbackFn)
+            {
+                property->DispatchEvent(e);
+            }
         }
     }
 
     void GameWindow::__OnGlfwTextInputRaised(GLFWwindow* window, unsigned int character)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (property)
+        if (property && property->CallbackFn)
         {
-            std::string arr;
-            arr.append(1, character);
-            TextInputEvent e{arr.c_str()};
-            property->CallbackFn(e);
+            char       bytes[4] = {};
+            const auto length   = Helpers::EncodeUTF8(character, bytes);
+            if (length)
+            {
+                TextInputEvent e{std::string_view(bytes, length)};
+                property->DispatchEvent(e);
+            }
         }
     }
 
     void GameWindow::__OnGlfwKeyboardRaised(GLFWwindow* window, int key, int scancode, int action, int mods)
     {
         WindowProperty* property = reinterpret_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
-        if (!property)
+        if (!property || !property->CallbackFn)
         {
             return;
         }
@@ -435,19 +556,19 @@ namespace ZEngine::Windows
         if (action == GLFW_PRESS)
         {
             KeyPressedEvent e{static_cast<Inputs::GlfwKeyCode>(key), 0};
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
 
         if (action == GLFW_RELEASE)
         {
             KeyReleasedEvent e{static_cast<Inputs::GlfwKeyCode>(key)};
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
 
         if (action == GLFW_REPEAT)
         {
             KeyPressedEvent e{static_cast<Inputs::GlfwKeyCode>(key), 1};
-            property->CallbackFn(e);
+            property->DispatchEvent(e);
         }
     }
 
@@ -466,15 +587,13 @@ namespace ZEngine::Windows
         return Platform::ShowDesktopFileDialog(m_native_window, save, type_filters, default_dir, filename, message);
     }
 
-    bool GameWindow::CreateSurface(void* instance, void** out_window_surface)
+    bool GameWindow::CreateSurface(VkInstance instance, VkSurfaceKHR* out_window_surface)
     {
-        if (!instance || !out_window_surface)
+        if (!m_native_window || !instance || !out_window_surface)
         {
             return false;
         }
-        VkInstance    vkInstance = reinterpret_cast<VkInstance>(instance);
-        VkSurfaceKHR* pSurface   = reinterpret_cast<VkSurfaceKHR*>(out_window_surface);
-        VkResult      result     = glfwCreateWindowSurface(vkInstance, m_native_window, nullptr, pSurface);
+        const VkResult result = glfwCreateWindowSurface(instance, m_native_window, nullptr, out_window_surface);
 #if defined(__APPLE__)
         if (result == VK_SUCCESS)
         {
@@ -489,9 +608,36 @@ namespace ZEngine::Windows
 
     GameWindow::~GameWindow()
     {
-        glfwSetErrorCallback(NULL);
-        glfwDestroyWindow(m_native_window);
-        glfwTerminate();
+        Deinitialize();
+    }
+
+    void GameWindow::SetLiveResizeCallback(LiveResizeCallback callback, void* context)
+    {
+        if (!m_native_window)
+        {
+            return;
+        }
+#if defined(__APPLE__)
+        SetNativeLiveResizeCallback(glfwGetCocoaWindow(m_native_window), callback, context);
+#elif defined(_WIN32)
+        SetNativeLiveResizeCallback(glfwGetWin32Window(m_native_window), callback, context);
+#else
+        (void) callback;
+        (void) context;
+#endif
+    }
+
+    void GameWindow::Deinitialize()
+    {
+        if (m_native_window)
+        {
+            SetLiveResizeCallback(nullptr, nullptr);
+            GLFWRuntime::ResetZUITextInput(m_native_window);
+            glfwDestroyWindow(m_native_window);
+            m_native_window = nullptr;
+        }
+        m_is_auxiliary = false;
+        m_glfw.Release();
     }
 
     uint32_t GameWindow::GetHeight() const
@@ -504,6 +650,10 @@ namespace ZEngine::Windows
         // GLFW sets this flag before the callback. The application may defer or
         // reject closing; keep the live window until Engine approves shutdown.
         glfwSetWindowShouldClose(m_native_window, GLFW_FALSE);
+        if (m_is_auxiliary)
+        {
+            return false;
+        }
         ZENGINE_CORE_INFO("Window close requested")
 
         Event::EngineClosedEvent e(event.GetName());
@@ -512,10 +662,8 @@ namespace ZEngine::Windows
         return true;
     }
 
-    bool GameWindow::OnWindowResized(WindowResizedEvent& event)
+    bool GameWindow::OnWindowResized(WindowResizedEvent&)
     {
-        ZENGINE_CORE_INFO("Window has been resized")
-
         return false;
     }
 

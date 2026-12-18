@@ -446,16 +446,59 @@ namespace ZEngine::UI
         float    TooltipHoverTime      = 0.f;
 
         // text input — written by OnTextInputRaised
-        char     TextInput[32]         = {};
+        char     TextInput[512]        = {};
         uint32_t TextInputLen          = 0;
-        // Clipboard write request — written by ZUITextField (Ctrl+C), read+cleared by ZUILayer
-        char     ClipboardWrite[512]   = {};
+        // The focused text widget publishes its caret for the native input client.
+        // Marked text stays outside the editable buffer until the client commits it.
+        uint64_t TextFieldKey          = 0;
+        float    TextFieldCaret[3]     = {};
+        struct
+        {
+            char     Text[4001]           = {};
+            uint32_t Length               = 0;
+            uint32_t Offset               = 0;
+            uint32_t Cursor               = 0;
+            uint32_t Anchor               = 0;
+            bool     Available            = false;
+            bool     ChangedByInputMethod = false;
+        } TextFieldSurrounding;
+        struct
+        {
+            uint64_t Field       = 0;
+            uint32_t Before      = 0;
+            uint32_t After       = 0;
+            char     Commit[512] = {};
+        } TextFieldReplacement;
+        uint64_t TextCompositionKey         = 0;
+        char     TextComposition[512]       = {};
+        uint32_t TextCompositionLen         = 0;
+        int32_t  TextCompositionCursorBegin = -1;
+        int32_t  TextCompositionCursorEnd   = -1;
+        // Clipboard write request consumed by the owning native window.
+        char     ClipboardWrite[512]        = {};
+
+        enum class NumericEditKind : uint8_t
+        {
+            None = 0,
+            IntegerInput,
+            IntegerDrag,
+            FloatDrag,
+        };
+        struct NumericEdit
+        {
+            uint64_t        Key      = 0;
+            NumericEditKind Kind     = NumericEditKind::None;
+            char            Text[64] = {};
+        };
+        NumericEdit        ActiveNumericEdit = {};
+
+        [[nodiscard]] bool IsNumericEditing(uint64_t key, NumericEditKind kind) const;
 
         // capacity caps used by layout and interaction passes
-        uint32_t MaxBoxesPerFrame      = 0;
+        uint32_t           MaxBoxesPerFrame = 0;
 
         // Style system — metrics, spacing, rounding (ImGui: ImGuiStyle non-color fields)
-        ZUIStyle Style                 = {};
+        ZUIStyle           Style            = {};
 
         // Push/pop stack for temporary style overrides (64 slots, no dynamic allocation)
         struct ZUIStyleEntry
@@ -696,6 +739,9 @@ namespace ZEngine::UI
     }
 
     // Lifecycle
+
+    /// Map native logical and framebuffer extents into ZUI coordinates.
+    void                ZUIUpdateWindowMetrics(ZUIContext* ctx, int window_width, int window_height, int framebuffer_width, int framebuffer_height, float content_scale);
 
     /// @brief Initialize a ZUIContext by carving sub-arenas from @p parent.
     /// @param ctx              ZUI context to initialize.

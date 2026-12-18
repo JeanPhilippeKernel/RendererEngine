@@ -1,4 +1,6 @@
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Helpers/UTF8.h>
+#include <ZEngine/UI/ZUIInput.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <algorithm>
 #include <bit>
@@ -12,6 +14,29 @@
 namespace ZEngine::UI
 {
     // Internal helpers
+
+    static int UTF8CursorBoundary(cstring text, int offset)
+    {
+        while (offset > 0 && (static_cast<uint8_t>(text[offset]) & 0xc0u) == 0x80u)
+        {
+            --offset;
+        }
+        return offset;
+    }
+
+    static uint32_t UTF8CharacterLength(const char* text, uint32_t remaining)
+    {
+        uint32_t   codepoint = 0;
+        const auto length    = Helpers::DecodeUTF8(text, remaining, codepoint);
+        return length ? static_cast<uint32_t>(length) : 1;
+    }
+
+    static void CopyFieldText(char* destination, size_t capacity, const char* text, int length)
+    {
+        const int bytes = UTF8CursorBoundary(text, std::min(length, static_cast<int>(capacity - 1)));
+        Helpers::secure_memcpy(destination, capacity, text, bytes);
+        destination[bytes] = '\0';
+    }
 
     static void SetTextColor(ZUIBox* box, const float c[4])
     {
@@ -1251,8 +1276,10 @@ namespace ZEngine::UI
         if (!value)
             return false;
 
+        const int original = *value;
+
         // Format as string, use TextField-style box
-        char buf[32] = {};
+        char      buf[32]  = {};
         snprintf(buf, sizeof(buf), "%d", *value);
         uint32_t len      = (uint32_t) ZEngine::Helpers::secure_strlen(key);
 
@@ -1271,51 +1298,47 @@ namespace ZEngine::UI
         bool focused = !ctx->Disabled && (ctx->FocusKey == field->Key);
         if (focused)
         {
-            ctx->TextInputActive       = true;
-            // Append digits from text input
-            static char     s_ibuf[32] = {};
-            static uint64_t s_last_key = 0;
-            if (s_last_key != field->Key)
+            ctx->TextInputActive = true;
+            auto& edit           = ctx->ActiveNumericEdit;
+            auto& text           = edit.Text;
+            if (!ctx->IsNumericEditing(field->Key, ZUIContext::NumericEditKind::IntegerInput))
             {
-                snprintf(s_ibuf, sizeof(s_ibuf), "%d", *value);
-                s_last_key = field->Key;
+                edit.Key  = field->Key;
+                edit.Kind = ZUIContext::NumericEditKind::IntegerInput;
+                snprintf(text, sizeof(text), "%d", *value);
             }
             bool changed = false;
             for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
             {
                 char c = ctx->TextInput[i];
-                if ((c >= '0' && c <= '9') || (c == '-' && ZEngine::Helpers::secure_strlen(s_ibuf) == 0))
+                if ((c >= '0' && c <= '9') || (c == '-' && ZEngine::Helpers::secure_strlen(text) == 0))
                 {
-                    size_t l = ZEngine::Helpers::secure_strlen(s_ibuf);
-                    if (l < sizeof(s_ibuf) - 1)
+                    size_t l = ZEngine::Helpers::secure_strlen(text);
+                    if (l < sizeof(buf) - 1)
                     {
-                        s_ibuf[l]     = c;
-                        s_ibuf[l + 1] = '\0';
-                        changed       = true;
+                        text[l]     = c;
+                        text[l + 1] = '\0';
+                        changed     = true;
                     }
                 }
             }
             if (ctx->BackspacePressed)
             {
-                size_t l = ZEngine::Helpers::secure_strlen(s_ibuf);
+                size_t l = ZEngine::Helpers::secure_strlen(text);
                 if (l > 0)
                 {
-                    s_ibuf[l - 1] = '\0';
-                    changed       = true;
+                    text[l - 1] = '\0';
+                    changed     = true;
                 }
             }
-            if (changed || focused)
+            if (changed)
             {
-                int parsed = s_ibuf[0] ? atoi(s_ibuf) : 0;
-                if (parsed < v_min)
-                    parsed = v_min;
-                if (parsed > v_max)
-                    parsed = v_max;
-                *value = parsed;
+                const long parsed = std::strtol(text, nullptr, 10);
+                *value            = static_cast<int>(std::clamp(parsed, static_cast<long>(v_min), static_cast<long>(v_max)));
             }
 
-            char disp[34] = {};
-            snprintf(disp, sizeof(disp), "%s|", s_ibuf);
+            char disp[sizeof(text) + 2] = {};
+            snprintf(disp, sizeof(disp), "%s|", text);
             field->Label = ZUIPushStr(&ctx->FrameArena, disp, (uint32_t) ZEngine::Helpers::secure_strlen(disp));
 
             if (ctx->KeyboardFocus)
@@ -1345,7 +1368,7 @@ namespace ZEngine::UI
                 *value = v_max;
         }
 
-        return focused && ctx->TextInputLen > 0;
+        return *value != original;
     }
 
     bool ZUIInputTextMultiline(ZUIContext* ctx, const char* key, char* buf, uint32_t buf_size, ZUISize w, ZUISize h)
@@ -1389,24 +1412,20 @@ namespace ZEngine::UI
             ctx->FocusKey = frame->Key;
         if (focused)
         {
-            for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
+            const auto length = static_cast<uint32_t>(Helpers::secure_strlen(buf));
+            const auto bytes  = UTF8CursorBoundary(ctx->TextInput, static_cast<int>(std::min(ctx->TextInputLen, buf_size - length - 1)));
+            if (bytes)
             {
-                char     c = ctx->TextInput[i];
-                uint32_t l = (uint32_t) Helpers::secure_strlen(buf);
-                if (l + 1 < buf_size)
-                {
-                    buf[l]     = c;
-                    buf[l + 1] = '\0';
-                    changed    = true;
-                }
+                CopyFieldText(buf + length, buf_size - length, ctx->TextInput, bytes);
+                changed = true;
             }
             if (ctx->BackspacePressed)
             {
-                uint32_t l = (uint32_t) Helpers::secure_strlen(buf);
-                if (l > 0)
+                const auto count = static_cast<int>(Helpers::secure_strlen(buf));
+                if (count > 0)
                 {
-                    buf[l - 1] = '\0';
-                    changed    = true;
+                    buf[UTF8CursorBoundary(buf, count - 1)] = '\0';
+                    changed                                 = true;
                 }
             }
         }
@@ -2635,25 +2654,14 @@ namespace ZEngine::UI
             ZUIBoxSetCornerRadius(field, 3.f);
         }
 
-        // Persistent state: UserData >= 0 → text-edit mode (cursor pos); -1 → drag mode
-        ZUIPersistentState* ps         = ZUIStateGetOrInsert(&ctx->StateStore, key_hash);
-        bool                is_focused = !ctx->Disabled && (ctx->FocusKey == key_hash);
-        bool                text_mode  = is_focused && ps && (ps->UserData >= 0.f);
-
-        if (text_mode)
-            ctx->TextInputActive = true;
-
-        // Static edit buffer — shared, switched on focus change like ZUIInputInt
-        static char     s_df_buf[64] = {};
-        static uint64_t s_df_key     = 0;
+        auto&      edit       = ctx->ActiveNumericEdit;
+        auto&      text       = edit.Text;
+        const bool is_focused = !ctx->Disabled && ctx->FocusKey == key_hash;
+        const bool text_mode  = ctx->IsNumericEditing(key_hash, ZUIContext::NumericEditKind::FloatDrag);
 
         if (text_mode)
         {
-            if (s_df_key != key_hash)
-            {
-                snprintf(s_df_buf, sizeof(s_df_buf), "%.6g", (double) *value);
-                s_df_key = key_hash;
-            }
+            ctx->TextInputActive = true;
             if (ctx->KeyboardFocus)
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
 
@@ -2661,27 +2669,27 @@ namespace ZEngine::UI
             for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
             {
                 char     c = ctx->TextInput[i];
-                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(s_df_buf);
-                if (l < sizeof(s_df_buf) - 1 && ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == 'e' || c == 'E'))
+                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(text);
+                if (l < sizeof(text) - 1 && ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == 'e' || c == 'E'))
                 {
-                    s_df_buf[l]     = c;
-                    s_df_buf[l + 1] = '\0';
+                    text[l]     = c;
+                    text[l + 1] = '\0';
                 }
             }
             if (ctx->BackspacePressed)
             {
-                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(s_df_buf);
+                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(text);
                 if (l > 0)
-                    s_df_buf[l - 1] = '\0';
+                    text[l - 1] = '\0';
             }
 
             // Display with blinking cursor
             char display[72] = {};
             bool show_pipe   = CaretVisible(ctx);
             if (show_pipe)
-                snprintf(display, sizeof(display), "%s|", s_df_buf);
+                snprintf(display, sizeof(display), "%s|", text);
             else
-                snprintf(display, sizeof(display), "%s", s_df_buf);
+                snprintf(display, sizeof(display), "%s", text);
             field->Label = ZUIPushStr(&ctx->FrameArena, display, (uint32_t) ZEngine::Helpers::secure_strlen(display));
         }
         else
@@ -2705,10 +2713,10 @@ namespace ZEngine::UI
 
         if (ctx->Disabled)
         {
-            if (ps)
-                ps->UserData = -1.f;
-            if (s_df_key == key_hash)
-                s_df_key = 0;
+            if (edit.Key == key_hash && edit.Kind == ZUIContext::NumericEditKind::FloatDrag)
+            {
+                edit = {};
+            }
             return false;
         }
 
@@ -2718,10 +2726,9 @@ namespace ZEngine::UI
         if ((sig.Flags & ZUI_SignalClicked) && ctx->CtrlDown && !text_mode)
         {
             ctx->FocusKey = key_hash;
-            if (ps)
-                ps->UserData = 0.f; // text edit mode, cursor at 0
-            snprintf(s_df_buf, sizeof(s_df_buf), "%.6g", (double) *value);
-            s_df_key = key_hash;
+            edit.Key      = key_hash;
+            edit.Kind     = ZUIContext::NumericEditKind::FloatDrag;
+            snprintf(text, sizeof(text), "%.6g", (double) *value);
         }
         else if ((sig.Flags & ZUI_SignalClicked) && !ctx->CtrlDown)
         {
@@ -2729,28 +2736,21 @@ namespace ZEngine::UI
             // Normal click — stay in drag mode
         }
 
-        // Confirm text edit on Enter/Tab or when focus leaves
         if (text_mode)
         {
-            bool confirm = ctx->EnterPressed || (!is_focused);
-            bool cancel  = ctx->EscapePressed;
-            if (confirm || cancel)
+            if (ctx->EnterPressed && !ctx->EscapePressed)
             {
-                if (confirm && s_df_buf[0])
+                char*       end    = nullptr;
+                const float parsed = std::strtof(text, &end);
+                if (end != text && !*end && std::isfinite(parsed) && parsed != *value)
                 {
-                    float parsed = (float) atof(s_df_buf);
-                    if (parsed != *value)
-                    {
-                        *value  = parsed;
-                        changed = true;
-                    }
+                    *value  = parsed;
+                    changed = true;
                 }
-                if (ps)
-                {
-                    ps->UserData = -1.f;
-                } // exit text mode
-                s_df_key    = 0;
-                s_df_buf[0] = '\0';
+            }
+            if (ctx->EnterPressed || ctx->EscapePressed)
+            {
+                edit = {};
             }
         }
         else
@@ -2796,49 +2796,40 @@ namespace ZEngine::UI
         SetBgArr(field, ctx->Theme.InputBg);
         SetTextColor(field, ctx->Theme.TextDefault);
         SetBdrArr(field, ctx->Theme.InputBorder);
-        field->BorderThickness         = 1.f;
+        field->BorderThickness = 1.f;
 
-        ZUIPersistentState* ps         = ZUIStateGetOrInsert(&ctx->StateStore, key_hash);
-        bool                is_focused = !ctx->Disabled && (ctx->FocusKey == key_hash);
-        bool                text_mode  = is_focused && ps && (ps->UserData >= 0.f);
-
-        if (text_mode)
-            ctx->TextInputActive = true;
-
-        static char     s_di_buf[32] = {};
-        static uint64_t s_di_key     = 0;
+        auto&      edit        = ctx->ActiveNumericEdit;
+        auto&      text        = edit.Text;
+        const bool is_focused  = !ctx->Disabled && ctx->FocusKey == key_hash;
+        const bool text_mode   = ctx->IsNumericEditing(key_hash, ZUIContext::NumericEditKind::IntegerDrag);
 
         if (text_mode)
         {
-            if (s_di_key != key_hash)
-            {
-                snprintf(s_di_buf, sizeof(s_di_buf), "%d", *value);
-                s_di_key = key_hash;
-            }
+            ctx->TextInputActive = true;
             if (ctx->KeyboardFocus)
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
             for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
             {
                 char     c = ctx->TextInput[i];
-                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(s_di_buf);
-                if (l < sizeof(s_di_buf) - 1 && ((c >= '0' && c <= '9') || (c == '-' && l == 0)))
+                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(text);
+                if (l < 31 && ((c >= '0' && c <= '9') || (c == '-' && l == 0)))
                 {
-                    s_di_buf[l]     = c;
-                    s_di_buf[l + 1] = '\0';
+                    text[l]     = c;
+                    text[l + 1] = '\0';
                 }
             }
             if (ctx->BackspacePressed)
             {
-                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(s_di_buf);
+                uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(text);
                 if (l > 0)
-                    s_di_buf[l - 1] = '\0';
+                    text[l - 1] = '\0';
             }
 
-            char display[36] = {};
+            char display[sizeof(text) + 2] = {};
             if (CaretVisible(ctx))
-                snprintf(display, sizeof(display), "%s|", s_di_buf);
+                snprintf(display, sizeof(display), "%s|", text);
             else
-                snprintf(display, sizeof(display), "%s", s_di_buf);
+                snprintf(display, sizeof(display), "%s", text);
             field->Label = ZUIPushStr(&ctx->FrameArena, display, (uint32_t) ZEngine::Helpers::secure_strlen(display));
         }
         else
@@ -2858,10 +2849,10 @@ namespace ZEngine::UI
 
         if (ctx->Disabled)
         {
-            if (ps)
-                ps->UserData = -1.f;
-            if (s_di_key == key_hash)
-                s_di_key = 0;
+            if (edit.Key == key_hash && edit.Kind == ZUIContext::NumericEditKind::IntegerDrag)
+            {
+                edit = {};
+            }
             return false;
         }
 
@@ -2870,10 +2861,9 @@ namespace ZEngine::UI
         if ((sig.Flags & ZUI_SignalClicked) && ctx->CtrlDown && !text_mode)
         {
             ctx->FocusKey = key_hash;
-            if (ps)
-                ps->UserData = 0.f;
-            snprintf(s_di_buf, sizeof(s_di_buf), "%d", *value);
-            s_di_key = key_hash;
+            edit.Key      = key_hash;
+            edit.Kind     = ZUIContext::NumericEditKind::IntegerDrag;
+            snprintf(text, sizeof(text), "%d", *value);
         }
         else if ((sig.Flags & ZUI_SignalClicked) && !ctx->CtrlDown)
         {
@@ -2882,24 +2872,20 @@ namespace ZEngine::UI
 
         if (text_mode)
         {
-            if (ctx->EnterPressed || !is_focused)
+            if (ctx->EnterPressed && !ctx->EscapePressed)
             {
-                if (s_di_buf[0])
+                char*      end    = nullptr;
+                const long parsed = std::strtol(text, &end, 10);
+                if (end != text && !*end)
                 {
-                    *value  = atoi(s_di_buf);
-                    changed = true;
+                    const int candidate = static_cast<int>(std::clamp(parsed, static_cast<long>(std::numeric_limits<int>::min()), static_cast<long>(std::numeric_limits<int>::max())));
+                    changed             = candidate != *value;
+                    *value              = candidate;
                 }
-                if (ps)
-                    ps->UserData = -1.f;
-                s_di_key    = 0;
-                s_di_buf[0] = '\0';
             }
-            else if (ctx->EscapePressed)
+            if (ctx->EnterPressed || ctx->EscapePressed)
             {
-                if (ps)
-                    ps->UserData = -1.f;
-                s_di_key    = 0;
-                s_di_buf[0] = '\0';
+                edit = {};
             }
         }
         else
@@ -3141,7 +3127,10 @@ namespace ZEngine::UI
         bool changed           = false;
 
         if (is_focused)
+        {
             ctx->TextInputActive = true;
+            ctx->TextFieldKey    = field->Key;
+        }
 
         ZUIPersistentState* ps   = ZUIStateGetOrInsert(&ctx->StateStore, field->Key);
         ZUIFont*            font = ctx->GetFont(ZUIFontSize::Body);
@@ -3162,9 +3151,11 @@ namespace ZEngine::UI
             if ((uint32_t) cpos > len)
                 cpos = (int) len;
 
+            cpos          = UTF8CursorBoundary(buf, cpos);
             int sel_start = ps ? ps->SelectStart : -1;
             if (sel_start > (int) len)
                 sel_start = (int) len;
+            sel_start                      = UTF8CursorBoundary(buf, sel_start);
 
             // Undo/Redo helpers
             static constexpr int kUD       = (int) ZUIContext::kUndoDepth;
@@ -3179,14 +3170,14 @@ namespace ZEngine::UI
                 if (ctx->UndoTop < kUD)
                 {
                     auto& e = ctx->UndoStack[ctx->UndoTop++];
-                    snprintf(e.Buf, sizeof(e.Buf), "%s", buf);
+                    CopyFieldText(e.Buf, sizeof(e.Buf), buf, static_cast<int>(Helpers::secure_strlen(buf)));
                     e.Cursor = cpos;
                 }
                 else
                 {
                     ZEngine::Helpers::secure_memmove(ctx->UndoStack, sizeof(ctx->UndoStack), ctx->UndoStack + 1, (kUD - 1) * sizeof(ZUIContext::ZUIUndoEntry));
                     auto& e = ctx->UndoStack[kUD - 1];
-                    snprintf(e.Buf, sizeof(e.Buf), "%s", buf);
+                    CopyFieldText(e.Buf, sizeof(e.Buf), buf, static_cast<int>(Helpers::secure_strlen(buf)));
                     e.Cursor = cpos;
                 }
             };
@@ -3197,11 +3188,11 @@ namespace ZEngine::UI
                 if (ctx->RedoTop < kUD)
                 {
                     auto& r = ctx->RedoStack[ctx->RedoTop++];
-                    snprintf(r.Buf, sizeof(r.Buf), "%s", buf);
+                    CopyFieldText(r.Buf, sizeof(r.Buf), buf, static_cast<int>(Helpers::secure_strlen(buf)));
                     r.Cursor = cpos;
                 }
                 auto& e = ctx->UndoStack[--ctx->UndoTop];
-                snprintf(buf, buf_size, "%s", e.Buf);
+                CopyFieldText(buf, buf_size, e.Buf, static_cast<int>(Helpers::secure_strlen(e.Buf)));
                 cpos = e.Cursor;
                 if ((uint32_t) cpos > ZEngine::Helpers::secure_strlen(buf))
                     cpos = (int) ZEngine::Helpers::secure_strlen(buf);
@@ -3214,7 +3205,7 @@ namespace ZEngine::UI
                 if (ctx->UndoTop < kUD)
                 {
                     auto& u = ctx->UndoStack[ctx->UndoTop++];
-                    snprintf(u.Buf, sizeof(u.Buf), "%s", buf);
+                    CopyFieldText(u.Buf, sizeof(u.Buf), buf, static_cast<int>(Helpers::secure_strlen(buf)));
                     u.Cursor = cpos;
                 }
                 auto& r = ctx->RedoStack[--ctx->RedoTop];
@@ -3241,6 +3232,53 @@ namespace ZEngine::UI
                 changed   = true;
             };
 
+            auto& surrounding         = ctx->TextFieldSurrounding;
+            auto& replacement         = ctx->TextFieldReplacement;
+            bool  applied_replacement = false;
+            if (replacement.Field == field->Key)
+            {
+                replacement.Field = 0;
+                const auto offset = surrounding.Offset;
+                const auto anchor = has_sel() ? sel_start : cpos;
+                if (offset <= len && surrounding.Length <= len - offset && offset + surrounding.Cursor == static_cast<uint32_t>(cpos) && offset + surrounding.Anchor == static_cast<uint32_t>(anchor) && std::string_view(buf + offset, surrounding.Length) == std::string_view(surrounding.Text, surrounding.Length))
+                {
+                    const auto low              = sel_lo() - static_cast<int>(replacement.Before);
+                    const auto high             = sel_hi() + static_cast<int>(replacement.After);
+                    auto       commit_length    = Helpers::secure_strlen(replacement.Commit);
+                    const auto remaining_length = len - (high - low);
+                    const bool has_commit       = commit_length != 0;
+                    if (!replacement.Before && !replacement.After && commit_length >= buf_size - remaining_length)
+                    {
+                        commit_length = UTF8CursorBoundary(replacement.Commit, static_cast<int>(buf_size - remaining_length - 1));
+                    }
+                    if (commit_length < buf_size - remaining_length)
+                    {
+                        push_undo();
+                        if (has_commit)
+                        {
+                            Helpers::secure_memmove(buf + low + commit_length, buf_size - low - commit_length, buf + high, len - high + 1);
+                            Helpers::secure_memcpy(buf + low, buf_size - low, replacement.Commit, commit_length);
+                            cpos      = low + static_cast<int>(commit_length);
+                            sel_start = -1;
+                        }
+                        else
+                        {
+                            const auto selection_end = sel_hi();
+                            Helpers::secure_memmove(buf + selection_end, buf_size - selection_end, buf + high, len - high + 1);
+                            Helpers::secure_memmove(buf + low, buf_size - low, buf + sel_lo(), len - replacement.After - sel_lo() + 1);
+                            cpos -= static_cast<int>(replacement.Before);
+                            if (sel_start >= 0)
+                            {
+                                sel_start -= static_cast<int>(replacement.Before);
+                            }
+                        }
+                        changed = applied_replacement = true;
+                    }
+                }
+            }
+            const int cursor_after_replacement    = cpos;
+            const int selection_after_replacement = sel_start;
+
             // Mouse click / drag to position and select
             // prev-frame field X from state — used to map mouse pos → char index
             {
@@ -3251,19 +3289,24 @@ namespace ZEngine::UI
                         return 0;
                     uint32_t slen = (uint32_t) Helpers::secure_strlen(buf);
                     float    cum  = 0.f;
-                    for (uint32_t i = 0; i < slen; ++i)
+                    for (uint32_t i = 0; i < slen;)
                     {
-                        float ts[2] = {};
-                        ZUIMeasureText(font, buf + i, 1, ts);
-                        if (cum + ts[0] * 0.5f > offset)
-                            return (int) i;
-                        cum += ts[0];
+                        uint32_t    consumed = 0;
+                        const auto* glyph    = ZUIReadTextGlyph(*font, buf + i, slen - i, consumed);
+                        const float advance  = glyph ? glyph->AdvanceX * font->FontScale : 0.f;
+                        if (cum + advance * 0.5f > offset)
+                        {
+                            return static_cast<int>(i);
+                        }
+                        cum += advance;
+                        i   += consumed;
                     }
                     return (int) slen;
                 };
 
                 if (ctx->MousePressed[0] && ctx->HotKey == field->Key)
                 {
+                    ZUISetTextComposition(ctx, 0, {});
                     // Click: set cursor to character under mouse, clear selection
                     cpos      = char_at(ctx->MousePos[0] - field_x);
                     sel_start = -1;
@@ -3282,16 +3325,14 @@ namespace ZEngine::UI
             {
                 push_undo();
                 delete_sel();
-                for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
+                len              = static_cast<uint32_t>(Helpers::secure_strlen(buf));
+                const auto bytes = UTF8CursorBoundary(ctx->TextInput, static_cast<int>(std::min(ctx->TextInputLen, buf_size - len - 1)));
+                if (bytes)
                 {
-                    len = (uint32_t) Helpers::secure_strlen(buf);
-                    if (len + 1 < buf_size)
-                    {
-                        ZEngine::Helpers::secure_memmove(buf + cpos + 1, buf_size - (uint32_t) cpos - 1, buf + cpos, len - cpos + 1);
-                        buf[cpos] = ctx->TextInput[i];
-                        cpos++;
-                        changed = true;
-                    }
+                    Helpers::secure_memmove(buf + cpos + bytes, buf_size - cpos - bytes, buf + cpos, len - cpos + 1);
+                    Helpers::secure_memcpy(buf + cpos, buf_size - cpos, ctx->TextInput, bytes);
+                    cpos    += bytes;
+                    changed  = true;
                 }
             }
 
@@ -3303,9 +3344,10 @@ namespace ZEngine::UI
                     delete_sel();
                 else if (cpos > 0)
                 {
-                    len = (uint32_t) Helpers::secure_strlen(buf);
-                    ZEngine::Helpers::secure_memmove(buf + cpos - 1, buf_size - (uint32_t) cpos + 1, buf + cpos, len - cpos + 1);
-                    cpos--;
+                    len                = (uint32_t) Helpers::secure_strlen(buf);
+                    const int previous = UTF8CursorBoundary(buf, cpos - 1);
+                    Helpers::secure_memmove(buf + previous, buf_size - previous, buf + cpos, len - cpos + 1);
+                    cpos    = previous;
                     changed = true;
                 }
             }
@@ -3319,7 +3361,8 @@ namespace ZEngine::UI
                     delete_sel();
                 else if ((uint32_t) cpos < len)
                 {
-                    ZEngine::Helpers::secure_memmove(buf + cpos, buf_size - (uint32_t) cpos, buf + cpos + 1, len - cpos);
+                    const auto bytes = UTF8CharacterLength(buf + cpos, len - cpos);
+                    Helpers::secure_memmove(buf + cpos, buf_size - cpos, buf + cpos + bytes, len - cpos - bytes + 1);
                     changed = true;
                 }
             }
@@ -3333,11 +3376,13 @@ namespace ZEngine::UI
                     if (sel_start < 0)
                         sel_start = cpos;
                     if (cpos > 0)
-                        cpos--;
+                    {
+                        cpos = UTF8CursorBoundary(buf, cpos - 1);
+                    }
                 }
                 else
                 {
-                    cpos      = has_sel() ? sel_lo() : (cpos > 0 ? cpos - 1 : 0);
+                    cpos      = has_sel() ? sel_lo() : (cpos > 0 ? UTF8CursorBoundary(buf, cpos - 1) : 0);
                     sel_start = -1;
                 }
             }
@@ -3347,12 +3392,14 @@ namespace ZEngine::UI
                 {
                     if (sel_start < 0)
                         sel_start = cpos;
-                    if ((uint32_t) cpos < len)
-                        cpos++;
+                    if (static_cast<uint32_t>(cpos) < len)
+                    {
+                        cpos += static_cast<int>(UTF8CharacterLength(buf + cpos, len - cpos));
+                    }
                 }
                 else
                 {
-                    cpos      = has_sel() ? sel_hi() : ((uint32_t) cpos < len ? cpos + 1 : cpos);
+                    cpos      = has_sel() ? sel_hi() : (static_cast<uint32_t>(cpos) < len ? cpos + static_cast<int>(UTF8CharacterLength(buf + cpos, len - cpos)) : cpos);
                     sel_start = -1;
                 }
             }
@@ -3391,30 +3438,22 @@ namespace ZEngine::UI
             {
                 if (has_sel())
                 {
-                    int n = sel_hi() - sel_lo();
-                    if (n >= (int) sizeof(ctx->ClipboardWrite))
-                        n = (int) sizeof(ctx->ClipboardWrite) - 1;
-                    ZEngine::Helpers::secure_memcpy(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf + sel_lo(), n);
-                    ctx->ClipboardWrite[n] = '\0';
+                    CopyFieldText(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf + sel_lo(), sel_hi() - sel_lo());
                 }
                 else
-                    snprintf(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), "%s", buf);
+                    CopyFieldText(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf, static_cast<int>(len));
             }
             if (ctx->CtrlXPressed)
             {
                 push_undo();
                 if (has_sel())
                 {
-                    int n = sel_hi() - sel_lo();
-                    if (n >= (int) sizeof(ctx->ClipboardWrite))
-                        n = (int) sizeof(ctx->ClipboardWrite) - 1;
-                    ZEngine::Helpers::secure_memcpy(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf + sel_lo(), n);
-                    ctx->ClipboardWrite[n] = '\0';
+                    CopyFieldText(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf + sel_lo(), sel_hi() - sel_lo());
                     delete_sel();
                 }
                 else
                 {
-                    snprintf(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), "%s", buf);
+                    CopyFieldText(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf, static_cast<int>(len));
                     buf[0]    = '\0';
                     cpos      = 0;
                     sel_start = -1;
@@ -3452,9 +3491,47 @@ namespace ZEngine::UI
                 ps->SelectStart = sel_start;
             }
 
+            const auto anchor     = static_cast<uint32_t>(has_sel() ? sel_start : cpos);
+            const auto low        = static_cast<uint32_t>(sel_lo());
+            const auto high       = static_cast<uint32_t>(sel_hi());
+            const auto max_length = static_cast<uint32_t>(sizeof(surrounding.Text) - 1);
+            surrounding.Available = false;
+            if (high - low <= max_length)
+            {
+                const auto spare = max_length - (high - low);
+                const auto left  = std::min(low, std::max(spare / 2, spare - std::min(spare, len - high)));
+                auto       begin = low - left;
+                while (begin < low && UTF8CursorBoundary(buf, static_cast<int>(begin)) != static_cast<int>(begin))
+                {
+                    ++begin;
+                }
+                const auto end = static_cast<uint32_t>(UTF8CursorBoundary(buf, static_cast<int>(begin + std::min(len - begin, max_length))));
+                if (end >= high && Helpers::IsValidUTF8(buf + begin, end - begin))
+                {
+                    surrounding.Offset               = begin;
+                    surrounding.Length               = end - begin;
+                    surrounding.Cursor               = static_cast<uint32_t>(cpos) - begin;
+                    surrounding.Anchor               = anchor - begin;
+                    surrounding.Available            = true;
+                    surrounding.ChangedByInputMethod = applied_replacement && cpos == cursor_after_replacement && sel_start == selection_after_replacement;
+                    CopyFieldText(surrounding.Text, sizeof(surrounding.Text), buf + begin, static_cast<int>(surrounding.Length));
+                }
+            }
+
+            const bool composing      = ctx->TextCompositionKey == field->Key && ctx->TextCompositionLen;
+            const int  insertion      = has_sel() ? sel_lo() : cpos;
+            float      prefix_size[2] = {};
+            if (font)
+            {
+                ZUIMeasureText(font, buf, insertion, prefix_size);
+            }
+            ctx->TextFieldCaret[0] = (ps ? ps->ScreenMinX : 0.f) + ZUIGetFramePadX(ctx) + prefix_size[0];
+            ctx->TextFieldCaret[1] = ps ? ps->ScreenMinY : 0.f;
+            ctx->TextFieldCaret[2] = ps && ps->ScreenMaxY > ps->ScreenMinY ? ps->ScreenMaxY - ps->ScreenMinY : ZUIGetFrameHeight(ctx);
+
             // Floated children render after the field's text. Redraw the
             // selected substring over the opaque highlight so it stays legible.
-            if (has_sel() && font)
+            if (!composing && has_sel() && font)
             {
                 float ts[2] = {};
                 int   lo = sel_lo(), hi = sel_hi();
@@ -3483,7 +3560,7 @@ namespace ZEngine::UI
 
             // Cursor caret — 1.5 px drawn rect at the cursor X position (no |
             // embedded in text, so character advance doesn't shift the layout)
-            bool show_caret = !has_sel() && CaretVisible(ctx);
+            bool show_caret = !composing && !has_sel() && CaretVisible(ctx);
             if (show_caret && font)
             {
                 float ts[2] = {};
@@ -3501,9 +3578,62 @@ namespace ZEngine::UI
                 ZUIPopBox(ctx);
             }
 
-            // Text label (cursor no longer embedded)
-            uint32_t dlen = (uint32_t) Helpers::secure_strlen(buf);
-            field->Label  = ZUIPushStr(&ctx->FrameArena, buf, dlen);
+            if (composing)
+            {
+                const auto suffix_start   = static_cast<uint32_t>(has_sel() ? sel_hi() : cpos);
+                const auto prefix         = static_cast<uint32_t>(insertion);
+                const auto marked         = ctx->TextCompositionLen;
+                const auto suffix_length  = len - suffix_start;
+                const auto display_length = prefix + marked + suffix_length;
+                auto*      display        = ZPushArray<char>(&ctx->FrameArena, display_length + 1);
+                Helpers::secure_memcpy(display, display_length + 1, buf, prefix);
+                Helpers::secure_memcpy(display + prefix, marked + suffix_length + 1, ctx->TextComposition, marked);
+                Helpers::secure_memcpy(display + prefix + marked, suffix_length + 1, buf + suffix_start, suffix_length + 1);
+                field->Label = {.Ptr = display, .Len = display_length};
+                if (font)
+                {
+                    float marked_size[2] = {};
+                    ZUIMeasureText(font, ctx->TextComposition, marked, marked_size);
+                    const float marked_x = ZUIGetFramePadX(ctx) + prefix_size[0];
+                    if (ctx->TextCompositionCursorBegin >= 0 && ctx->TextCompositionCursorEnd >= 0)
+                    {
+                        const auto begin     = std::min(ctx->TextCompositionCursorBegin, ctx->TextCompositionCursorEnd);
+                        const auto end       = std::max(ctx->TextCompositionCursorBegin, ctx->TextCompositionCursorEnd);
+                        const auto count     = static_cast<uint32_t>(end - begin);
+                        float      offset[2] = {}, selection[2] = {};
+                        ZUIMeasureText(font, ctx->TextComposition, begin, offset);
+                        ZUIMeasureText(font, ctx->TextComposition + begin, count, selection);
+                        const bool selected  = count != 0;
+                        const auto flags     = ZUI_DrawBackground | ZUI_FloatX | ZUI_FloatY | (selected ? ZUI_DrawText : ZUI_None);
+                        auto*      cursor    = ZUIPushBox(ctx, "##composition_cursor", 20, flags);
+                        cursor->Size[0]      = ZPx(selected ? selection[0] : 1.5f);
+                        cursor->Size[1]      = ZPx(ZUIGetFrameHeight(ctx) - ZUIGetFramePadY(ctx) * 2.f);
+                        cursor->FloatPos[0]  = marked_x + offset[0];
+                        cursor->FloatPos[1]  = ZUIGetFramePadY(ctx);
+                        cursor->EdgeSoftness = 0.f;
+                        if (selected)
+                        {
+                            cursor->Label     = ZUIPushStr(&ctx->FrameArena, ctx->TextComposition + begin, count);
+                            cursor->TextAlign = ZUITextAlign::Center;
+                            SetTextColor(cursor, ctx->Theme.TextDefault);
+                        }
+                        ZUIBoxSetColorArr(cursor, selected ? ctx->Theme.SelectionBg : ctx->Theme.TextDefault);
+                        ZUIPopBox(ctx);
+                    }
+                    auto* underline         = ZUIPushBox(ctx, "##composition", 13, ZUI_DrawBackground | ZUI_FloatX | ZUI_FloatY);
+                    underline->Size[0]      = ZPx(marked_size[0]);
+                    underline->Size[1]      = ZPx(1.f);
+                    underline->FloatPos[0]  = marked_x;
+                    underline->FloatPos[1]  = ctx->TextFieldCaret[2] - 2.f;
+                    underline->EdgeSoftness = 0.f;
+                    ZUIBoxSetColorArr(underline, ctx->Theme.TextDefault);
+                    ZUIPopBox(ctx);
+                }
+            }
+            else
+            {
+                field->Label = ZUIPushStr(&ctx->FrameArena, buf, len);
+            }
         }
         else
         {

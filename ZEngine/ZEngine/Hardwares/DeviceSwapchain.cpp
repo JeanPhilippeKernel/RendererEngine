@@ -285,6 +285,7 @@ namespace ZEngine::Hardwares
     void DeviceSwapchain::AcquireNextImage(uint32_t frame_context_idx)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.AcquireImage");
+        m_render_without_image = false;
         // Do not reset fences or command pools while a minimized/zero-size
         // window cannot acquire an image. Restore recreates through the normal path.
         if (FramebufferExtent.width == 0 || FramebufferExtent.height == 0)
@@ -367,6 +368,12 @@ namespace ZEngine::Hardwares
                 if (TraceSubmission)
                     ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation queue-wait-all complete")
 #endif
+            }
+
+            if (Device->IsDeviceLost.load(std::memory_order_acquire))
+            {
+                CurrentFrame = nullptr;
+                return;
             }
 
             for (int i = 0; i < FrameContextPoolSizeFactor; ++i)
@@ -493,6 +500,29 @@ namespace ZEngine::Hardwares
         }
     }
 
+    void DeviceSwapchain::BeginFrameWithoutImage(uint32_t frame_context_idx)
+    {
+        CurrentFrame           = nullptr;
+        m_render_without_image = false;
+        auto& frame            = FrameContexts[frame_context_idx + FrameContextOffset];
+        if (frame.Fence->GetState() == Rendering::Primitives::FenceState::Submitted)
+        {
+            const VkResult status = vkGetFenceStatus(Device->LogicalDevice, frame.Fence->GetHandle());
+            if (status != VK_SUCCESS)
+            {
+                Device->CheckDeviceLost(status, "Scene frame without primary surface");
+                return;
+            }
+        }
+
+        ClearImageInFlightReferences(frame.Fence, frame.Index);
+        frame.Fence->Reset();
+        frame.ImageIndex       = std::numeric_limits<uint32_t>::max();
+        CurrentFrame           = &frame;
+        m_render_without_image = true;
+        Device->TickMemory();
+    }
+
     bool DeviceSwapchain::ApplyAcquireResult(FrameContext& frame, VkResult result, uint32_t image_index)
     {
         CurrentFrame     = &frame;
@@ -596,10 +626,11 @@ namespace ZEngine::Hardwares
             };
         }
 
-        auto render_complete = RenderCompletes[CurrentFrame->ImageIndex];
-
-        if (render_complete->GetState() == Rendering::Primitives::SemaphoreState::Submitted)
+        auto* render_complete = m_render_without_image ? nullptr : RenderCompletes[CurrentFrame->ImageIndex];
+        if (render_complete && render_complete->GetState() == Rendering::Primitives::SemaphoreState::Submitted)
+        {
             render_complete->SetState(Rendering::Primitives::SemaphoreState::Idle);
+        }
         if (CurrentFrame->Fence->GetState() == Rendering::Primitives::FenceState::Submitted)
         {
 #ifndef NDEBUG
@@ -635,12 +666,15 @@ namespace ZEngine::Hardwares
         wait_sem_infos.init(scratch.Arena, 10);
         max_val_timeline_semaphores.init(scratch.Arena);
 
-        wait_sem_infos.push({
-            .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-            .semaphore = CurrentFrame->Acquired->GetHandle(),
-            .value     = 0,
-            .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-        });
+        if (render_complete)
+        {
+            wait_sem_infos.push({
+                .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                .semaphore = CurrentFrame->Acquired->GetHandle(),
+                .value     = 0,
+                .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            });
+        }
 
         // RenderTimeline is the signal target of this submission, never a wait
         // source. Async producer timelines are appended below.
@@ -698,7 +732,7 @@ namespace ZEngine::Hardwares
         // multi-queue drivers).  Signal it beside RenderTimeline instead.
         VkSemaphoreSubmitInfo render_complete_signal = {
             .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-            .semaphore = render_complete->GetHandle(),
+            .semaphore = render_complete ? render_complete->GetHandle() : VK_NULL_HANDLE,
             .value     = 0,
             .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
         };
@@ -709,7 +743,7 @@ namespace ZEngine::Hardwares
             .pWaitSemaphoreInfos      = wait_sem_infos.data(),
             .commandBufferInfoCount   = (uint32_t) cmd_infos.size(),
             .pCommandBufferInfos      = cmd_infos.data(),
-            .signalSemaphoreInfoCount = 2,
+            .signalSemaphoreInfoCount = render_complete ? 2u : 1u,
             .pSignalSemaphoreInfos    = work_signal_infos,
         };
 
@@ -769,7 +803,10 @@ namespace ZEngine::Hardwares
         // Associate an image only with a fence that Vulkan accepted for
         // submission. Aborted frames therefore leave no unsignaled association.
         CurrentFrame->Fence->SetState(Rendering::Primitives::FenceState::Submitted);
-        ImageInFlights[CurrentFrame->ImageIndex] = CurrentFrame->Fence;
+        if (render_complete)
+        {
+            ImageInFlights[CurrentFrame->ImageIndex] = CurrentFrame->Fence;
+        }
         if (Device->RRM)
         {
             auto* resources = static_cast<RenderResourceManager*>(Device->RRM);
@@ -795,6 +832,11 @@ namespace ZEngine::Hardwares
 
         Device->CommandBufferMgr->ResetEnqueuedBufferIndex();
 
+        if (!render_complete)
+        {
+            IdleFrameCount.value.fetch_add(1, std::memory_order_acq_rel);
+            return;
+        }
         render_complete->SetState(Rendering::Primitives::SemaphoreState::Submitted);
 
         VkSwapchainKHR   swapchains[] = {SwapchainHandle};
@@ -862,5 +904,10 @@ namespace ZEngine::Hardwares
 #endif
             ImageInFlights[image_index] = nullptr;
         }
+    }
+
+    bool DeviceSwapchain::IsRenderingWithoutImage() const
+    {
+        return m_render_without_image;
     }
 } // namespace ZEngine::Hardwares

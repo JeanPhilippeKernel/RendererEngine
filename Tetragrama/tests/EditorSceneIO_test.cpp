@@ -338,16 +338,16 @@ namespace
             return false;
         }
         void                                    SetVSync(bool) override {}
-        void                                    SetCallbackFunction(const EventCallbackFn&) override {}
+        void                                    SetCallbackFunction(EventCallbackFn, void*) override {}
         const ZEngine::Windows::WindowProperty& GetWindowProperty() const override
         {
             return Property;
         }
-        bool CreateSurface(void*, void**) override
+        bool CreateSurface(VkInstance, VkSurfaceKHR*) override
         {
             return false;
         }
-        void* GetNativeWindow() const override
+        GLFWwindow* GetNativeWindow() const override
         {
             return nullptr;
         }
@@ -907,7 +907,7 @@ protected:
         Pipeline = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
         Pipeline->InitializeFrameStorage(&Memory.MainArena, 8);
         Pipeline->ZUICtx = &Context;
-        Pipeline->OverlayBuildAvailable.value.store(false);
+        Pipeline->OverlayMailbox.BuildAvailable.value.store(false);
         App->RenderPipeline   = Pipeline.get();
         App->CameraController = &ViewCamera;
         App->CurrentWindow    = nullptr; // The mock picker is not a GLFW window.

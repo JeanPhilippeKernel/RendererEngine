@@ -95,8 +95,8 @@ protected:
 
     void BlockOverlayBuild()
     {
-        OverlayPayload* payload = nullptr;
-        uint32_t        slot    = 0;
+        OverlayPayloadPtr payload = nullptr;
+        uint32_t          slot    = 0;
         ASSERT_TRUE(Pipeline.BeginOverlayWrite(payload, slot));
         Pipeline.PublishOverlay(slot);
         EXPECT_FALSE(Pipeline.BeginOverlayWrite(payload, slot));

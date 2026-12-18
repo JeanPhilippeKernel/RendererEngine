@@ -50,15 +50,17 @@ namespace ZEngine::UI
     /// @brief One scissored draw call with its own clip rect, texture index and effect.
     struct ZUIDrawListCmd
     {
-        uint32_t                IdxOffset  = 0;   // first index in IdxBuffer
-        uint32_t                ElemCount  = 0;   // index count for this call
-        float                   ClipX      = 0.f; // scissor rect (logical px)
-        float                   ClipY      = 0.f;
-        float                   ClipW      = 0.f;
-        float                   ClipH      = 0.f;
-        uint32_t                TexIdx     = 0; // bindless texture array index
-        ZUIShadowDrawParams     Shadow     = {};
-        ZUIColorFieldDrawParams ColorField = {};
+        uint32_t                IdxOffset            = 0;   // first index in IdxBuffer
+        uint32_t                ElemCount            = 0;   // index count for this call
+        float                   ClipX                = 0.f; // scissor rect (logical px)
+        float                   ClipY                = 0.f;
+        float                   ClipW                = 0.f;
+        float                   ClipH                = 0.f;
+        uint32_t                TexIdx               = 0;     // bindless texture array index
+        uint64_t                TextureGeneration    = 0;     ///< Handle generation for exact resource retention.
+        bool                    TextureIdentityKnown = false; ///< Index-only commands cannot safely acquire a lease.
+        ZUIShadowDrawParams     Shadow               = {};
+        ZUIColorFieldDrawParams ColorField           = {};
     };
 
     /// @brief Immediate-mode vector draw list.
@@ -111,6 +113,8 @@ namespace ZEngine::UI
 
         // Active texture index (atlas slot)
         uint32_t                               AtlasTexIdx                 = 0;
+        uint64_t                               AtlasGeneration             = 0;
+        bool                                   AtlasIdentityKnown          = false;
     };
 
     // Lifecycle
@@ -122,7 +126,7 @@ namespace ZEngine::UI
     /// @param white_u   U coordinate of the atlas white texel (used for solid fills).
     /// @param white_v   V coordinate of the atlas white texel.
     /// @param atlas_idx Bindless texture-array slot for the font atlas.
-    void            ZUIDrawListInit(ZUIDrawList* dl, ZEngine::Core::Memory::ArenaAllocator* frame_arena, uint32_t vtx_cap, uint32_t idx_cap, float white_u, float white_v, uint32_t atlas_idx);
+    void            ZUIDrawListInit(ZUIDrawList* dl, ZEngine::Core::Memory::ArenaAllocator* frame_arena, uint32_t vtx_cap, uint32_t idx_cap, float white_u, float white_v, uint32_t atlas_idx, uint64_t atlas_generation = 0, bool atlas_identity_known = false);
 
     /// @brief Reset all counts to zero without freeing buffers; opens a default draw command.
     /// @param dl Target draw list.
@@ -181,7 +185,7 @@ namespace ZEngine::UI
 
     /// @brief Textured quad for glyph rendering. Temporarily switches to @p tex_idx then restores atlas.
     /// @param dl Target draw list.
-    void            ZUIDrawListAddImage(ZUIDrawList* dl, uint32_t tex_idx, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t col);
+    void            ZUIDrawListAddImage(ZUIDrawList* dl, uint32_t tex_idx, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t col, uint64_t texture_generation = 0, bool texture_identity_known = false);
 
     /// @brief Flat (no AA) solid rect — fast path for opaque fills.
     /// @param dl Target draw list.

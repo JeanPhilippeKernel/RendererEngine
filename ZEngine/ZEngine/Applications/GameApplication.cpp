@@ -47,10 +47,16 @@ namespace ZEngine::Applications
 
     void GameApplication::PollFrameInput()
     {
-        auto* ctx = Engine::GetContext();
-        if (ctx && ctx->InputManager && ctx->Window)
+        auto* ctx    = Engine::GetContext();
+        auto* window = FrameInputWindow();
+        if (ctx && ctx->InputManager && window)
         {
-            ctx->InputManager->Poll(static_cast<GLFWwindow*>(ctx->Window->GetNativeWindow()));
+            auto* native = window->GetNativeWindow();
+            if (native)
+            {
+                ctx->InputManager->SetWindowFocused(glfwGetWindowAttrib(native, GLFW_FOCUSED) == GLFW_TRUE && glfwGetWindowAttrib(native, GLFW_ICONIFIED) == GLFW_FALSE);
+                ctx->InputManager->Poll(native);
+            }
         }
         m_input_polled = true;
     }
@@ -126,5 +132,38 @@ namespace ZEngine::Applications
             CameraController->PauseEventProcessing();
         }
         Engine::Dispose();
+    }
+
+    Windows::CoreWindow* GameApplication::FrameInputWindow() const
+    {
+        return CurrentWindow;
+    }
+
+    bool GameApplication::HasVisibleDetachedViewport() const
+    {
+        return false;
+    }
+
+    void GameApplication::RenderAuxiliaryWindows() {}
+
+    void GameApplication::PrepareScenePublication(RenderFrameState&) {}
+
+    void GameApplication::OnSimulationInput(EngineContext&) {}
+
+    bool GameApplication::ShouldSynchronizeScene() const
+    {
+        return true;
+    }
+
+    bool GameApplication::ShouldStepSimulation() const
+    {
+        return false;
+    }
+
+    void GameApplication::OnSingleSimulationStepCompleted() {}
+
+    bool GameApplication::ShutdownAuxiliaryWindows()
+    {
+        return true;
     }
 } // namespace ZEngine::Applications

@@ -780,7 +780,7 @@ namespace Tetragrama::Panels
         ZUIEndColumn(ctx);
     }
 
-    void ProjectViewPanel::DrawThumbnailImage(ZUIContext* ctx, const char* key, uint32_t texture_index, float scale, bool flip_v)
+    void ProjectViewPanel::DrawThumbnailImage(ZUIContext* ctx, cstring key, uint32_t texture_index, float scale, bool flip_v, uint64_t texture_generation, bool texture_identity_known)
     {
         char backdrop_key[64] = {};
         snprintf(backdrop_key, sizeof(backdrop_key), "%s_checker", key);
@@ -794,11 +794,13 @@ namespace Tetragrama::Panels
         };
         // The worker's aspect-fit canvas is square. Filling the wider card area
         // distorts it; center a square quad and keep file-decoded rows upright.
-        auto* image         = ZUIPushBox(ctx, key, static_cast<uint32_t>(secure_strlen(key)), ZUI_DrawBackground);
-        image->Size[0]      = ZPx(79.f * scale);
-        image->Size[1]      = ZPx(79.f * scale);
-        image->TextureIndex = texture_index;
-        image->TextureFlipV = flip_v;
+        auto* image                 = ZUIPushBox(ctx, key, static_cast<uint32_t>(secure_strlen(key)), ZUI_DrawBackground);
+        image->Size[0]              = ZPx(79.f * scale);
+        image->Size[1]              = ZPx(79.f * scale);
+        image->TextureIndex         = texture_index;
+        image->TextureGeneration    = texture_generation;
+        image->TextureIdentityKnown = texture_identity_known;
+        image->TextureFlipV         = flip_v;
         ZUIBoxSetColor(image, 1.f, 1.f, 1.f, 1.f);
         ZUIPopBox(ctx);
         ZUIEndColumn(ctx);
@@ -1024,7 +1026,7 @@ namespace Tetragrama::Panels
                         {
                             char image_key[40] = {};
                             snprintf(image_key, sizeof(image_key), "##pvimg_%d", entry_index);
-                            DrawThumbnailImage(ctx, image_key, static_cast<uint32_t>(texture.Index), scale, flip_preview);
+                            DrawThumbnailImage(ctx, image_key, static_cast<uint32_t>(texture.Index), scale, flip_preview, texture.Generation, true);
                         }
                         else
                         {

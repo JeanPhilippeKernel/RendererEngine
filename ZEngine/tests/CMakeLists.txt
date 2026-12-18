@@ -66,11 +66,17 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GRID_LABEL_VER
 file(READ "${GRID_LABEL_VERTEX_SOURCE}" GRID_LABEL_VERTEX_SOURCE)
 file(READ "${GRID_LABEL_FRAGMENT_SOURCE}" GRID_LABEL_FRAGMENT_SOURCE)
 configure_file(Rendering/GridLabelShaderSources.h.in "generated/GridLabelShaderSources.h" @ONLY)
+set(ZUI_VERTEX_SOURCE "${CMAKE_SOURCE_DIR}/Resources/Shaders/zui_draw.vert")
+set(ZUI_FRAGMENT_SOURCE "${CMAKE_SOURCE_DIR}/Resources/Shaders/zui_draw.frag")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZUI_VERTEX_SOURCE}" "${ZUI_FRAGMENT_SOURCE}")
+file(READ "${ZUI_VERTEX_SOURCE}" ZUI_VERTEX_SOURCE)
+file(READ "${ZUI_FRAGMENT_SOURCE}" ZUI_FRAGMENT_SOURCE)
+configure_file(Rendering/ZUIShaderSources.h.in "generated/ZUIShaderSources.h" @ONLY)
 set(MATERIAL_ALPHA_SOURCE "${CMAKE_SOURCE_DIR}/Resources/Shaders/material_alpha.glsl")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MATERIAL_ALPHA_SOURCE}")
 file(READ "${MATERIAL_ALPHA_SOURCE}" MATERIAL_ALPHA_SOURCE)
 configure_file(Rendering/MaterialAlphaShaderSource.h.in "generated/MaterialAlphaShaderSource.h" @ONLY)
-set_property(SOURCE Rendering/GpuAllocatorTest.cpp APPEND PROPERTY
+set_property(SOURCE Rendering/GpuAllocatorTest.cpp Misc/AuxiliaryZUITestSupport.cpp APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 target_link_libraries(ZEngineTests PRIVATE

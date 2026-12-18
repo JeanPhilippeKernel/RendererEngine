@@ -362,6 +362,15 @@ namespace ZEngine::Rendering
         /// Observes the exact accepted consumer-acquire submission. Ready means
         /// completion on the graphics family; an erased ticket alone is not proof.
         [[nodiscard]] SceneTextureDescriptorState PollSubmittedTextureAcquire(const TextureVersionPin& retained);
+        /// Render owner only, after a graphics submission that transitions this
+        /// dedicated image to shader-read layout. Future writes must synchronize
+        /// with those readers on the graphics queue and restore the same layout.
+        [[nodiscard]] bool                        PublishGraphTextureForGraphicsSampling(Textures::TextureHandle handle);
+        /// Resolve an exact retained image for sampling on the graphics queue.
+        /// Aliased images and images without an upload or graphics-queue
+        /// graph publication proof are rejected.
+        /// Output changes only on success.
+        [[nodiscard]] VkResult                    ResolveAuxiliaryTexture(const TextureVersionPin& retained, VkDescriptorImageInfo* output);
         static constexpr uint32_t                 CookedMeshUploadCapacity = 16;
         struct CookedMeshUploadId
         {

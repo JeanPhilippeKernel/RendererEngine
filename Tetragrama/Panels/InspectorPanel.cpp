@@ -67,8 +67,7 @@ namespace Tetragrama::Panels
             return ZUIDragFloat(ctx, key, value, speed, width);
         }
         const uint64_t hash      = ZUIHashStr(key, static_cast<uint32_t>(secure_strlen(key)));
-        const auto*    state     = ZUIStateGetOrInsert(&ctx->StateStore, hash);
-        const bool     text_mode = ctx->FocusKey == hash && state && state->UserData >= 0.f;
+        const bool     text_mode = ctx->IsNumericEditing(hash, ZUIContext::NumericEditKind::FloatDrag);
         float          candidate = *value;
         const bool     changed   = ZUIDragFloat(ctx, key, &candidate, speed, width);
         if (ctx->Disabled)

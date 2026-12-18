@@ -25,32 +25,44 @@ namespace ZEngine::UI
         ZUIDockNode* Last           = nullptr; ///< Last child
         ZUIDockNode* Next           = nullptr; ///< Next sibling
         ZUIDockNode* Prev           = nullptr; ///< Previous sibling
+        uint64_t     Generation     = 0;       ///< Changes whenever this storage is reused.
+        uint64_t     ContentKey     = 0;       ///< Hashed panel name; 0 on split nodes
         uint32_t     ChildCount     = 0;
 
-        ZUIAxis      SplitAxis      = ZUIAxis::X;
         float        PctOfParent    = 1.f; ///< Serialization seed — ZUIDockLoad reads it, ZUIDockSave derives from SizePx/sum
         float        SizePx         = 0.f; ///< Runtime absolute px along the parent split axis (0 = uninitialized, seeded from PctOfParent on first layout)
-
-        uint64_t     ContentKey     = 0; ///< Hashed panel name; 0 on split nodes
 
         float        RectMin[2]     = {}; ///< Computed each frame by ZUIDockLayout
         float        RectMax[2]     = {};
 
+        ZUIAxis      SplitAxis      = ZUIAxis::X;
         bool         IsCentral      = false; ///< Passthrough — no chrome, no click interception (e.g. 3D viewport)
         bool         AutoHideTabBar = false; ///< When true and ViewCount==1 shows a title strip instead of a tab bar
     };
 
     struct ZUIDockTree
     {
-        ZUIDockNode*                           Root    = nullptr;
-        ZUIDockNode*                           Focused = nullptr; ///< Leaf with keyboard focus
-        ZEngine::Core::Memory::ArenaAllocator* Arena   = nullptr;
+        ZUIDockNode*                           Root           = nullptr;
+        ZUIDockNode*                           Focused        = nullptr; ///< Leaf with keyboard focus
+        ZEngine::Core::Memory::ArenaAllocator* Arena          = nullptr;
+        ZUIDockNode*                           FreeNodes      = nullptr;
+        uint64_t                               InstanceId     = 0;
+        uint64_t                               NextGeneration = 0;
+        uint64_t                               Revision       = 0; ///< Changes when topology or leaf identity changes.
     };
 
     /// @brief Allocate a fresh dock tree in @p persistent_arena.
     /// @param persistent_arena Must outlive the tree (arena-allocated, no heap).
-    /// @return Pointer to the newly created ZUIDockTree.
+    /// @return Pointer to the newly created ZUIDockTree, or nullptr on allocation failure.
     ZUIDockTree* ZUIDockTreeCreate(ZEngine::Core::Memory::ArenaAllocator* persistent_arena);
+
+    /// Internal node storage operations. Released pointers must not be retained
+    /// without their generation; the same address can represent a later node.
+    ZUIDockNode* ZUIDockAllocNode(ZUIDockTree* tree);
+    void         ZUIDockReleaseNode(ZUIDockTree* tree, ZUIDockNode* node);
+    void         ZUIDockReleaseSubtree(ZUIDockTree* tree, ZUIDockNode* node);
+    /// Change a leaf's identity, invalidating previously captured generations.
+    void         ZUIDockSetLeafKey(ZUIDockTree* tree, ZUIDockNode* leaf, uint64_t key);
 
     /// @brief Split @p node into a left and right child along the X axis.
     /// @param tree       Owning tree (used for node allocation).
@@ -58,7 +70,7 @@ namespace ZEngine::UI
     /// @param left_pct   Fraction [0,1] of the parent rect given to the left child.
     /// @param left_key   ContentKey for the left leaf (0 = intermediate split node).
     /// @param right_key  ContentKey for the right leaf.
-    /// @return The left child node (caller may further split it).
+    /// @return The left child, or nullptr without changing the tree on allocation failure.
     ZUIDockNode* ZUIDockSplitH(ZUIDockTree* tree, ZUIDockNode* node, float left_pct, uint64_t left_key, uint64_t right_key);
 
     /// @brief Split @p node into a top and bottom child along the Y axis.
@@ -67,8 +79,11 @@ namespace ZEngine::UI
     /// @param top_pct   Fraction [0,1] given to the top child.
     /// @param top_key   ContentKey for the top leaf.
     /// @param bot_key   ContentKey for the bottom leaf.
-    /// @return The top child node.
+    /// @return The top child, or nullptr without changing the tree on allocation failure.
     ZUIDockNode* ZUIDockSplitV(ZUIDockTree* tree, ZUIDockNode* node, float top_pct, uint64_t top_key, uint64_t bot_key);
+
+    /// Insert a new leaf beside an existing leaf or subtree, preserving its children.
+    ZUIDockNode* ZUIDockInsertSibling(ZUIDockTree* tree, ZUIDockNode* target, ZUIAxis axis, bool before, float share, uint64_t key);
 
     /// @brief Recompute all node rects by walking the tree from the root.
     /// @param tree      Target tree.
@@ -103,8 +118,7 @@ namespace ZEngine::UI
     /// @brief Remove a leaf from the tree; the sibling absorbs the freed space.
     /// @param tree Owning tree.
     /// @param leaf Leaf node to remove. Must have a parent (root leaf is a no-op).
-    /// @note Nodes are arena-allocated and cannot be freed — orphaned nodes are
-    ///       simply disconnected. Call before re-inserting a view elsewhere.
+    /// @note Removed node storage is recycled. Pointers to those nodes become invalid.
     void         ZUIDockCollapseLeaf(ZUIDockTree* tree, ZUIDockNode* leaf);
 
     /// @brief Mark a leaf as the central passthrough node.
