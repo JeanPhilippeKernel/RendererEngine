@@ -888,7 +888,7 @@ namespace ZEngine::Rendering::Renderers
         /// @brief Imports a submitted upload and defers its acquire barrier to the graph.
         RGResourceHandle                                          ImportStreamingTexture(cstring name, const Hardwares::StreamingUploadTicket& ticket);
         /// @brief Imports an externally managed buffer with graph-tracked synchronization.
-        RGResourceHandle                                          ImportBuffer(cstring name, const Core::Memory::BufferView* buffer);
+        RGResourceHandle                                          ImportBuffer(cstring name, const Core::Memory::BufferView* buffer, RGResourceState initial_state = {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
         /// @brief Rebinds an imported buffer for the active frame without recompiling declarations.
         bool                                                      UpdateImportedBuffer(cstring name, const Core::Memory::BufferView* buffer);
         /// @brief Returns the latest compiled transient-memory snapshot.
@@ -1023,6 +1023,12 @@ namespace ZEngine::Rendering::Renderers
 
         /// @brief Declares a sampled-texture read of one exact logical version.
         RGResourceHandle ReadTexture(RGResourceHandle handle, cstring binding_key = nullptr, RGSubresourceRange range = {});
+
+        /// Reads the latest image version with transfer-source access.
+        RGResourceHandle ReadTextureForTransfer(cstring name);
+
+        /// Imports an externally owned image for this graph frame and declares a transfer write.
+        RGResourceHandle WriteImportedTextureForTransfer(cstring name, Textures::TextureHandle texture, VkImageLayout initial_layout);
 
         /// @brief Declares a read-only depth-resource read by name.
         RGResourceHandle ReadDepth(cstring name, RGSubresourceRange range = {});

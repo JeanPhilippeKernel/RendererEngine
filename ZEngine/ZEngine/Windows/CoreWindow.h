@@ -11,7 +11,10 @@
 #include <ZEngine/Windows/Inputs/IInputEventCallback.h>
 #include <ZEngine/Windows/WindowConfiguration.h>
 #include <ZEngine/Windows/WindowProperty.h>
+#include <vulkan/vulkan_core.h>
 #include <span>
+
+struct GLFWwindow;
 
 namespace ZEngine::Windows
 {
@@ -19,7 +22,7 @@ namespace ZEngine::Windows
     {
 
     public:
-        using EventCallbackFn = std::function<void(Core::CoreEvent&)>;
+        using EventCallbackFn = WindowEventCallback;
 
     public:
         CoreWindow() {}
@@ -33,17 +36,17 @@ namespace ZEngine::Windows
         virtual Core::Containers::StringView        GetTitle() const                             = 0;
         virtual void                                SetTitle(Core::Containers::StringView title) = 0;
         virtual bool                                IsMinimized() const                          = 0;
-        /// Ask the window manager to show the window for a user-initiated decision.
-        /// Completion is asynchronous and may be refused by the platform.
+        /// Restore a minimized window and request focus for a user-initiated decision.
+        /// The window manager can defer or refuse the request.
         virtual void                                RequestRestore() {}
 
         virtual bool                                IsVSyncEnable() const                                                                                                                                                = 0;
         virtual void                                SetVSync(bool value)                                                                                                                                                 = 0;
-        virtual void                                SetCallbackFunction(const EventCallbackFn& callback)                                                                                                                 = 0;
+        virtual void                                SetCallbackFunction(EventCallbackFn callback, void* context = nullptr)                                                                                               = 0;
         virtual const WindowProperty&               GetWindowProperty() const                                                                                                                                            = 0;
 
-        virtual bool                                CreateSurface(void* instance, void** out_window_surface)                                                                                                             = 0;
-        virtual void*                               GetNativeWindow() const                                                                                                                                              = 0;
+        virtual bool                                CreateSurface(VkInstance instance, VkSurfaceKHR* out_window_surface)                                                                                                 = 0;
+        virtual GLFWwindow*                         GetNativeWindow() const                                                                                                                                              = 0;
 
         virtual ZEngine::Windows::FileDialogRequest OpenFileDialogAsync(std::span<std::string_view> type_filters = {}, std::string_view default_dir = {}, std::string_view message = {})                                 = 0;
         /// Native save picker, including overwrite confirmation and explicit cancellation/failure.

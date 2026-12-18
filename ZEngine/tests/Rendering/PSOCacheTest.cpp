@@ -1,14 +1,19 @@
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/Hardwares/VulkanDevice.h>
+#include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Rendering/Renderers/AuxiliaryZUIRenderSession.h>
 #include <ZEngine/Rendering/Renderers/Compute/FrustumCullingPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GizmoPass.h>
 #include <ZEngine/Rendering/Renderers/Pipelines/PSOCache.h>
 #include <ZEngine/Rendering/Renderers/Pipelines/RendererPipeline.h>
 #include <gtest/gtest.h>
 #include "../Misc/SaturatedBackgroundPool.h"
+
+using ZEngine::Core::Containers::FixedArray;
 
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Core::VFS;
@@ -1226,6 +1231,58 @@ protected:
         graph.PersistentPasses[0].PreparedScenePipeline = &Pipeline();
     }
 };
+
+TEST_P(RendererPipelinePreparationTest, AuxiliaryFramesRetainPipelineAndShaderUntilTheirOwnRetirement)
+{
+    if (!GetParam())
+    {
+        GTEST_SKIP() << "Auxiliary ZUI uses a graphics pipeline";
+    }
+    ASSERT_EQ(GraphicsProgram.PrepareAsync(), PSOPreparationState::Pending);
+    const auto handle = reinterpret_cast<VkPipeline>(uintptr_t(3));
+    Complete(handle);
+    ASSERT_EQ(GraphicsProgram.PrepareAsync(), PSOPreparationState::Ready);
+    GraphicsProgram.ReleasePreparationGeneration();
+    const auto empty_layout          = reinterpret_cast<VkDescriptorSetLayout>(uintptr_t(10));
+    const auto texture_layout        = reinterpret_cast<VkDescriptorSetLayout>(uintptr_t(11));
+    Device->EmptyDescriptorSetLayout = empty_layout;
+    Device->EmptyDescriptorSet       = reinterpret_cast<VkDescriptorSet>(uintptr_t(12));
+    Device->MaxGlobalTexture         = 2;
+    Device->ShaderReservedDescriptorSetLayoutMap.init(Device->Arena, 2);
+    Device->ShaderReservedDescriptorSetLayoutMap.insert(1, texture_layout);
+    Program.SetLayouts.push(empty_layout);
+    Program.SetLayouts.push(texture_layout);
+    auto                                                     resources   = ZEngine::Helpers::CreateScope<ZEngine::Rendering::RenderResourceManager>();
+    ZEngine::Rendering::Renderers::RenderPasses::GraphicPass draw        = {};
+    draw.Pipeline                                                        = &GraphicsProgram;
+    ZUIPass pass                                                         = {};
+    pass.DrawPass                                                        = &draw;
+    using Owner                                                          = AuxiliaryZUIEditorFrameBindings;
+    Owner                                                    owner       = {};
+    FixedArray<FixedArray<Owner::Pin, 1>, Owner::FrameCount> pins        = {};
+    FixedArray<std::span<Owner::Pin>, Owner::FrameCount>     spans       = {pins[0], pins[1], pins[2]};
+    FixedArray<uint32_t, 2>                                  slots       = {};
+    FixedArray<AuxiliaryZUITextureDescriptor, 2>             descriptors = {};
+    ASSERT_TRUE(owner.Initialize(Device.get(), resources.get(), &pass, VK_FORMAT_R8G8B8A8_UNORM, spans, slots, descriptors));
+    AuxiliaryZUIFramePreparation first = {}, second = {};
+    ASSERT_EQ(Owner::Prepare(&owner, 0, &first), VK_SUCCESS);
+    ASSERT_EQ(Owner::Prepare(&owner, 1, &second), VK_SUCCESS);
+    EXPECT_EQ(Owner::Prepare(&owner, 0, &first), VK_NOT_READY);
+    EXPECT_EQ(PSOCacheTestAccess::PipelinePins(Storage.Get(), handle), 3u);
+    EXPECT_FALSE(owner.TryShutdown());
+    Program.Reload();
+    EXPECT_TRUE(Program.HasDeferredReload());
+    GraphicsProgram.Dispose();
+    EXPECT_EQ(PSOCacheTestAccess::PipelinePins(Storage.Get(), handle), 2u);
+    first.Release(first.ReleaseContext);
+    EXPECT_TRUE(Program.HasGenerationLeases());
+    EXPECT_EQ(PSOCacheTestAccess::PipelinePins(Storage.Get(), handle), 1u);
+    second.Release(second.ReleaseContext);
+    EXPECT_FALSE(Program.HasGenerationLeases());
+    EXPECT_EQ(PSOCacheTestAccess::PipelinePins(Storage.Get(), handle), 0u);
+    EXPECT_TRUE(owner.TryShutdown());
+    draw.Pipeline = nullptr;
+}
 
 TEST_P(RendererPipelinePreparationTest, SceneVariantSetPollsInBoundedSlicesAndExcludesOtherSkyModes)
 {

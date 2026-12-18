@@ -1,12 +1,15 @@
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Hardwares/VulkanDevice.h>
+#include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Helpers/ThreadPool.h>
 #include <ZEngine/Importers/TextureImporter.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/Rendering/RenderHandle.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
+#include <ZEngine/Rendering/Renderers/AuxiliaryZUIRenderer.h>
 #include <gtest/gtest.h>
 #include <stb/stb_image.h>
 #include <stb/stb_image_write.h>
@@ -23,9 +26,14 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "../Misc/AuxiliaryZUITestSupport.h"
 #include "../Misc/SaturatedBackgroundPool.h"
 #include "../TemporaryDirectory.h"
 
+using ZEngine::Core::Containers::FixedArray;
+
+using ZEngine::Rendering::Renderers::AuxiliaryZUITextureLease;
+using ZEngine::Rendering::Renderers::ZUIRenderPayload;
 using namespace ZEngine;
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Core::VFS;
@@ -62,6 +70,16 @@ TEST(TextureUploadSizeTest, ChecksBaseMipLayersDepthFormatAndOverflow)
 
 struct RRMDecodeTestHelper
 {
+    static void SetAuxiliaryProducer(RenderResourceManager& manager, Textures::TextureHandle texture, bool acquire_pending, bool acquired, bool discarded, uint32_t family)
+    {
+        auto& record             = manager.m_texture_producer_completions[texture.Index];
+        record                   = {};
+        record.Texture           = texture;
+        record.AcquirePending    = acquire_pending;
+        record.ConsumerAcquired  = acquired;
+        record.ConsumerDiscarded = discarded;
+        record.ConsumerFamily    = family;
+    }
     static uint32_t FrameMaterialCount(const RenderResourceManager& manager)
     {
         return manager.m_frame_material_count;
@@ -391,6 +409,16 @@ struct RRMDecodeTestHelper
     }
 };
 
+void ConfigureAuxiliaryZUITestResources(RenderResourceManager& resources, Hardwares::VulkanDevice* device)
+{
+    RRMDecodeTestHelper::SetDevice(resources, device);
+}
+
+void MarkAuxiliaryZUITestUploadComplete(RenderResourceManager& resources, Textures::TextureHandle texture, uint32_t family)
+{
+    RRMDecodeTestHelper::SetAuxiliaryProducer(resources, texture, false, true, false, family);
+}
+
 TEST(TextureDecodeObservation, EveryRetainableTextureSlotCanPublishWithoutACompletionQueue)
 {
     auto           manager  = std::make_unique<RenderResourceManager>();
@@ -499,6 +527,116 @@ protected:
         return handle;
     }
 };
+
+TEST_F(ResourceVersionTest, AuxiliaryTextureRequiresAnExactCompletedGraphicsAcquire)
+{
+    const auto texture            = MakeTexture();
+    auto*      image              = Device->ImageBufferManager.Access(Device->GlobalTextures.Access(texture)->BufferHandle);
+    image->Layout                 = Specifications::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+    image->GetBuffer().ViewHandle = (VkImageView) (uintptr_t) 1;
+    Device->LogicalDevice         = (VkDevice) (uintptr_t) 1;
+    Device->GraphicFamilyIndex    = 2;
+    auto pin                      = Manager->PinTextureVersion(texture);
+    ASSERT_TRUE(pin);
+    VkDescriptorImageInfo output = {};
+    output.imageLayout           = VK_IMAGE_LAYOUT_GENERAL;
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_ERROR_INITIALIZATION_FAILED);
+    EXPECT_EQ(output.imageLayout, VK_IMAGE_LAYOUT_GENERAL);
+    RRMDecodeTestHelper::SetAuxiliaryProducer(*Manager, texture, true, false, false, 2);
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_NOT_READY);
+    RRMDecodeTestHelper::SetAuxiliaryProducer(*Manager, texture, false, true, false, 3);
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_ERROR_INITIALIZATION_FAILED);
+    RRMDecodeTestHelper::SetAuxiliaryProducer(*Manager, texture, false, true, true, 2);
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_ERROR_INITIALIZATION_FAILED);
+    RRMDecodeTestHelper::SetAuxiliaryProducer(*Manager, texture, false, true, false, 2);
+    image->Layout = Specifications::ImageLayout::TRANSFER_DST_OPTIMAL;
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_NOT_READY);
+    image->Layout = Specifications::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_SUCCESS);
+    EXPECT_EQ(output.imageView, image->GetImageViewHandle());
+    EXPECT_EQ(output.imageLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    auto other = ZEngine::Helpers::CreateScope<RenderResourceManager>();
+    EXPECT_EQ(other->ResolveAuxiliaryTexture(pin, &output), VK_ERROR_INITIALIZATION_FAILED);
+    Manager->MarkUntrackedTextureWrite(texture);
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_ERROR_INITIALIZATION_FAILED);
+    RRMDecodeTestHelper::SetAuxiliaryProducer(*Manager, texture, false, true, false, 2);
+    pin.Reset();
+    EXPECT_TRUE(Manager->BeginTextureVersionWrite(texture));
+    pin = Manager->PinTextureVersion(texture);
+    EXPECT_EQ(Manager->ResolveAuxiliaryTexture(pin, &output), VK_ERROR_INITIALIZATION_FAILED);
+    Device->LogicalDevice         = VK_NULL_HANDLE;
+    image->GetBuffer().ViewHandle = VK_NULL_HANDLE;
+}
+
+TEST_F(ResourceVersionTest, AuxiliaryZUILeaseRetainsDistinctVersionsUntilItsOwnRelease)
+{
+    const auto                  first                         = MakeTexture();
+    const auto                  second                        = MakeTexture();
+    ZEngine::UI::ZUIDrawListCmd commands[3]                   = {};
+    commands[0].TexIdx                                        = static_cast<uint32_t>(first.Index);
+    commands[0].TextureGeneration                             = first.Generation;
+    commands[0].TextureIdentityKnown                          = true;
+    commands[0].ElemCount                                     = 6;
+    commands[1]                                               = commands[0];
+    commands[2].TexIdx                                        = static_cast<uint32_t>(second.Index);
+    commands[2].TextureGeneration                             = second.Generation;
+    commands[2].TextureIdentityKnown                          = true;
+    commands[2].ElemCount                                     = 6;
+    ZUIRenderPayload                             payload      = {.Cmds = commands, .CmdCount = 3};
+    FixedArray<AuxiliaryZUITextureLease::Pin, 2> first_pins   = {};
+    FixedArray<AuxiliaryZUITextureLease::Pin, 2> second_pins  = {};
+    FixedArray<uint32_t, 8>                      scratch      = {};
+    AuxiliaryZUITextureLease                     first_frame  = {};
+    AuxiliaryZUITextureLease                     second_frame = {};
+    ASSERT_TRUE(first_frame.Acquire(*Manager, payload, first_pins, scratch));
+    ASSERT_TRUE(second_frame.Acquire(*Manager, payload, second_pins, scratch));
+    EXPECT_EQ(first_frame.Count(), 2u);
+    ASSERT_NE(first_frame.Get(0), nullptr);
+    EXPECT_EQ(first_frame.Get(0)->Handle, first);
+    EXPECT_EQ(RRMDecodeTestHelper::VersionPins(*Manager), 4u);
+    EXPECT_TRUE(Manager->RetainTextureForRetirement(first));
+    AuxiliaryZUITextureLease::Release(&first_frame);
+    EXPECT_TRUE(Manager->IsTextureVersionPinned(first));
+    EXPECT_EQ(RRMDecodeTestHelper::VersionPins(*Manager), 2u);
+    AuxiliaryZUITextureLease::Release(&second_frame);
+    EXPECT_FALSE(Manager->IsTextureVersionPinned(first));
+    EXPECT_FALSE(Manager->IsTextureVersionPinned(second));
+}
+
+TEST_F(ResourceVersionTest, AuxiliaryZUILeaseRejectsMissingStaleConflictingAndOverflowReferencesTransactionally)
+{
+    const auto                  first                    = MakeTexture();
+    const auto                  second                   = MakeTexture();
+    ZEngine::UI::ZUIDrawListCmd commands[2]              = {};
+    commands[0].TexIdx                                   = static_cast<uint32_t>(first.Index);
+    commands[0].TextureGeneration                        = first.Generation;
+    commands[0].TextureIdentityKnown                     = true;
+    commands[0].ElemCount                                = 6;
+    commands[1].TexIdx                                   = static_cast<uint32_t>(second.Index);
+    commands[1].TextureGeneration                        = second.Generation;
+    commands[1].TextureIdentityKnown                     = true;
+    commands[1].ElemCount                                = 6;
+    ZUIRenderPayload                             payload = {.Cmds = commands, .CmdCount = 2};
+    FixedArray<AuxiliaryZUITextureLease::Pin, 2> pins    = {};
+    FixedArray<uint32_t, 8>                      scratch = {};
+    AuxiliaryZUITextureLease                     lease   = {};
+    commands[1].TextureIdentityKnown                     = false;
+    EXPECT_FALSE(lease.Acquire(*Manager, payload, pins, scratch));
+    commands[1].TextureIdentityKnown = true;
+    ++commands[1].TextureGeneration;
+    EXPECT_FALSE(lease.Acquire(*Manager, payload, pins, scratch));
+    commands[1].TexIdx = commands[0].TexIdx;
+    EXPECT_FALSE(lease.Acquire(*Manager, payload, pins, scratch));
+    commands[1].TexIdx            = static_cast<uint32_t>(second.Index);
+    commands[1].TextureGeneration = second.Generation;
+    EXPECT_FALSE(lease.Acquire(*Manager, payload, std::span(pins).first(1), scratch));
+    EXPECT_FALSE(lease.Acquire(*Manager, payload, pins, std::span(scratch).first(1)));
+    EXPECT_EQ(RRMDecodeTestHelper::VersionPins(*Manager), 0u);
+    ASSERT_TRUE(lease.Acquire(*Manager, payload, pins, scratch));
+    EXPECT_FALSE(lease.Acquire(*Manager, payload, pins, scratch));
+    lease.Reset();
+    EXPECT_EQ(RRMDecodeTestHelper::VersionPins(*Manager), 0u);
+}
 
 TEST_F(ResourceVersionTest, FrameTextureTransferPreservesExactLeaseAndRefusesInvalidOwners)
 {

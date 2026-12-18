@@ -319,9 +319,14 @@ namespace ZEngine::Rendering::Renderers
                 uint64_t   completed = 0;
                 const auto result    = vkGetSemaphoreCounterValue(m_device->LogicalDevice, task.Timeline->GetHandle(), &completed);
                 if (result != VK_SUCCESS)
+                {
                     task.CurrentState = State::Failed;
+                }
                 else if (completed >= task.TimelineValue)
-                    task.CurrentState = State::Succeeded;
+                {
+                    auto* resources   = static_cast<RenderResourceManager*>(m_device->RRM);
+                    task.CurrentState = resources && resources->PublishGraphTextureForGraphicsSampling(task.Texture) ? State::Succeeded : State::Failed;
+                }
             }
             if (task.Abandoned && (task.CurrentState == State::Succeeded || task.CurrentState == State::Failed))
                 Release(task);

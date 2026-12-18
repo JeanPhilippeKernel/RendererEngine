@@ -28,8 +28,9 @@ namespace ZEngine::UI
 
     struct ZUIPointerQuery
     {
-        const ZUIBox* HotBox    = nullptr;
-        const ZUIBox* ScrollBox = nullptr;
+        const ZUIBox* HotBox     = nullptr;
+        const ZUIBox* ScrollBox  = nullptr;
+        bool          BlocksDrop = false;
     };
 
     /// Read-only paint-order query against the current retained layout. Does not

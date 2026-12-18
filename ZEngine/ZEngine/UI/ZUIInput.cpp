@@ -1,5 +1,8 @@
+#include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Helpers/UTF8.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/UI/ZUIInput.h>
+#include <algorithm>
 
 namespace ZEngine::UI
 {
@@ -44,6 +47,9 @@ namespace ZEngine::UI
         ctx->ArrowRepeatTimer = ctx->KeyRepeatTimer = 0.f;
         ctx->TextInputLen                           = 0;
         ctx->TextInput[0]                           = '\0';
+        ctx->TextFieldKey                           = 0;
+        ctx->TextFieldReplacement.Field             = 0;
+        ZUISetTextComposition(ctx, 0, {});
         ctx->DragSourceKey = ctx->DragTargetKey = 0;
         ctx->DragDropFired                      = false;
         ctx->DragPayloadLen                     = 0;
@@ -101,27 +107,109 @@ namespace ZEngine::UI
 
     void ZUIFeedText(ZUIContext* ctx, uint32_t codepoint)
     {
+        char bytes[4] = {};
+        ZUIFeedText(ctx, std::string_view(bytes, Helpers::EncodeUTF8(codepoint, bytes)));
+    }
+
+    static size_t CompleteUTF8Prefix(std::string_view text, size_t available)
+    {
+        size_t length = 0;
+        while (length < text.size() && length < available)
+        {
+            uint32_t   codepoint = 0;
+            const auto count     = Helpers::DecodeUTF8(text.data() + length, text.size() - length, codepoint);
+            if (!count || count > available - length)
+            {
+                break;
+            }
+            length += count;
+        }
+        return length;
+    }
+
+    void ZUISetTextComposition(ZUIContext* ctx, uint64_t field, std::string_view text, int32_t cursor_begin, int32_t cursor_end)
+    {
+        if (!ctx || (field && (ctx->TextFieldKey != field || ctx->FocusKey != field)))
+        {
+            return;
+        }
+        const auto length = field ? CompleteUTF8Prefix(text, sizeof(ctx->TextComposition) - 1) : 0;
+        if (length)
+        {
+            Helpers::secure_memcpy(ctx->TextComposition, sizeof(ctx->TextComposition), text.data(), length);
+        }
+        ctx->TextComposition[length]    = '\0';
+        ctx->TextCompositionLen         = static_cast<uint32_t>(length);
+        ctx->TextCompositionKey         = length ? field : 0;
+        ctx->TextCompositionCursorBegin = -1;
+        ctx->TextCompositionCursorEnd   = -1;
+        if (length && cursor_begin >= 0 && cursor_end >= 0)
+        {
+            // Clamp to the retained UTF-8 prefix, rounding down to a character boundary.
+            const auto retained             = text.substr(0, length);
+            ctx->TextCompositionCursorBegin = static_cast<int32_t>(CompleteUTF8Prefix(retained, static_cast<size_t>(cursor_begin)));
+            ctx->TextCompositionCursorEnd   = static_cast<int32_t>(CompleteUTF8Prefix(retained, static_cast<size_t>(cursor_end)));
+        }
+    }
+
+    ZUITextFieldTarget ZUIGetTextFieldTarget(const ZUIContext* ctx)
+    {
+        if (!ctx || !ctx->TextFieldKey || ctx->TextFieldKey != ctx->FocusKey)
+        {
+            return {};
+        }
+        return {
+            .Key                  = ctx->TextFieldKey,
+            .SurroundingText      = ctx->TextFieldSurrounding.Available ? ctx->TextFieldSurrounding.Text : nullptr,
+            .X                    = ctx->TextFieldCaret[0] / ctx->InputScale[0],
+            .Y                    = ctx->TextFieldCaret[1] / ctx->InputScale[1],
+            .Height               = ctx->TextFieldCaret[2] / ctx->InputScale[1],
+            .Cursor               = ctx->TextFieldSurrounding.Cursor,
+            .Anchor               = ctx->TextFieldSurrounding.Anchor,
+            .HasComposition       = ctx->TextCompositionKey == ctx->TextFieldKey && ctx->TextCompositionLen != 0,
+            .ChangedByInputMethod = ctx->TextFieldSurrounding.ChangedByInputMethod,
+        };
+    }
+
+    bool ZUIQueueTextReplacement(ZUIContext* ctx, uint64_t field, uint32_t before, uint32_t after, std::string_view commit)
+    {
+        const auto target = ZUIGetTextFieldTarget(ctx);
+        if (!field || target.Key != field || !target.SurroundingText || ctx->TextFieldReplacement.Field || commit.size() >= sizeof(ctx->TextFieldReplacement.Commit) || !Helpers::IsValidUTF8(commit.data(), commit.size()))
+        {
+            return false;
+        }
+        const auto& surrounding = ctx->TextFieldSurrounding;
+        const auto  low         = std::min(surrounding.Cursor, surrounding.Anchor);
+        const auto  high        = std::max(surrounding.Cursor, surrounding.Anchor);
+        if (before > low || after > surrounding.Length - high || CompleteUTF8Prefix(target.SurroundingText, low - before) != low - before || CompleteUTF8Prefix(target.SurroundingText, high + after) != high + after)
+        {
+            return false;
+        }
+        auto& replacement  = ctx->TextFieldReplacement;
+        replacement.Field  = field;
+        replacement.Before = before;
+        replacement.After  = after;
+        if (!commit.empty())
+        {
+            Helpers::secure_memcpy(replacement.Commit, sizeof(replacement.Commit), commit.data(), commit.size());
+        }
+        replacement.Commit[commit.size()] = '\0';
+        return true;
+    }
+    void ZUIFeedText(ZUIContext* ctx, std::string_view text)
+    {
         if (!ctx)
         {
             return;
         }
-        // Encode codepoint as UTF-8 into TextInput buffer
-        if (codepoint < 0x80 && ctx->TextInputLen < 30)
+        const size_t available = sizeof(ctx->TextInput) - ctx->TextInputLen - 1;
+        const size_t length    = CompleteUTF8Prefix(text, available);
+        if (length)
         {
-            ctx->TextInput[ctx->TextInputLen++] = (char) codepoint;
+            Helpers::secure_memcpy(ctx->TextInput + ctx->TextInputLen, available + 1, text.data(), length);
+            ctx->TextInputLen                 += static_cast<uint32_t>(length);
+            ctx->TextInput[ctx->TextInputLen]  = '\0';
         }
-        else if (codepoint < 0x800 && ctx->TextInputLen < 29)
-        {
-            ctx->TextInput[ctx->TextInputLen++] = (char) (0xC0 | (codepoint >> 6));
-            ctx->TextInput[ctx->TextInputLen++] = (char) (0x80 | (codepoint & 0x3F));
-        }
-        else if (codepoint < 0x10000 && ctx->TextInputLen < 28)
-        {
-            ctx->TextInput[ctx->TextInputLen++] = (char) (0xE0 | (codepoint >> 12));
-            ctx->TextInput[ctx->TextInputLen++] = (char) (0x80 | ((codepoint >> 6) & 0x3F));
-            ctx->TextInput[ctx->TextInputLen++] = (char) (0x80 | (codepoint & 0x3F));
-        }
-        ctx->TextInput[ctx->TextInputLen] = '\0';
     }
 
     void ZUIFeedKey(ZUIContext* ctx, ZUIKey key, bool pressed, bool ctrl, bool shift, bool alt)

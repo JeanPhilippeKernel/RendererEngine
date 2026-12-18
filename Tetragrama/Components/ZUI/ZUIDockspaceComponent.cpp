@@ -18,8 +18,11 @@
 #include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUITokens.h>
 #include <ZEngine/UI/ZUIWidgets.h>
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,7 +35,30 @@ namespace Tetragrama::Components
 {
     static constexpr float k_dim[4] = {0.55f, 0.55f, 0.60f, 1.f};
 
-    void                   ZUIDockspaceComponent::Initialize(Tetragrama::Layers::ZUILayer* parent, cstring name, bool visibility)
+    // Trim only the display title; the complete hidden ID must survive.
+    static void            PanelMenuLabel(char (&label)[ZUIMenuLabelCapacity], const ZUIPanelView& view, cstring prefix, cstring action)
+    {
+        constexpr size_t hex_digits_per_byte = 2;
+        constexpr size_t key_digits          = sizeof(view.Key) * hex_digits_per_byte;
+        const size_t     reserved            = ZEngine::Helpers::secure_strlen(prefix) + ZEngine::Helpers::secure_strlen(action) + sizeof("##_") + key_digits;
+        const size_t     limit               = reserved < sizeof(label) ? sizeof(label) - reserved : 0;
+        const char*      title               = view.MenuTitle ? view.MenuTitle : view.Title;
+        const char*      separator           = std::strstr(title, "##");
+        size_t           bytes               = separator ? static_cast<size_t>(separator - title) : ZEngine::Helpers::secure_strlen(title);
+        if (bytes > limit)
+        {
+            constexpr auto utf8_continuation_mask = 0b11000000;
+            constexpr auto utf8_continuation_bits = 0b10000000;
+            bytes                                 = limit;
+            while (bytes && (static_cast<unsigned char>(title[bytes]) & utf8_continuation_mask) == utf8_continuation_bits)
+            {
+                --bytes;
+            }
+        }
+        std::snprintf(label, sizeof(label), "%s%.*s##%s_%0*llx", prefix, static_cast<int>(bytes), title, action, static_cast<int>(key_digits), static_cast<unsigned long long>(view.Key));
+    }
+
+    void ZUIDockspaceComponent::Initialize(Tetragrama::Layers::ZUILayer* parent, cstring name, bool visibility)
     {
         ParentLayer = parent;
         Name        = name;
@@ -99,8 +125,10 @@ namespace Tetragrama::Components
                 mark->Size[1] = ZPx(26.f);
                 if (m_logo_texture.Valid())
                 {
-                    mark->TextureIndex = (uint32_t) m_logo_texture.Index;
-                    mark->TextureFlipV = true;
+                    mark->TextureIndex         = (uint32_t) m_logo_texture.Index;
+                    mark->TextureGeneration    = m_logo_texture.Generation;
+                    mark->TextureIdentityKnown = true;
+                    mark->TextureFlipV         = true;
                     ZUIBoxSetColor(mark, 1.f, 1.f, 1.f, 1.f); // quad must have alpha > 0 to be emitted
                     mark->EdgeSoftness = 0.f;
                 }
@@ -236,23 +264,80 @@ namespace Tetragrama::Components
             // "Window" menu
             if (ZUIBeginMenu(ctx, "Window"))
             {
-                ZUIMenuItem(ctx, "Main Panels", false);
-                ZUISeparator(ctx);
-
-                static const char* kPanels[] = {"Outliner", "Console", "Details", "Content Browser"};
-                for (int pi = 0; pi < 4; ++pi)
+                auto*      window_app = (ParentLayer && ParentLayer->CurrentApp) ? static_cast<Editor*>(ParentLayer->CurrentApp) : nullptr;
+                const auto panels     = window_app && ShellPanelManager ? window_app->RegisteredPanels() : std::span<ZUIPanelView* const>{};
+                if (ZUIBeginSubMenu(ctx, "Show Panels", !panels.empty()))
                 {
-                    bool vis = ShellPanelManager && ShellPanelManager->IsPanelVisible(kPanels[pi]);
-                    if (ZUIMenuItemEx(ctx, kPanels[pi], nullptr, vis) && ShellPanelManager)
+                    for (const auto* view : panels)
                     {
-                        ShellPanelManager->SetPanelVisible(kPanels[pi], !vis);
+                        const bool detached = window_app->IsPanelDetached(view->Key);
+                        if (!detached && !view->Closeable)
+                        {
+                            continue;
+                        }
+                        const bool visible                     = detached || ShellPanelManager->IsViewVisible(*view);
+                        char       label[ZUIMenuLabelCapacity] = {};
+                        PanelMenuLabel(label, *view, "", "show");
+                        if (ZUIMenuItemEx(ctx, label, nullptr, visible, !detached))
+                        {
+                            ShellPanelManager->SetViewVisible(*view, !visible);
+                        }
                     }
+                    ZUIEndSubMenu(ctx);
                 }
                 ZUISeparator(ctx);
-                bool prof_vis = ShellPanelManager && ShellPanelManager->IsPanelVisible("Profiler");
-                if (ZUIMenuItemEx(ctx, "Memory Profiler", nullptr, prof_vis) && ShellPanelManager)
+                for (const auto* view : panels)
                 {
-                    ShellPanelManager->SetPanelVisible("Profiler", !prof_vis);
+                    if (!view->Detachable)
+                    {
+                        continue;
+                    }
+                    const bool detached                    = window_app->IsPanelDetached(view->Key);
+                    const bool enabled                     = detached || window_app->CanDetachPanel(view->Key);
+                    char       label[ZUIMenuLabelCapacity] = {};
+                    PanelMenuLabel(label, *view, detached ? "Dock Back: " : "Detach ", "dock");
+                    if (ZUIMenuItemEx(ctx, label, nullptr, false, enabled))
+                    {
+                        if (detached)
+                        {
+                            window_app->RequestDockPanelToMain(view->Key);
+                        }
+                        else
+                        {
+                            window_app->RequestDetachPanel(view->Key);
+                        }
+                    }
+                }
+                if (window_app && ZUIBeginSubMenu(ctx, "Move Panel to Detached Window"))
+                {
+                    for (const auto* source : panels)
+                    {
+                        if (!source->Detachable)
+                        {
+                            continue;
+                        }
+                        const bool can_move                           = std::any_of(panels.begin(), panels.end(), [&](const auto* destination) { return window_app->CanMovePanelToWindow(source->Key, destination->Key); });
+                        char       source_label[ZUIMenuLabelCapacity] = {};
+                        PanelMenuLabel(source_label, *source, "", "source");
+                        if (ZUIBeginSubMenu(ctx, source_label, can_move))
+                        {
+                            for (const auto* destination : panels)
+                            {
+                                if (!window_app->CanMovePanelToWindow(source->Key, destination->Key))
+                                {
+                                    continue;
+                                }
+                                char destination_label[ZUIMenuLabelCapacity] = {};
+                                PanelMenuLabel(destination_label, *destination, "", "target");
+                                if (ZUIMenuItemEx(ctx, destination_label))
+                                {
+                                    window_app->MovePanelToWindow(source->Key, destination->Key);
+                                }
+                            }
+                            ZUIEndSubMenu(ctx);
+                        }
+                    }
+                    ZUIEndSubMenu(ctx);
                 }
                 ZUIEndMenu(ctx);
             }
@@ -1410,17 +1495,19 @@ namespace Tetragrama::Components
 
                 for (int ni = 0; ni < 5; ++ni)
                 {
-                    bool  vis  = ShellPanelManager->IsPanelVisible(kPanelNames[ni]);
-                    bool  prev = vis;
-                    auto* row  = ZUIBeginRow(ctx, kRowKeys[ni], ZFill(), ZPx(25.f));
-                    row->Gap   = 12.f;
+                    auto*      window_app = (ParentLayer && ParentLayer->CurrentApp) ? static_cast<Editor*>(ParentLayer->CurrentApp) : nullptr;
+                    const bool detached   = window_app && window_app->IsPanelDetached(ZUIDockHashName(kPanelNames[ni]));
+                    bool       vis        = detached || ShellPanelManager->IsPanelVisible(kPanelNames[ni]);
+                    bool       prev       = vis;
+                    auto*      row        = ZUIBeginRow(ctx, kRowKeys[ni], ZFill(), ZPx(25.f));
+                    row->Gap              = 12.f;
                     property_label("##layout_panel_label");
                     ZUILabel(ctx, kPanelNames[ni], ctx->Theme.TextDefault);
                     ZUIEndColumn(ctx);
                     ZUICheckbox(ctx, kCbKeys[ni], &vis);
                     ZUIEndRow(ctx);
                     ZUISpacer(ctx, 10.f);
-                    if (vis != prev)
+                    if (!detached && vis != prev)
                     {
                         ShellPanelManager->SetPanelVisible(kPanelNames[ni], vis);
                     }
@@ -1432,7 +1519,14 @@ namespace Tetragrama::Components
                 ZUISignal rst_sig = ZUIButton(ctx, "Reset Layout##lp_rst");
                 if (rst_sig.Flags & ZUI_SignalClicked)
                 {
-                    ShellPanelManager->ResetLayout();
+                    if (stg_app)
+                    {
+                        stg_app->ResetDockWorkspace(*ShellPanelManager);
+                    }
+                    else
+                    {
+                        ShellPanelManager->ResetLayout();
+                    }
                 }
                 ZUIEndRow(ctx);
             }
@@ -1497,7 +1591,14 @@ namespace Tetragrama::Components
                     }
                     else if (m_settings_page == 4 && ShellPanelManager)
                     {
-                        ShellPanelManager->ResetLayout();
+                        if (stg_app)
+                        {
+                            stg_app->ResetDockWorkspace(*ShellPanelManager);
+                        }
+                        else
+                        {
+                            ShellPanelManager->ResetLayout();
+                        }
                     }
                 }
                 if (footer_button("Close##stg_closebtn", true))

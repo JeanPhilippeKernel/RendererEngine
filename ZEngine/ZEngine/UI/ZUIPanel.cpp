@@ -4,6 +4,7 @@
 #include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUIPanel.h>
 #include <ZEngine/UI/ZUIWidgets.h>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +13,15 @@ using namespace ZEngine::Core::Memory;
 
 namespace ZEngine::UI
 {
+    static std::atomic<uint64_t> s_next_view_instance{1};
+
+    ZUIPanelView::ZUIPanelView() : m_instance_id(s_next_view_instance.fetch_add(1, std::memory_order_relaxed)) {}
+
+    uint64_t ZUIPanelView::InstanceId() const noexcept
+    {
+        return m_instance_id;
+    }
+
     namespace
     {
         float DockPixelScale(const ZUIContext* ctx)
@@ -43,6 +53,33 @@ namespace ZEngine::UI
             }
         }
 
+        void DrawDockDropPreview(ZUIContext* ctx, cstring key, const float rect[4], ZUIDropZone zone)
+        {
+            float x0 = rect[0], y0 = rect[1], x1 = rect[2], y1 = rect[3];
+            switch (zone)
+            {
+                case ZUIDropZone::Left:
+                    x1 = (x0 + x1) * 0.5f;
+                    break;
+                case ZUIDropZone::Right:
+                    x0 = (x0 + x1) * 0.5f;
+                    break;
+                case ZUIDropZone::Top:
+                    y1 = (y0 + y1) * 0.5f;
+                    break;
+                case ZUIDropZone::Bottom:
+                    y0 = (y0 + y1) * 0.5f;
+                    break;
+                case ZUIDropZone::Center:
+                    break;
+                default:
+                    return;
+            }
+            auto* parent = ZUIBeginForeground(ctx);
+            ZUIDropZoneFill(ctx, key, x0, y0, x1 - x0, y1 - y0);
+            ZUIEndForeground(ctx, parent);
+        }
+
         struct DockDividerGeometry
         {
             uint32_t Axis   = 0;
@@ -55,7 +92,9 @@ namespace ZEngine::UI
         bool GetDockDividerGeometry(const ZUIContext* ctx, const ZUIDockNode* root, const ZUIDockNode* node, DockDividerGeometry& geometry)
         {
             if (!node || !node->First || !node->First->Next)
+            {
                 return false;
+            }
             float rect[4] = {node->RectMin[0], node->RectMin[1], node->RectMax[0], node->RectMax[1]};
             DockSurfaceRect(ctx, root, rect);
             const float scale    = DockPixelScale(ctx);
@@ -83,8 +122,12 @@ namespace ZEngine::UI
         bool HasDocumentTabs(const ZUIPanel* panel)
         {
             for (uint32_t i = 0; i < panel->ViewCount; ++i)
+            {
                 if (panel->Views[i] && panel->Views[i]->Visible && panel->Views[i]->Chromeless)
+                {
                     return true;
+                }
+            }
             return false;
         }
         uint32_t DockNavOrder(const ZUIDockTree* tree, const ZUIDockNode* leaf)
@@ -95,15 +138,23 @@ namespace ZEngine::UI
                 // Visit top dock rows left-to-right before lower rows. A bottom
                 // panel nested under the center split must not precede the right dock.
                 if (leaf && !node->First && node != leaf && (node->RectMin[1] < leaf->RectMin[1] || (node->RectMin[1] == leaf->RectMin[1] && node->RectMin[0] < leaf->RectMin[0])))
+                {
                     ++order;
+                }
                 if (node->First)
+                {
                     node = node->First;
+                }
                 else
                 {
                     while (node && !node->Next)
+                    {
                         node = node->Parent;
+                    }
                     if (node)
+                    {
                         node = node->Next;
+                    }
                 }
             }
             return order;
@@ -121,27 +172,35 @@ namespace ZEngine::UI
 
     void ZUIPanelManager::Shutdown() {}
 
-    void ZUIPanelManager::SetLayoutPath(const char* path)
+    void ZUIPanelManager::SetLayoutPath(cstring path)
     {
         snprintf(LayoutPath, sizeof(LayoutPath), "%s", path ? path : "");
     }
 
-    ZUIPanel* ZUIPanelManager::AddPanel(uint64_t dock_key)
+    ZUIPanel* ZUIPanelManager::FindAvailablePanelSlot()
     {
         // A merged-away slot owns no views or leaf, so it can be reused without losing
         // hidden/restorable views or exhausting the fixed pool after repeated drags.
-        ZUIPanel* p = nullptr;
         for (uint32_t i = 0; i < PanelCount; ++i)
+        {
             if (Panels[i].Hidden && Panels[i].ViewCount == 0 && !ZUIDockFindLeaf(DockTree, Panels[i].DockKey))
             {
-                p = &Panels[i];
-                break;
+                return &Panels[i];
             }
+        }
+        return PanelCount < kMaxPanels ? &Panels[PanelCount] : nullptr;
+    }
+
+    ZUIPanel* ZUIPanelManager::AddPanel(uint64_t dock_key)
+    {
+        ZUIPanel* p = FindAvailablePanelSlot();
         if (!p)
         {
-            if (PanelCount >= kMaxPanels)
-                return nullptr;
-            p = &Panels[PanelCount++];
+            return nullptr;
+        }
+        if (p == &Panels[PanelCount])
+        {
+            ++PanelCount;
         }
         *p         = {};
         p->DockKey = dock_key;
@@ -159,25 +218,67 @@ namespace ZEngine::UI
     }
 
     // Insert a view at a specific index; idx >= ViewCount appends at end.
-    static void InsertViewAt(ZUIPanel* panel, ZUIPanelView* view, uint32_t idx)
+    void ZUIPanelInsertViewAt(ZUIPanel* panel, ZUIPanelView* view, uint32_t idx)
     {
         if (!panel || panel->ViewCount >= kMaxTabsPerPanel)
         {
             return;
         }
         if (idx > panel->ViewCount)
+        {
             idx = panel->ViewCount;
+        }
         for (uint32_t i = panel->ViewCount; i > idx; --i)
+        {
             panel->Views[i] = panel->Views[i - 1];
+        }
         panel->Views[idx] = view;
         ++panel->ViewCount;
+    }
+
+    void ZUIPanelRemoveViews(ZUIPanel* panel, uint32_t index)
+    {
+        auto* active = panel->ActiveTab < panel->ViewCount ? panel->Views[panel->ActiveTab] : nullptr;
+        if (index == kWholePanel)
+        {
+            for (auto*& view : panel->Views)
+            {
+                view = nullptr;
+            }
+            panel->ViewCount = 0;
+        }
+        else
+        {
+            for (uint32_t i = index; i + 1 < panel->ViewCount; ++i)
+            {
+                panel->Views[i] = panel->Views[i + 1];
+            }
+            panel->Views[--panel->ViewCount] = nullptr;
+        }
+        panel->ActiveTab = 0;
+        panel->Hidden    = true;
+        for (uint32_t i = 0; i < panel->ViewCount; ++i)
+        {
+            if (panel->Views[i] && panel->Views[i]->Visible)
+            {
+                if (panel->Hidden || panel->Views[i] == active)
+                {
+                    panel->ActiveTab = i;
+                }
+                panel->Hidden = false;
+            }
+        }
     }
 
     ZUIPanel* ZUIPanelManager::FindPanel(uint64_t dock_key)
     {
         for (uint32_t i = 0; i < PanelCount; ++i)
+        {
             if (Panels[i].DockKey == dock_key)
+            {
                 return &Panels[i];
+            }
+        }
         return nullptr;
     }
 
@@ -205,10 +306,34 @@ namespace ZEngine::UI
                 }
             }
             for (ZUIDockNode* c = n->First; c; c = c->Next)
+            {
                 if (top < 64)
+                {
                     stack[top++] = c;
+                }
+            }
         }
         return best;
+    }
+
+    static bool EnsurePanelDocked(ZUIPanelManager* manager, uint64_t dock_key)
+    {
+        auto* tree = manager ? manager->DockTree : nullptr;
+        if (!tree || !tree->Root)
+        {
+            return false;
+        }
+        if (ZUIDockFindLeaf(tree, dock_key))
+        {
+            return true;
+        }
+        if (!tree->Root->First && !tree->Root->ContentKey)
+        {
+            ZUIDockSetLeafKey(tree, tree->Root, dock_key);
+            return true;
+        }
+        auto* target = FindLargestLeaf(tree->Root);
+        return target && ZUIDockSplitH(tree, target, .5f, target->ContentKey, dock_key);
     }
 
     void ZUIPanelManager::FocusPanel(uint32_t idx)
@@ -221,8 +346,12 @@ namespace ZEngine::UI
     bool ZUIPanelManager::GetSplitDividerDragging(ZUIDockNode* node) const
     {
         for (uint32_t i = 0; i < m_split_divider_count; ++i)
-            if (m_split_dividers[i].Node == node)
+        {
+            if (m_split_dividers[i].Node == node && m_split_dividers[i].Generation == node->Generation)
+            {
                 return m_split_dividers[i].Dragging;
+            }
+        }
         return false;
     }
 
@@ -230,14 +359,16 @@ namespace ZEngine::UI
     {
         for (uint32_t i = 0; i < m_split_divider_count; ++i)
         {
-            if (m_split_dividers[i].Node == node)
+            if (m_split_dividers[i].Node == node && m_split_dividers[i].Generation == node->Generation)
             {
                 m_split_dividers[i].Dragging = v;
                 return;
             }
         }
         if (m_split_divider_count < kMaxSplitDividers)
-            m_split_dividers[m_split_divider_count++] = {node, v};
+        {
+            m_split_dividers[m_split_divider_count++] = {node, node->Generation, v};
+        }
     }
 
     void ZUIPanelManager::SyncSplitDividers()
@@ -255,21 +386,33 @@ namespace ZEngine::UI
             if (node->ContentKey == 0 && node->First && node->First->Next)
             {
                 uint32_t slot = 0;
-                while (slot < m_split_divider_count && m_split_dividers[slot].Node != node)
+                while (slot < m_split_divider_count && (m_split_dividers[slot].Node != node || m_split_dividers[slot].Generation != node->Generation))
+                {
                     ++slot;
+                }
                 if (slot == m_split_divider_count && slot < kMaxSplitDividers)
-                    m_split_dividers[m_split_divider_count++] = {node};
+                {
+                    m_split_dividers[m_split_divider_count++] = {node, node->Generation};
+                }
                 if (slot < m_split_divider_count)
+                {
                     seen[slot] = true;
+                }
             }
             if (node->First)
+            {
                 node = node->First;
+            }
             else
             {
                 while (node && !node->Next)
+                {
                     node = node->Parent;
+                }
                 if (node)
+                {
                     node = node->Next;
+                }
             }
         }
         for (uint32_t i = 0; i < m_split_divider_count;)
@@ -281,7 +424,9 @@ namespace ZEngine::UI
                 m_split_dividers[m_split_divider_count] = {};
             }
             else
+            {
                 ++i;
+            }
         }
     }
 
@@ -310,7 +455,9 @@ namespace ZEngine::UI
             for (uint32_t ti = 0; ti < p->ViewCount; ++ti)
             {
                 if (!p->Views[ti] || !p->Views[ti]->Closeable || !p->Views[ti]->Visible)
+                {
                     continue;
+                }
                 char xkey[64] = {};
                 snprintf(xkey, sizeof(xkey), "x##x_%llx_%llx", (unsigned long long) p->DockKey, (unsigned long long) TabIdentity(p->Views[ti]));
                 uint64_t xhash = ZUIHashStr(xkey, (uint32_t) ZEngine::Helpers::secure_strlen(xkey));
@@ -318,7 +465,9 @@ namespace ZEngine::UI
                 if (ctx->ActiveKey == xhash && ctx->HotKey == xhash)
                 {
                     if (p->Views[ti])
+                    {
                         p->Views[ti]->Visible = false;
+                    }
                     // Advance ActiveTab to the next visible tab
                     if (p->ActiveTab == ti)
                     {
@@ -334,11 +483,13 @@ namespace ZEngine::UI
                     // If no views remain visible, collapse the dock node this frame.
                     bool any_visible = false;
                     for (uint32_t vi2 = 0; vi2 < p->ViewCount; ++vi2)
+                    {
                         if (p->Views[vi2] && p->Views[vi2]->Visible)
                         {
                             any_visible = true;
                             break;
                         }
+                    }
                     if (!any_visible && PendingCloseCount < kMaxPanels)
                     {
                         p->Hidden                             = true;
@@ -360,7 +511,9 @@ namespace ZEngine::UI
                 if (strip_closeable && ctx->ActiveKey == txhash && ctx->HotKey == txhash)
                 {
                     if (PendingCloseCount < kMaxPanels)
+                    {
                         PendingCloseKeys[PendingCloseCount++] = p->DockKey;
+                    }
                     LayoutDirty = true;
                 }
             }
@@ -395,14 +548,16 @@ namespace ZEngine::UI
             {
                 ZUIDockNode* leaf = ZUIDockFindLeaf(DockTree, PendingCloseKeys[ci]);
                 if (leaf)
+                {
                     ZUIDockCollapseLeaf(DockTree, leaf);
+                }
             }
             LayoutDirty = true;
         }
         PendingCloseCount = 0;
 
         // Save layout AFTER close flush so the file always reflects the current state.
-        if (LayoutDirty && LayoutPath[0])
+        if (LayoutDirty && LayoutPath[0] && !LayoutSaveSuspended)
         {
             ZUIDockSave(this, LayoutPath);
             LayoutDirty = false;
@@ -423,7 +578,9 @@ namespace ZEngine::UI
         bg->EdgeSoftness = 0.f;
 
         if (DrawMenuBar)
+        {
             BuildMenuBar(ctx, sw, menu_h);
+        }
 
         Drag.HoverNode = nullptr;
         Drag.DropZone  = ZUIDropZone::None; // reset each frame; set by BuildDropZones below
@@ -517,17 +674,32 @@ namespace ZEngine::UI
 
         // Later siblings win interaction priority. Keep the invisible grab lanes
         // above panel content, but confine the visible indicators to the gutters.
+        SyncSplitDividers(); // A panel drop above may have replaced dock nodes this frame.
         BuildDividerHitZones(ctx);
         BuildDividerVisuals(ctx);
+
+        if (DockTree && ExternalDropPreview.Zone != ZUIDropZone::None)
+        {
+            const auto* leaf = ExternalDropPreview.DockKey ? ZUIDockFindLeaf(DockTree, ExternalDropPreview.DockKey) : DockTree->Root;
+            if (leaf && leaf->Generation == ExternalDropPreview.LeafGeneration && leaf->ContentKey == ExternalDropPreview.DockKey && !leaf->First)
+            {
+                float rect[4] = {leaf->RectMin[0], leaf->RectMin[1], leaf->RectMax[0], leaf->RectMax[1]};
+                DockSurfaceRect(ctx, DockTree->Root, rect);
+                DrawDockDropPreview(ctx, "##external_dock_preview", rect, ExternalDropPreview.Zone);
+            }
+        }
 
         // The shell builds its document strip after BuildUI. Use its prior laid-out
         // bounds here so a release over that strip is committed before drag cleanup.
         if (Drag.Active)
+        {
             for (uint32_t i = 0; i < PanelCount && Drag.Active; ++i)
             {
                 ZUIPanel* p = &Panels[i];
                 if (p->Hidden || p == Drag.SrcPanel || !HasDocumentTabs(p))
+                {
                     continue;
+                }
                 char key[40] = {};
                 snprintf(key, sizeof(key), "##tabbar_%llx", (unsigned long long) p->DockKey);
                 const auto* state = ZUIStateGetOrInsert(&ctx->StateStore, ZUIHashStr(key, (uint32_t) ZEngine::Helpers::secure_strlen(key)));
@@ -538,6 +710,7 @@ namespace ZEngine::UI
                     BuildDropZones(ctx, p, r, true);
                 }
             }
+        }
 
         // Drag ghost
         if (Drag.Active)
@@ -559,7 +732,9 @@ namespace ZEngine::UI
                 if (Drag.SrcTabIdx == kWholePanel)
                 {
                     if (sp && sp->ViewCount > 0 && sp->Views[0])
+                    {
                         view = sp->Views[0];
+                    }
                 }
                 else if (sp && Drag.SrcTabIdx < sp->ViewCount && sp->Views[Drag.SrcTabIdx])
                 {
@@ -567,7 +742,9 @@ namespace ZEngine::UI
                 }
 
                 if (view)
+                {
                     title = view->Title;
+                }
                 ZUIDockGhostHeader(ctx, "##drag_ghost", title, Drag.GhostX, Drag.GhostY, view ? view->Icon : -1, view ? view->Closeable : true);
             }
         }
@@ -614,7 +791,9 @@ namespace ZEngine::UI
         {
             // Reset Layout
             if (ZUIMenuItem(ctx, "Reset Layout"))
+            {
                 ResetLayout();
+            }
 
             ZUISeparator(ctx);
 
@@ -645,16 +824,16 @@ namespace ZEngine::UI
                     {
                         if (match->Hidden)
                         {
-                            match->Hidden = false;
-                            if (DockTree)
+                            if (!EnsurePanelDocked(this, match->DockKey))
                             {
-                                ZUIDockNode* tgt = FindLargestLeaf(DockTree->Root);
-                                if (tgt)
-                                    ZUIDockSplitH(DockTree, tgt, 0.5f, tgt->ContentKey, match->DockKey);
+                                continue;
                             }
+                            match->Hidden = false;
                         }
                         else if (PendingCloseCount < kMaxPanels)
+                        {
                             PendingCloseKeys[PendingCloseCount++] = match->DockKey;
+                        }
                         LayoutDirty = true;
                     }
                 }
@@ -711,13 +890,25 @@ namespace ZEngine::UI
             central->Flags        = central->Flags | ZUI_NavScope;
             central->NavOrder     = DockNavOrder(DockTree, leaf);
             if (ctx->PreferredFocusScope == central->Key)
+            {
                 for (uint32_t i = 0; i < PanelCount; ++i)
+                {
                     if (&Panels[i] == p)
+                    {
                         FocusPanel(i);
+                    }
+                }
+            }
             if (!ctx->PreferredFocusScope)
+            {
                 for (uint32_t i = 0; i < PanelCount; ++i)
+                {
                     if (&Panels[i] == p && i == FocusedPanelIdx)
+                    {
                         ctx->PreferredFocusScope = central->Key;
+                    }
+                }
+            }
 
             // Pure passthrough — multi-tab gets a minimal tab bar, single gets none.
             if (p->ViewCount > 1 && !HasDocumentTabs(p))
@@ -745,11 +936,13 @@ namespace ZEngine::UI
 
         bool is_focused = false;
         for (uint32_t pi = 0; pi < PanelCount; ++pi)
+        {
             if (&Panels[pi] == p && pi == FocusedPanelIdx)
             {
                 is_focused = true;
                 break;
             }
+        }
 
         char panel_key[32] = {};
         snprintf(panel_key, sizeof(panel_key), "##panel_%llx", (unsigned long long) p->DockKey);
@@ -763,24 +956,38 @@ namespace ZEngine::UI
         panel->Flags        = panel->Flags | ZUI_NavScope;
         panel->NavOrder     = DockNavOrder(DockTree, leaf);
         if (ctx->PreferredFocusScope == panel->Key)
+        {
             for (uint32_t i = 0; i < PanelCount; ++i)
+            {
                 if (&Panels[i] == p)
+                {
                     FocusPanel(i);
+                }
+            }
+        }
         if (!ctx->PreferredFocusScope && is_focused)
+        {
             ctx->PreferredFocusScope = panel->Key;
+        }
 
         // AutoHideTabBar: use node flag, defaulting to false if no node found
         // (false = ImGui default: always show tab bar even for single-view nodes)
         bool     auto_hide     = leaf ? leaf->AutoHideTabBar : false;
         uint32_t visible_views = 0;
         for (uint32_t vi = 0; vi < p->ViewCount; ++vi)
+        {
             if (p->Views[vi] && p->Views[vi]->Visible)
+            {
                 ++visible_views;
+            }
+        }
         // A panel holding a chromeless view (the viewport slot) draws no tab strip at all: its tabs
         // (viewport, importer, profiler, asset editors) are shown in the editor's document tab bar.
         bool chromeless = HasDocumentTabs(p);
         if (chromeless)
+        {
             header_h = 0.f;
+        }
         bool show_tabs = !chromeless && ((p->ViewCount > 1) || !auto_hide);
 
         if (chromeless)
@@ -855,7 +1062,9 @@ namespace ZEngine::UI
                 ZUISignal xs     = ZUISignalFromBox(ctx, xb);
                 ZUIPopBox(ctx);
                 if (xs.Flags & ZUI_SignalClicked)
+                {
                     should_close = true;
+                }
             }
             // Right spacer from style
             ZUISpacer(ctx, ZUIGetFramePadX(ctx));
@@ -919,27 +1128,35 @@ namespace ZEngine::UI
 
         // Drop zones — edge zones shown even on source panel (allows splitting a merged tab group)
         if (Drag.Active && Drag.HoverNode && Drag.HoverNode->ContentKey == p->DockKey)
+        {
             BuildDropZones(ctx, p, rect);
+        }
     }
 
     // BuildTabBar
 
-    void ZUIPanelManager::BuildDocumentTabBar(ZUIContext* ctx, const char* anchor_title, const char* anchor_label, float height)
+    void ZUIPanelManager::BuildDocumentTabBar(ZUIContext* ctx, cstring anchor_title, cstring anchor_label, float height)
     {
         if (!ctx || !anchor_title)
+        {
             return;
+        }
         for (uint32_t pi = 0; pi < PanelCount; ++pi)
         {
             auto* p = &Panels[pi];
             if (p->Hidden)
+            {
                 continue;
+            }
             for (uint32_t vi = 0; vi < p->ViewCount; ++vi)
+            {
                 if (p->Views[vi] && p->Views[vi]->Visible && ZEngine::Helpers::secure_strcmp(p->Views[vi]->Title, anchor_title) == 0)
                 {
                     float rect[4] = {0.f, 0.f, (float) ctx->ScreenW, height};
                     BuildTabBar(ctx, p, rect, anchor_title, anchor_label);
                     return;
                 }
+            }
         }
     }
 
@@ -960,13 +1177,17 @@ namespace ZEngine::UI
         {
             const auto* view = p->Views[i];
             if (!view || !view->Visible)
+            {
                 continue;
+            }
             widths[i]               = document && ZEngine::Helpers::secure_strcmp(view->Title, anchor_title) == 0 ? 224.f : ctx->Style.TabWidth;
             const bool  is_anchor   = document && ZEngine::Helpers::secure_strcmp(view->Title, anchor_title) == 0;
             const char* text        = is_anchor && anchor_label ? anchor_label : view->Title;
             float       measured[2] = {};
             if (auto* font = ctx->GetFont(document ? ZUIFontSize::Large : ZUIFontSize::Body))
+            {
                 ZUIMeasureText(font, text, (uint32_t) Helpers::secure_strlen(text), measured);
+            }
             widths[i] = fmaxf(widths[i], 18.f + measured[0] + 18.f + ((is_anchor || view->Icon >= 0) ? 21.f : 0.f));
             if (i == p->ActiveTab)
             {
@@ -987,9 +1208,13 @@ namespace ZEngine::UI
             if (active_width > 0.f && (active != p->LastActiveView || active_left != p->LastActiveTabOffset || bar_width != p->LastTabBarWidth))
             {
                 if (active_left < bps->ScrollXTarget)
+                {
                     bps->ScrollXTarget = active_left;
+                }
                 else if (active_left + active_width > bps->ScrollXTarget + bar_width)
+                {
                     bps->ScrollXTarget = active_left + active_width - bar_width;
+                }
             }
             p->LastActiveView      = active;
             p->LastActiveTabOffset = active_left;
@@ -1011,14 +1236,20 @@ namespace ZEngine::UI
             button->Label     = ZUIPushStr(&ctx->FrameArena, left ? "<" : ">", 1);
             ZUIBoxSetColorArr(button, ctx->Theme.TitleBgActive);
             for (int c = 0; c < 4; ++c)
+            {
                 button->TextColor[c] = ctx->Theme.TextDim[c];
+            }
             const auto signal = ZUISignalFromBox(ctx, button);
             ZUIPopBox(ctx);
             if (bps && (signal.Flags & ZUI_SignalClicked))
+            {
                 bps->ScrollXTarget = fminf(bps->MaxScrollX, fmaxf(0.f, bps->ScrollXTarget + (left ? -ctx->Style.TabWidth : ctx->Style.TabWidth)));
+            }
         };
         if (overflow)
+        {
             scroll_button(true);
+        }
         ZUIBox* bar     = ZUIBeginScrollRegion(ctx, bar_key, ZFill(), ZPx(tab_h));
         bar->LayoutAxis = ZUIAxis::X;
         bar->Flags      = bar->Flags | ZUI_DrawBackground | ZUI_Clickable | ZUI_Scrollable | ZUI_ClipChildren;
@@ -1064,7 +1295,9 @@ namespace ZEngine::UI
                 ZUIActiveTabIndicator(ctx, ind_key, tab_width);
             }
             else
+            {
                 ZUIBoxSetColorArr(tab, tab_hovered ? ctx->Theme.TabHoveredBg : ctx->Theme.TabInactiveBg);
+            }
 
             const float* label_col = is_active ? ctx->Theme.TextDefault : ctx->Theme.TextDim;
             if (anchor || view->Icon >= 0)
@@ -1106,7 +1339,9 @@ namespace ZEngine::UI
                 xbtn->IconId                              = (uint16_t) ZUIIcon::X;
                 const float* xc                           = xh ? ctx->Theme.TextDefault : ctx->Theme.TextDim;
                 for (int c = 0; c < 4; ++c)
+                {
                     xbtn->TextColor[c] = xc[c];
+                }
                 ZUISignal xsig = ZUISignalFromBox(ctx, xbtn);
                 ZUIPopBox(ctx);
                 if (show_close && (xsig.Flags & ZUI_SignalClicked))
@@ -1121,7 +1356,9 @@ namespace ZEngine::UI
 
             // Defer edits until every tab is built: no one-frame gaps or stale loop indices.
             if (tab_closed)
+            {
                 close_view = view;
+            }
 
             if (!tab_closed && !p->ReorderActive && !Drag.Active && (sig.Flags & ZUI_SignalClicked))
             {
@@ -1131,11 +1368,13 @@ namespace ZEngine::UI
                 }
                 p->ActiveTab = ti;
                 for (uint32_t pi = 0; pi < PanelCount; ++pi)
+                {
                     if (&Panels[pi] == p)
                     {
                         FocusPanel(pi);
                         break;
                     }
+                }
             }
 
             if (sig.Flags & ZUI_SignalPressed)
@@ -1170,6 +1409,7 @@ namespace ZEngine::UI
                             {
                                 const int step = p->ReorderAccumX > 0.f ? 1 : -1;
                                 for (int next = (int) ti + step; next >= 0 && next < (int) p->ViewCount; next += step)
+                                {
                                     if (p->Views[next] && p->Views[next]->Visible)
                                     {
                                         reorder_from      = ti;
@@ -1177,6 +1417,7 @@ namespace ZEngine::UI
                                         p->ReorderAccumX -= threshold * (float) step;
                                         break;
                                     }
+                                }
                             }
                         }
                     }
@@ -1202,9 +1443,13 @@ namespace ZEngine::UI
             p->Views[reorder_from] = p->Views[reorder_to];
             p->Views[reorder_to]   = moved;
             if (p->ActiveTab == reorder_from)
+            {
                 p->ActiveTab = reorder_to;
+            }
             else if (p->ActiveTab == reorder_to)
+            {
                 p->ActiveTab = reorder_from;
+            }
             p->ReorderTabIdx = reorder_to;
             LayoutDirty      = true;
         }
@@ -1214,7 +1459,9 @@ namespace ZEngine::UI
             p->ReorderAccumX = 0.f;
         }
         if (close_view)
-            SetPanelVisible(close_view->Title, false);
+        {
+            SetViewVisible(*close_view, false);
+        }
         ZUISpacer(ctx, 8.f);
 
         ZUISignal bar_sig = ZUISignalFromBox(ctx, bar);
@@ -1240,7 +1487,9 @@ namespace ZEngine::UI
         // of ZUIEndScrollRegion's overlaid scrollbar.
         ZUIPopBox(ctx);
         if (overflow)
+        {
             scroll_button(false);
+        }
         ZUIEndRow(ctx);
     }
 
@@ -1290,7 +1539,9 @@ namespace ZEngine::UI
             {
                 char tk[64] = {};
                 if (!p->Views[ti] || !p->Views[ti]->Visible)
+                {
                     continue;
+                }
                 snprintf(tk, sizeof(tk), "##tab_%llx_%llx", (unsigned long long) p->DockKey, (unsigned long long) TabIdentity(p->Views[ti]));
                 uint64_t            thash = ZUIHashStr(tk, (uint32_t) ZEngine::Helpers::secure_strlen(tk));
                 ZUIPersistentState* ps    = ZUIStateGetOrInsert(&ctx->StateStore, thash);
@@ -1330,46 +1581,35 @@ namespace ZEngine::UI
             Drag.DropTabInsertIdx = kWholePanel;
             float kEdge           = ctx->Style.DockingDropZoneEdge;
             if (rx < kEdge)
+            {
                 zone = ZUIDropZone::Left;
+            }
             else if (rx > 1.f - kEdge)
+            {
                 zone = ZUIDropZone::Right;
+            }
             else if (ry < kEdge)
+            {
                 zone = ZUIDropZone::Top;
+            }
             else if (ry > 1.f - kEdge)
+            {
                 zone = ZUIDropZone::Bottom;
+            }
             else
+            {
                 zone = is_src ? ZUIDropZone::None // no self-center merge
                               : ZUIDropZone::Center;
+            }
 
-            // Teal overlay for split/merge preview (skipped when center zone blocked on src panel)
-            float px0 = rect[0], py0 = rect[1], px1 = rect[2], py1 = rect[3];
             if (zone == ZUIDropZone::None)
             {
                 Drag.DropZone = zone;
                 return;
             }
-            switch (zone)
-            {
-                case ZUIDropZone::Left:
-                    px1 = rect[0] + w * 0.5f;
-                    break;
-                case ZUIDropZone::Right:
-                    px0 = rect[0] + w * 0.5f;
-                    break;
-                case ZUIDropZone::Top:
-                    py1 = rect[1] + h * 0.5f;
-                    break;
-                case ZUIDropZone::Bottom:
-                    py0 = rect[1] + h * 0.5f;
-                    break;
-                default:
-                    break;
-            }
             char pk[40] = {};
             snprintf(pk, sizeof(pk), "##dz_prev_%llx", (unsigned long long) p->DockKey);
-            auto* saved_parent = ZUIBeginForeground(ctx);
-            ZUIDropZoneFill(ctx, pk, px0, py0, px1 - px0, py1 - py0);
-            ZUIEndForeground(ctx, saved_parent);
+            DrawDockDropPreview(ctx, pk, rect, zone);
         }
 
         Drag.DropZone = zone;
@@ -1378,7 +1618,9 @@ namespace ZEngine::UI
         {
             ZUIDockNode* dst_node = ZUIDockFindLeaf(DockTree, p->DockKey);
             if (dst_node)
+            {
                 CommitDrop(Drag.SrcPanel, Drag.SrcTabIdx, dst_node, zone);
+            }
             Drag.Active           = false;
             Drag.SrcPanel         = nullptr;
             Drag.DropZone         = ZUIDropZone::None;
@@ -1394,7 +1636,9 @@ namespace ZEngine::UI
     {
         // HOT PATH — runs every frame, no heap allocation allowed.
         if (!DockTree || !DockTree->Root)
+        {
             return;
+        }
 
         DockDividerGeometry geometries[kMaxSplitDividers] = {};
         uint32_t            hovered                       = kMaxSplitDividers;
@@ -1404,7 +1648,9 @@ namespace ZEngine::UI
             m_split_dividers[di].Hovered = false;
             auto& geometry               = geometries[di];
             if (!GetDockDividerGeometry(ctx, DockTree->Root, m_split_dividers[di].Node, geometry))
+            {
                 continue;
+            }
             const float width    = fmaxf(geometry.Gap, ctx->Style.DockingGrabWidth);
             const float distance = fabsf(ctx->MousePos[geometry.Axis] - geometry.Center);
             if (DockDividerContains(geometry, width, ctx->MousePos) && distance < nearest)
@@ -1416,16 +1662,24 @@ namespace ZEngine::UI
 
         uint32_t owner = hovered;
         if (ctx->MouseDown[0])
+        {
             for (uint32_t di = 0; di < m_split_divider_count; ++di)
+            {
                 if (m_split_dividers[di].Dragging)
+                {
                     owner = di;
+                }
+            }
+        }
         for (uint32_t step = 0; step < m_split_divider_count; ++step)
         {
             // The nearest divider is built last: at junctions the indicator,
             // cursor and actual click target must all have the same owner.
             uint32_t di = step;
             if (owner < m_split_divider_count)
+            {
                 di = step + 1 == m_split_divider_count ? owner : (step >= owner ? step + 1 : step);
+            }
             const auto& geometry = geometries[di];
             if (!(geometry.End > geometry.Start))
             {
@@ -1462,7 +1716,9 @@ namespace ZEngine::UI
 
             bool& dragging = m_split_dividers[di].Dragging;
             if (ha_sig.Flags & ZUI_SignalPressed)
+            {
                 dragging = true;
+            }
             if (dragging && (ctx->MouseReleased[0] || !ctx->MouseDown[0] || ctx->Disabled || !(ha_sig.Flags & (ZUI_SignalPressed | ZUI_SignalHeld))))
             {
                 dragging    = false;
@@ -1472,14 +1728,18 @@ namespace ZEngine::UI
             {
                 float delta = ha_sig.DragDelta[axis];
                 if (delta != 0.f)
+                {
                     ZUIDockResize(DockTree, snode->First, delta);
+                }
             }
 
             const float hover_width      = fminf(fmaxf(0.f, ctx->Style.DockingHoverBandWidth), band_w);
             m_split_dividers[di].Hovered = di == hovered && !Drag.Active && !ctx->Disabled && DockDividerContains(geometry, hover_width, ctx->MousePos);
             // Use current geometry for immediate cursor feedback (signals lag one frame).
             if ((di == hovered && !Drag.Active && !ctx->Disabled) || dragging)
+            {
                 ZUIRequestCursor(ctx, axis == 1 ? ZUICursor::VerticalResize : ZUICursor::HorizontalResize, ZUI_CursorPriorityUI);
+            }
         }
     }
 
@@ -1488,16 +1748,22 @@ namespace ZEngine::UI
     {
         // HOT PATH — runs every frame, no heap allocation allowed.
         if (!DockTree || !DockTree->Root)
+        {
             return;
+        }
         uint32_t    hovered = kMaxSplitDividers, dragging = kMaxSplitDividers;
         const float scale = DockPixelScale(ctx);
 
         for (uint32_t di = 0; di < m_split_divider_count; ++di)
         {
             if (m_split_dividers[di].Dragging)
+            {
                 dragging = di;
+            }
             if (m_split_dividers[di].Hovered)
+            {
                 hovered = di;
+            }
         }
 
         const uint32_t highlighted = dragging < kMaxSplitDividers ? dragging : hovered;
@@ -1505,13 +1771,19 @@ namespace ZEngine::UI
         {
             const float requested = di == highlighted ? ctx->Style.DockingSeparatorSize : ctx->Style.DockingSeparatorSizeRest;
             if (!(requested > 0.f))
+            {
                 continue;
+            }
             DockDividerGeometry geometry = {};
             if (!GetDockDividerGeometry(ctx, DockTree->Root, m_split_dividers[di].Node, geometry))
+            {
                 continue;
+            }
             const float width = fminf(geometry.Gap, SnapDockPixel(fmaxf(0.f, requested), scale));
             if (!(width > 0.f) || !(geometry.End > geometry.Start))
+            {
                 continue;
+            }
             const uint32_t axis = geometry.Axis, cross = 1u - axis;
             const float    start  = fminf(geometry.Center + geometry.Gap * 0.5f - width, fmaxf(geometry.Center - geometry.Gap * 0.5f, SnapDockPixel(geometry.Center - width * 0.5f, scale)));
             char           vk[32] = {};
@@ -1532,15 +1804,21 @@ namespace ZEngine::UI
     void ZUIPanelManager::CommitDrop(ZUIPanel* src, uint32_t tab_idx, ZUIDockNode* dst, ZUIDropZone zone)
     {
         if (!DockTree || !src || !dst || dst->First || src->ViewCount == 0 || src->ViewCount > kMaxTabsPerPanel || zone < ZUIDropZone::Center || zone > ZUIDropZone::Bottom)
+        {
             return;
+        }
         const bool whole = tab_idx == kWholePanel;
         if (!whole && (tab_idx >= src->ViewCount || !src->Views[tab_idx]))
+        {
             return;
+        }
         const uint64_t dst_key     = dst->ContentKey;
         ZUIPanel*      destination = FindPanel(dst_key);
         auto*          source_leaf = ZUIDockFindLeaf(DockTree, src->DockKey);
         if (!source_leaf || !destination || (destination == src && (whole || src->ViewCount == 1)))
+        {
             return;
+        }
 
         if (zone == ZUIDropZone::Center)
         {
@@ -1548,44 +1826,68 @@ namespace ZEngine::UI
             // Reject the entire operation before touching either panel. A partial
             // insertion followed by source removal would silently lose views.
             if (destination == src || destination->ViewCount > kMaxTabsPerPanel || count > kMaxTabsPerPanel - destination->ViewCount)
+            {
                 return;
+            }
             const uint32_t ins = Drag.DropTabInsertIdx < destination->ViewCount ? Drag.DropTabInsertIdx : destination->ViewCount;
             for (uint32_t i = 0; i < count; ++i)
-                InsertViewAt(destination, src->Views[whole ? i : tab_idx], ins + i);
+            {
+                ZUIPanelInsertViewAt(destination, src->Views[whole ? i : tab_idx], ins + i);
+            }
             destination->ActiveTab = ins + (whole && src->ActiveTab < count ? src->ActiveTab : 0);
             destination->Hidden    = false;
             if (!destination->Views[destination->ActiveTab] || !destination->Views[destination->ActiveTab]->Visible)
+            {
                 for (uint32_t i = 0; i < destination->ViewCount; ++i)
+                {
                     if (destination->Views[i] && destination->Views[i]->Visible)
                     {
                         destination->ActiveTab = i;
                         break;
                     }
+                }
+            }
         }
         else
         {
-            // A one-tab panel can move directly; otherwise reserve a slot BEFORE
-            // mutating the tree. Keys are unique even after loading a saved layout.
+            // A one-tab panel can move directly; otherwise verify a slot before
+            // touching the tree. Commit it only after both dock nodes are reserved.
             const bool move_panel = whole || src->ViewCount == 1;
             uint64_t   new_key    = src->DockKey;
             if (!move_panel)
             {
+                if (!FindAvailablePanelSlot())
+                {
+                    return;
+                }
+                new_key = DragKeySeq;
                 do
                 {
-                    new_key = ++DragKeySeq;
+                    ++new_key;
                 } while (FindPanel(new_key));
-                destination = AddPanel(new_key);
-                if (!destination)
-                    return;
-                InsertViewAt(destination, src->Views[tab_idx], destination->ViewCount);
             }
-            const bool central   = dst->IsCentral;
-            const bool auto_hide = dst->AutoHideTabBar;
-            const bool before    = zone == ZUIDropZone::Left || zone == ZUIDropZone::Top;
+            const bool   central   = dst->IsCentral;
+            const bool   auto_hide = dst->AutoHideTabBar;
+            const bool   before    = zone == ZUIDropZone::Left || zone == ZUIDropZone::Top;
+            ZUIDockNode* split     = nullptr;
             if (zone == ZUIDropZone::Left || zone == ZUIDropZone::Right)
-                ZUIDockSplitH(DockTree, dst, 0.5f, before ? new_key : dst_key, before ? dst_key : new_key);
+            {
+                split = ZUIDockSplitH(DockTree, dst, 0.5f, before ? new_key : dst_key, before ? dst_key : new_key);
+            }
             else
-                ZUIDockSplitV(DockTree, dst, 0.5f, before ? new_key : dst_key, before ? dst_key : new_key);
+            {
+                split = ZUIDockSplitV(DockTree, dst, 0.5f, before ? new_key : dst_key, before ? dst_key : new_key);
+            }
+            if (!split)
+            {
+                return;
+            }
+            if (!move_panel)
+            {
+                DragKeySeq  = new_key;
+                destination = AddPanel(new_key);
+                ZUIPanelInsertViewAt(destination, src->Views[tab_idx], destination->ViewCount);
+            }
             // Preserve the old destination's chrome policy on its new leaf.
             auto* retained           = before ? dst->Last : dst->First;
             retained->IsCentral      = central;
@@ -1606,31 +1908,14 @@ namespace ZEngine::UI
             }
         }
 
-        auto* active = src->ActiveTab < src->ViewCount ? src->Views[src->ActiveTab] : nullptr;
-        if (whole)
-        {
-            for (auto*& view : src->Views)
-                view = nullptr;
-            src->ViewCount = 0;
-        }
-        else
-        {
-            for (uint32_t i = tab_idx; i + 1 < src->ViewCount; ++i)
-                src->Views[i] = src->Views[i + 1];
-            src->Views[--src->ViewCount] = nullptr;
-        }
-        src->ActiveTab = 0;
-        src->Hidden    = true;
-        for (uint32_t i = 0; i < src->ViewCount; ++i)
-            if (src->Views[i] && src->Views[i]->Visible)
-            {
-                if (src->Hidden || src->Views[i] == active)
-                    src->ActiveTab = i;
-                src->Hidden = false;
-            }
+        ZUIPanelRemoveViews(src, whole ? kWholePanel : tab_idx);
         if (src->Hidden)
+        {
             if (auto* leaf = ZUIDockFindLeaf(DockTree, src->DockKey))
+            {
                 ZUIDockCollapseLeaf(DockTree, leaf);
+            }
+        }
         FocusPanel((uint32_t) (destination - Panels));
         LayoutDirty = true;
     }
@@ -1650,7 +1935,9 @@ namespace ZEngine::UI
             {
                 auto* view = p->Views[vi];
                 if (!view)
+                {
                     continue;
+                }
                 view->Visible = view->DefaultVisible;
                 if (view->Visible && p->Hidden)
                 {
@@ -1664,35 +1951,58 @@ namespace ZEngine::UI
                 if (p->Hidden)
                 {
                     if (leaf)
+                    {
                         ZUIDockCollapseLeaf(DockTree, leaf);
+                    }
                 }
                 else if (!leaf)
                 {
-                    if (auto* target = FindLargestLeaf(DockTree->Root))
-                        ZUIDockSplitH(DockTree, target, 0.5f, target->ContentKey, p->DockKey);
-                    else if (DockTree->Root && !DockTree->Root->First)
-                        DockTree->Root->ContentKey = p->DockKey;
+                    if (!EnsurePanelDocked(this, p->DockKey))
+                    {
+                        p->Hidden = true;
+                    }
                 }
             }
         }
-        if (LayoutPath[0])
+        if (LayoutPath[0] && !LayoutSaveSuspended)
+        {
             remove(LayoutPath);
+        }
         LayoutDirty = true;
     }
 
-    void ZUIPanelManager::SetPanelVisible(const char* name, bool visible, bool focus)
+    void ZUIPanelManager::SetPanelVisible(cstring name, bool visible, bool focus)
     {
         if (!name)
+        {
             return;
-        // First search per-view visibility (overlay tabs like Profiler/Importer).
+        }
+        for (uint32_t i = 0; i < PanelCount; ++i)
+        {
+            for (uint32_t tab = 0; tab < Panels[i].ViewCount; ++tab)
+            {
+                auto* view = Panels[i].Views[tab];
+                if (view && view->MatchesTitle(name))
+                {
+                    SetViewVisible(*view, visible, focus);
+                    return;
+                }
+            }
+        }
+    }
+
+    void ZUIPanelManager::SetViewVisible(const ZUIPanelView& view, bool visible, bool focus)
+    {
         for (uint32_t i = 0; i < PanelCount; ++i)
         {
             ZUIPanel* p = &Panels[i];
             for (uint32_t vi = 0; vi < p->ViewCount; ++vi)
             {
                 ZUIPanelView* v = p->Views[vi];
-                if (!v || !v->MatchesTitle(name))
+                if (v != &view)
+                {
                     continue;
+                }
                 // A closed (hidden) panel must still be re-docked when its view is asked to show,
                 // even though the view itself already reads as visible.
                 if (v->Visible == visible && !(visible && p->Hidden))
@@ -1706,6 +2016,10 @@ namespace ZEngine::UI
                         }
                         FocusPanel(i);
                     }
+                    return;
+                }
+                if (visible && p->Hidden && !EnsurePanelDocked(this, p->DockKey))
+                {
                     return;
                 }
                 v->Visible = visible;
@@ -1726,11 +2040,13 @@ namespace ZEngine::UI
                     // If no views remain visible, collapse the panel dock node.
                     bool any_visible = false;
                     for (uint32_t vi2 = 0; vi2 < p->ViewCount; ++vi2)
+                    {
                         if (p->Views[vi2] && p->Views[vi2]->Visible)
                         {
                             any_visible = true;
                             break;
                         }
+                    }
                     if (!any_visible && PendingCloseCount < kMaxPanels)
                     {
                         p->Hidden                             = true;
@@ -1742,7 +2058,9 @@ namespace ZEngine::UI
                     // Bring the newly shown tab into focus.
                     p->ActiveTab = vi;
                     if (focus)
+                    {
                         FocusPanel(i);
+                    }
                     if (p->Hidden)
                     {
                         // Re-dock the panel when the first view becomes visible again.
@@ -1752,15 +2070,13 @@ namespace ZEngine::UI
                         for (uint32_t pending = 0; pending < PendingCloseCount;)
                         {
                             if (PendingCloseKeys[pending] == p->DockKey)
+                            {
                                 PendingCloseKeys[pending] = PendingCloseKeys[--PendingCloseCount];
+                            }
                             else
+                            {
                                 ++pending;
-                        }
-                        if (DockTree && !ZUIDockFindLeaf(DockTree, p->DockKey))
-                        {
-                            ZUIDockNode* tgt = FindLargestLeaf(DockTree->Root);
-                            if (tgt)
-                                ZUIDockSplitH(DockTree, tgt, 0.5f, tgt->ContentKey, p->DockKey);
+                            }
                         }
                     }
                 }
@@ -1768,54 +2084,54 @@ namespace ZEngine::UI
                 return;
             }
         }
-
-        // Fall back: whole-panel visibility (Hierarchy, Console, Inspector, Project).
-        for (uint32_t i = 0; i < PanelCount; ++i)
-        {
-            ZUIPanel*   p = &Panels[i];
-            const char* t = (p->ViewCount > 0 && p->Views[0]) ? p->Views[0]->Title : "";
-            if (ZEngine::Helpers::secure_strcmp(t, name) != 0)
-                continue;
-            if (visible && p->Hidden)
-            {
-                p->Hidden = false;
-                if (DockTree)
-                {
-                    ZUIDockNode* tgt = FindLargestLeaf(DockTree->Root);
-                    if (tgt)
-                        ZUIDockSplitH(DockTree, tgt, 0.5f, tgt->ContentKey, p->DockKey);
-                }
-            }
-            else if (!visible && !p->Hidden)
-            {
-                if (PendingCloseCount < kMaxPanels)
-                    PendingCloseKeys[PendingCloseCount++] = p->DockKey;
-            }
-            LayoutDirty = true;
-            return;
-        }
     }
 
-    uint32_t ZUIPanelManager::GetDocumentTabs(const char* anchor_title, ZUIDocumentTab* out, uint32_t cap) const
+    bool ZUIPanelManager::IsViewVisible(const ZUIPanelView& view) const
+    {
+        for (uint32_t i = 0; i < PanelCount; ++i)
+        {
+            const auto& panel = Panels[i];
+            for (uint32_t tab = 0; tab < panel.ViewCount; ++tab)
+            {
+                if (panel.Views[tab] == &view)
+                {
+                    return view.Visible && !panel.Hidden;
+                }
+            }
+        }
+        return false;
+    }
+
+    uint32_t ZUIPanelManager::GetDocumentTabs(cstring anchor_title, ZUIDocumentTab* out, uint32_t cap) const
     {
         if (!anchor_title || !out)
+        {
             return 0;
+        }
         for (uint32_t i = 0; i < PanelCount; ++i)
         {
             const ZUIPanel* p = &Panels[i];
             if (p->Hidden)
+            {
                 continue;
+            }
             bool found = false;
             for (uint32_t vi = 0; vi < p->ViewCount && !found; ++vi)
+            {
                 found = p->Views[vi] && ZEngine::Helpers::secure_strcmp(p->Views[vi]->Title, anchor_title) == 0;
+            }
             if (!found)
+            {
                 continue;
+            }
             uint32_t n = 0;
             for (uint32_t vi = 0; vi < p->ViewCount && n < cap; ++vi)
             {
                 const ZUIPanelView* v = p->Views[vi];
                 if (!v || !v->Visible)
+                {
                     continue;
+                }
                 out[n++] = {v->Title, v->Icon, vi == p->ActiveTab, v->Closeable};
             }
             return n;
@@ -1823,7 +2139,7 @@ namespace ZEngine::UI
         return 0;
     }
 
-    bool ZUIPanelManager::IsPanelVisible(const char* name) const
+    bool ZUIPanelManager::IsPanelVisible(cstring name) const
     {
         // First: per-view visibility.
         for (uint32_t i = 0; i < PanelCount; ++i)
@@ -1833,7 +2149,9 @@ namespace ZEngine::UI
             {
                 const ZUIPanelView* v = p->Views[vi];
                 if (v && v->MatchesTitle(name))
+                {
                     return v->Visible && !p->Hidden;
+                }
             }
         }
         // Fall back: whole-panel visibility.
@@ -1842,9 +2160,15 @@ namespace ZEngine::UI
             const ZUIPanel* p = &Panels[i];
             const char*     t = (p->ViewCount > 0 && p->Views[0]) ? p->Views[0]->Title : "";
             if (ZEngine::Helpers::secure_strcmp(t, name) == 0)
+            {
                 return !p->Hidden;
+            }
         }
         return false;
     }
 
+    bool ZUIPanelView::MatchesTitle(cstring title) const
+    {
+        return title && ((Title && ZEngine::Helpers::secure_strcmp(Title, title) == 0) || (LegacyTitle && ZEngine::Helpers::secure_strcmp(LegacyTitle, title) == 0));
+    }
 } // namespace ZEngine::UI

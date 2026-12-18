@@ -143,7 +143,7 @@ namespace ZEngine::Controllers
         m_state = CamState::Fly;
         if (m_window)
         {
-            auto* glfw = static_cast<GLFWwindow*>(m_window->GetNativeWindow());
+            auto* glfw = m_window->GetNativeWindow();
             glfwSetInputMode(glfw, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
             if (glfwRawMouseMotionSupported())
             {
@@ -161,7 +161,7 @@ namespace ZEngine::Controllers
         m_state = CamState::Hover;
         if (m_window)
         {
-            auto* glfw = static_cast<GLFWwindow*>(m_window->GetNativeWindow());
+            auto* glfw = m_window->GetNativeWindow();
             if (glfwRawMouseMotionSupported())
             {
                 glfwSetInputMode(glfw, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);

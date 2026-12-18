@@ -161,48 +161,48 @@ namespace ZEngine::UI
     /// @param w Width (default ZText() = label width + FramePadding.x × 2).
     /// @param h Height (default 26 logical px, Figma height/control).
     /// @return ZUISignal — check ZUI_SignalClicked for activation.
-    ZUISignal   ZUIButton(ZUIContext* ctx, const char* label, ZUISize w = ZText(), ZUISize h = ZPx(Metrics::HeightControl), ZUIButtonKind kind = ZUIButtonKind::Secondary);
+    ZUISignal               ZUIButton(ZUIContext* ctx, const char* label, ZUISize w = ZText(), ZUISize h = ZPx(Metrics::HeightControl), ZUIButtonKind kind = ZUIButtonKind::Secondary);
 
     /// @brief Content-sized Secondary button, 26 px high.
     /// @param ctx Active ZUI context.
     /// @param label Button label text.
     /// @returns True on click.
-    ZUISignal   ZUISmallButton(ZUIContext* ctx, const char* label);
+    ZUISignal               ZUISmallButton(ZUIContext* ctx, const char* label);
 
     /// @brief Invisible hit-area box — no drawing; use for custom-drawn clickable regions.
     /// @param ctx Active ZUI context.
     /// @param key Widget key string.
-    ZUISignal   ZUIInvisibleButton(ZUIContext* ctx, const char* key, ZUISize w = ZText(), ZUISize h = ZPx(28.f));
+    ZUISignal               ZUIInvisibleButton(ZUIContext* ctx, const char* key, ZUISize w = ZText(), ZUISize h = ZPx(28.f));
 
     /// @brief Stateful Secondary button — selection fill and blue border when active.
     /// @param ctx Active ZUI context.
     /// @param label Button label text.
     /// @param active Toggled in-place on click.
     /// @return true the frame @p *active changes.
-    bool        ZUIToggleButton(ZUIContext* ctx, const char* label, bool* active, ZUISize w = ZText(), ZUISize h = ZPx(Metrics::HeightControl));
+    bool                    ZUIToggleButton(ZUIContext* ctx, const char* label, bool* active, ZUISize w = ZText(), ZUISize h = ZPx(Metrics::HeightControl));
 
     /// @brief Begin a disabled scope — nested widgets cannot interact and use disabled tokens.
     /// @param ctx Active ZUI context.
-    void        ZUIBeginDisabled(ZUIContext* ctx);
+    void                    ZUIBeginDisabled(ZUIContext* ctx);
     /// @brief End the disabled scope opened by ZUIBeginDisabled.
     /// @param ctx Active ZUI context.
-    void        ZUIEndDisabled(ZUIContext* ctx);
+    void                    ZUIEndDisabled(ZUIContext* ctx);
 
     /// @brief 1 px horizontal divider line.
     /// @param ctx Active ZUI context.
-    void        ZUISeparator(ZUIContext* ctx);
+    void                    ZUISeparator(ZUIContext* ctx);
 
     /// @brief Empty gap of @p px pixels along the parent's layout axis.
     /// @param ctx Active ZUI context.
     /// @param px Space size in logical pixels.
-    void        ZUISpacer(ZUIContext* ctx, float px);
+    void                    ZUISpacer(ZUIContext* ctx, float px);
 
     /// @brief Collapsible tree row with a disclosure triangle.
     /// @param ctx Active ZUI context.
     /// @param label Node label text.
     /// @param open Toggled on click.
     /// @return Signal from the row box (check ZUI_SignalClicked for external handling).
-    ZUISignal   ZUITreeNode(ZUIContext* ctx, const char* label, bool* open);
+    ZUISignal               ZUITreeNode(ZUIContext* ctx, const char* label, bool* open);
 
     /// @brief Checkbox with a text label.
     /// @param ctx Active ZUI context.
@@ -210,30 +210,30 @@ namespace ZEngine::UI
     /// @param checked Toggled in-place on click.
     /// @return true the frame @p *checked changes.
     /// @param leading_label_width Positive width places the label before the tick, for property forms.
-    bool        ZUICheckbox(ZUIContext* ctx, const char* label, bool* checked, float leading_label_width = 0.f);
+    bool                    ZUICheckbox(ZUIContext* ctx, const char* label, bool* checked, float leading_label_width = 0.f);
     /// @brief Figma "Toggle": 28x16 pill, accent/blue when on, with a 12 px thumb. Returns true when flipped.
-    bool        ZUIToggle(ZUIContext* ctx, const char* key, bool* on);
+    bool                    ZUIToggle(ZUIContext* ctx, const char* key, bool* on);
     /// @brief Figma active-tab indicator: a 2 px accent/blue bar along the top of the enclosing tab.
     ///        Call inside the tab's row; it floats, so it takes no layout space.
-    void        ZUIActiveTabIndicator(ZUIContext* ctx, const char* key, float tab_width);
+    void                    ZUIActiveTabIndicator(ZUIContext* ctx, const char* key, float tab_width);
 
     /// @brief Radio button — sets @p *selected = index when clicked.
     /// @param ctx Active ZUI context.
     /// @return true when the value changes.
-    bool        ZUIRadioButton(ZUIContext* ctx, const char* label, int* selected, int index);
+    bool                    ZUIRadioButton(ZUIContext* ctx, const char* label, int* selected, int index);
 
     /// @brief Filled horizontal progress bar.
     /// @param ctx Active ZUI context.
     /// @param fraction  Progress in [0, 1].
     /// @param overlay_text Optional label drawn centered on the bar (may be nullptr).
-    void        ZUIProgressBar(ZUIContext* ctx, const char* key, float fraction, ZUISize w = ZFill(), ZUISize h = ZPx(18.f), const char* overlay_text = nullptr);
+    void                    ZUIProgressBar(ZUIContext* ctx, const char* key, float fraction, ZUISize w = ZFill(), ZUISize h = ZPx(18.f), const char* overlay_text = nullptr);
 
     /// @brief Show a tooltip near the cursor while @p sig contains ZUI_SignalHovered.
     /// @param ctx Active ZUI context.
     /// @param sig Signal from the widget to watch for hover.
     /// @param text Tooltip text to display.
     /// @note Call immediately after the relevant ZUISignalFromBox call.
-    void        ZUISetTooltip(ZUIContext* ctx, const ZUISignal& sig, const char* text);
+    void                    ZUISetTooltip(ZUIContext* ctx, const ZUISignal& sig, const char* text);
 
     /// @brief Full-width collapsible section header — behaves as a mini-panel in a vertical stack.
     ///
@@ -249,7 +249,7 @@ namespace ZEngine::UI
     /// @param show_focus_border Draw a 1 px blue focus ring when focused (default true).
     ///                          Pass false to suppress it — e.g. mini-panel section stacks.
     /// @return Interaction signal from the header box.
-    ZUISignal   ZUICollapsingHeader(ZUIContext* ctx, const char* label, bool* open, const float* bg_color = nullptr, bool show_focus_border = true);
+    ZUISignal               ZUICollapsingHeader(ZUIContext* ctx, const char* label, bool* open, const float* bg_color = nullptr, bool show_focus_border = true);
 
     /// @brief 4 px horizontal drag sash between two adjacent collapsible sections.
     ///
@@ -268,7 +268,7 @@ namespace ZEngine::UI
     /// @param n         Total number of sections.
     /// @param boundary  Index of the section ABOVE this sash (sash sits after section[boundary]).
     /// @param min_h     Minimum content height per section (default 30 px).
-    void        ZUIPaneSash(ZUIContext* ctx, const char* key, float* heights, const bool* opens, int n, int boundary, float min_h = 30.f);
+    void                    ZUIPaneSash(ZUIContext* ctx, const char* key, float* heights, const bool* opens, int n, int boundary, float min_h = 30.f);
 
     // Shared drag / drop-zone helpers (used by panel docking and section stack)
 
@@ -282,13 +282,13 @@ namespace ZEngine::UI
     /// @param float_y Absolute Y position.
     /// @param w Width in pixels.
     /// @param h Height in pixels.
-    void        ZUIDropZoneFill(ZUIContext* ctx, const char* key, float float_x, float float_y, float w, float h);
+    void                    ZUIDropZoneFill(ZUIContext* ctx, const char* key, float float_x, float float_y, float w, float h);
 
     /// @brief 2 px solid blue horizontal divider rendered in flow.
     /// Marks the exact insertion boundary between sections or panels.
     /// @param ctx Active ZUI context.
     /// @param key Widget key string.
-    void        ZUIDockDividerH(ZUIContext* ctx, const char* key);
+    void                    ZUIDockDividerH(ZUIContext* ctx, const char* key);
 
     /// @brief Full drag ghost: drop-shadow + content-body stub + labeled header row.
     ///
@@ -300,19 +300,19 @@ namespace ZEngine::UI
     /// @param label Tab label shown in the ghost.
     /// @param cursor_x Cursor X position.
     /// @param cursor_y Cursor Y position.
-    void        ZUIDockGhostHeader(ZUIContext* ctx, const char* key, const char* label, float cursor_x, float cursor_y, int icon = -1, bool closeable = true);
+    void                    ZUIDockGhostHeader(ZUIContext* ctx, const char* key, const char* label, float cursor_x, float cursor_y, int icon = -1, bool closeable = true);
 
     /// @brief Foreground drag feedback: centered 28 px chip, or a tooltip label offset 12 px.
-    void        ZUIDragCursor(ZUIContext* ctx);
-    void        ZUIDragLabel(ZUIContext* ctx, const char* label);
+    void                    ZUIDragCursor(ZUIContext* ctx);
+    void                    ZUIDragLabel(ZUIContext* ctx, const char* label);
 
     /// @brief Full-width selectable row.
     /// @param selected Toggled in-place on click.
     /// @return true the frame @p *selected changes.
-    bool        ZUISelectable(ZUIContext* ctx, const char* label, bool* selected, ZUISize h = ZPx(24.f));
+    bool                    ZUISelectable(ZUIContext* ctx, const char* label, bool* selected, ZUISize h = ZPx(24.f));
 
     /// @brief Horizontal separator with a centered label.
-    void        ZUISeparatorText(ZUIContext* ctx, const char* text);
+    void                    ZUISeparatorText(ZUIContext* ctx, const char* text);
 
     /// @brief Drag-to-edit a float value.
     ///
@@ -320,11 +320,11 @@ namespace ZEngine::UI
     /// Click to enter text-edit mode.
     /// @param ctx Active ZUI context.
     /// @return true if @p *value changed this frame.
-    bool        ZUIDragFloat(ZUIContext* ctx, const char* key, float* value, float speed = 0.05f, float width_px = 60.f);
+    bool                    ZUIDragFloat(ZUIContext* ctx, const char* key, float* value, float speed = 0.05f, float width_px = 60.f);
 
     /// @brief Drag-to-edit an integer value. Same mechanics as ZUIDragFloat.
     /// @return true if @p *value changed this frame.
-    bool        ZUIDragInt(ZUIContext* ctx, const char* key, int* value, float speed = 1.f, float width_px = 60.f);
+    bool                    ZUIDragInt(ZUIContext* ctx, const char* key, int* value, float speed = 1.f, float width_px = 60.f);
 
     /// @brief Three-component drag in a single compact row.
     ///
@@ -332,13 +332,13 @@ namespace ZEngine::UI
     /// @param component_w Per-component box width; 0 = equal distribution.
     /// @param labels Optional labels for the three components; uses X, Y, Z when null.
     /// @return true if any component changed this frame.
-    bool        ZUIDragFloat3(ZUIContext* ctx, const char* key, float v[3], float speed = 0.05f, float component_w = 0.f, const char* const labels[3] = nullptr);
+    bool                    ZUIDragFloat3(ZUIContext* ctx, const char* key, float v[3], float speed = 0.05f, float component_w = 0.f, const char* const labels[3] = nullptr);
 
     /// @brief Text field that edits a float — click to focus, type, press Enter.
     /// @param ctx Active ZUI context.
     /// Escape cancels. Invalid/non-finite text leaves the model unchanged.
     /// @return true when the value changes (on Enter, Tab or focus loss).
-    bool        ZUIInputFloat(ZUIContext* ctx, const char* key, float* value, float width_px = 80.f);
+    bool                    ZUIInputFloat(ZUIContext* ctx, const char* key, float* value, float width_px = 80.f);
 
     /// @brief Inline color editor: 22px swatch + four 72px byte/percentage fields.
     /// @param ctx Active ZUI context.
@@ -350,25 +350,25 @@ namespace ZEngine::UI
     /// @param binding_identity Nonzero owner revision for copied/reused storage;
     ///                         a change retires stale input and local color undo.
     /// @return true when changed.
-    bool        ZUIColorEdit4(ZUIContext* ctx, const char* key, float color[4], ZUIColorSpace space = ZUIColorSpace::Srgb, ZUISize width = ZPx(342.f), uintptr_t binding_identity = 0);
+    bool                    ZUIColorEdit4(ZUIContext* ctx, const char* key, float color[4], ZUIColorSpace space = ZUIColorSpace::Srgb, ZUISize width = ZPx(342.f), uintptr_t binding_identity = 0);
 
     /// RGB-only counterpart (262px wide). Never accesses an alpha component.
     /// A nonzero binding_identity lets an owner reuse presentation storage safely:
     /// changing it retires stale interaction/undo state without retaining a model pointer.
-    bool        ZUIColorEdit3(ZUIContext* ctx, const char* key, float color[3], ZUIColorSpace space = ZUIColorSpace::Srgb, ZUISize width = ZPx(262.f), uintptr_t binding_identity = 0);
+    bool                    ZUIColorEdit3(ZUIContext* ctx, const char* key, float color[3], ZUIColorSpace space = ZUIColorSpace::Srgb, ZUISize width = ZPx(262.f), uintptr_t binding_identity = 0);
 
     /// @brief Animated loading arc driven by ctx->Time.
     /// @param ctx Active ZUI context.
     /// @param radius_px Visual radius in logical pixels.
     /// @param speed      Angular velocity in radians per second.
-    void        ZUISpinner(ZUIContext* ctx, const char* key, float radius_px = 10.f, float speed = 5.f);
+    void                    ZUISpinner(ZUIContext* ctx, const char* key, float radius_px = 10.f, float speed = 5.f);
 
     // Popup / overlay system
 
     /// @brief Request a popup to open at the given screen position.
     /// @param pos_x X position; -1 = current mouse X.
     /// @param pos_y Y position; -1 = current mouse Y.
-    void        ZUIOpenPopup(ZUIContext* ctx, const char* key, float pos_x = -1.f, float pos_y = -1.f);
+    void                    ZUIOpenPopup(ZUIContext* ctx, const char* key, float pos_x = -1.f, float pos_y = -1.f);
 
     /// @brief Begin building a popup.
     ///
@@ -376,54 +376,58 @@ namespace ZEngine::UI
     /// this returns true.
     /// @param ctx Active ZUI context.
     /// @return true while the popup is active.
-    bool        ZUIBeginPopup(ZUIContext* ctx, const char* key);
+    bool                    ZUIBeginPopup(ZUIContext* ctx, const char* key);
     /// @brief Close the popup opened by ZUIBeginPopup.
     /// @param ctx Active ZUI context.
-    void        ZUIEndPopup(ZUIContext* ctx);
+    void                    ZUIEndPopup(ZUIContext* ctx);
 
     /// @brief Close whichever popup is currently active.
-    void        ZUIClosePopup(ZUIContext* ctx);
+    void                    ZUIClosePopup(ZUIContext* ctx);
 
     /// @brief Open a popup on right-click over the previous signal's box.
     /// @param item_signal Signal obtained from ZUISignalFromBox immediately before.
     /// @return true if the popup is now active.
-    bool        ZUIBeginPopupContextItem(ZUIContext* ctx, const char* key, const ZUISignal& item_signal);
+    bool                    ZUIBeginPopupContextItem(ZUIContext* ctx, const char* key, const ZUISignal& item_signal);
 
     /// @brief Menu item inside a popup — returns true on click (also closes the popup).
     /// @param ctx Active ZUI context.
     /// @param key Optional stable identity; when supplied, label is literal (including any ##).
-    bool        ZUIMenuItem(ZUIContext* ctx, const char* label, bool enabled = true, const char* key = nullptr);
+    bool                    ZUIMenuItem(ZUIContext* ctx, const char* label, bool enabled = true, const char* key = nullptr);
+
+    inline constexpr size_t ZUIMenuWidgetKeyCapacity = 128;
+    /// Capacity including NUL that fits the longest generated menu widget prefix.
+    inline constexpr size_t ZUIMenuLabelCapacity     = ZUIMenuWidgetKeyCapacity - (sizeof("##miex_lbl_") - 1);
 
     /// @brief Extended menu item — checkmark, keyboard shortcut, enabled flag.
     /// @param icon    Optional leading ZUIIcon index (-1 = none); a checked item shows a check mark when no icon is given.
     /// @param submenu Draws a trailing chevron (the item opens a submenu).
-    bool        ZUIMenuItemEx(ZUIContext* ctx, const char* label, const char* shortcut = nullptr, bool selected = false, bool enabled = true, int icon = -1, bool submenu = false);
+    bool                    ZUIMenuItemEx(ZUIContext* ctx, const char* label, const char* shortcut = nullptr, bool selected = false, bool enabled = true, int icon = -1, bool submenu = false);
 
     /// @brief Selectable item inside a ZUIBeginCombo popup.
     /// @param ctx Active ZUI context.
     /// @param selected true tints the item with RowSelectedBg.
     /// @return true when clicked; also closes the combo.
-    bool        ZUIComboItem(ZUIContext* ctx, const char* label, bool selected = false);
+    bool                    ZUIComboItem(ZUIContext* ctx, const char* label, bool selected = false);
 
     // Layout helpers
 
     /// @brief Place the next item on the same line as the previous one.
     /// @note Use ZUISpacer() for explicit gaps rather than @p spacing.
-    void        ZUISameLine(ZUIContext* ctx, float spacing = 0.f);
+    void                    ZUISameLine(ZUIContext* ctx, float spacing = 0.f);
 
     /// @brief Begin a simple fixed-column table.
     /// @param ctx Active ZUI context.
     /// @param col_count Number of columns.
     /// @param widths    Per-column pixel widths; nullptr = equal distribution.
-    void        ZUIBeginTable(ZUIContext* ctx, const char* key, int columns, const float* widths = nullptr, ZUISize h = ZFit());
-    void        ZUITableNextRow(ZUIContext* ctx);
-    void        ZUITableSetColumn(ZUIContext* ctx, int col_index);
+    void                    ZUIBeginTable(ZUIContext* ctx, const char* key, int columns, const float* widths = nullptr, ZUISize h = ZFit());
+    void                    ZUITableNextRow(ZUIContext* ctx);
+    void                    ZUITableSetColumn(ZUIContext* ctx, int col_index);
     /// @brief End the table opened by ZUIBeginTable.
     /// @param ctx Active ZUI context.
-    void        ZUIEndTable(ZUIContext* ctx);
+    void                    ZUIEndTable(ZUIContext* ctx);
 
     /// @brief Set the text alignment on any ZUIBox.
-    inline void ZUISetTextAlign(ZUIBox* box, ZUITextAlign align)
+    inline void             ZUISetTextAlign(ZUIBox* box, ZUITextAlign align)
     {
         box->TextAlign = align;
     }

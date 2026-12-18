@@ -38,8 +38,15 @@ namespace Tetragrama
         {
             return SceneChangeGate::Cancelled;
         }
-        const auto epoch = Session.SceneEpoch();
-        const auto gate  = m_scene_change.Evaluate(kind, epoch, Session.DocumentRevision(), owner->IsDirty(), owner->ExternalRevision());
+        const auto epoch              = Session.SceneEpoch();
+        const bool prompt_was_visible = SceneChangePromptState().Visible();
+        const auto gate               = m_scene_change.Evaluate(kind, epoch, Session.DocumentRevision(), owner->IsDirty(), owner->ExternalRevision());
+        if (!prompt_was_visible && SceneChangePromptState().Visible() && CurrentWindow)
+        {
+            // Scene operations can originate in a detached window, but the
+            // confirmation and its native save picker belong to the main one.
+            CurrentWindow->RequestRestore();
+        }
         if (gate != SceneChangeGate::Save)
         {
             return gate;

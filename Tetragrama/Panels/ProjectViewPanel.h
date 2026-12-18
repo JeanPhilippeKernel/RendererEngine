@@ -123,7 +123,7 @@ namespace Tetragrama::Panels
         void                        DrawEmptyState(ZEngine::UI::ZUIContext* ctx, float width);
         /// @brief Draw visible tile rows and return the filtered item count.
         int                         DrawGrid(ZEngine::UI::ZUIContext* ctx, float pw, float height);
-        static void                 DrawThumbnailImage(ZEngine::UI::ZUIContext* ctx, const char* key, uint32_t texture_index, float scale, bool flip_v = true);
+        static void                 DrawThumbnailImage(ZEngine::UI::ZUIContext* ctx, cstring key, uint32_t texture_index, float scale, bool flip_v = true, uint64_t texture_generation = 0, bool texture_identity_known = false);
         static void                 DrawTransparentPlaceholder(ZEngine::UI::ZUIContext* ctx, float scale);
         void                        DrawStatus(ZEngine::UI::ZUIContext* ctx, int visible_count, float width);
         /// @brief Draw any open modal dialogs (rename, delete, etc.).

@@ -28,7 +28,7 @@ RRM callbacks may originate from asset/import threads only through their protect
 
 ## Geometry capacity and streaming
 
-At startup, an explicit generated-project `memory.geometry_streaming_mb` value is split equally between vertex and index buffers and clamped to 128–512 MiB per axis. When absent or invalid, the same per-axis capacity is derived from 15% of the largest device-local heap, then clamped to that range. This means a no-override pool can occupy up to 1 GiB across the two buffers; it is separate from CPU arena profile values and from the 384 MiB environment-lighting budget.
+At startup, an explicit generated-project `memory.geometry_streaming_mb` value is split equally between vertex and index buffers and clamped to 128–512 MiB per axis. When absent or invalid, the same per-axis capacity is derived from 15% of the largest device-local heap, then clamped to that range. Both paths also cap each buffer at Vulkan's `maxStorageBufferRange` because the scene shaders bind each pool as a single storage buffer. This means a no-override pool can occupy up to 1 GiB across the two buffers; it is separate from CPU arena profile values and from the 384 MiB environment-lighting budget.
 
 `GeometryStreamingManager` uses a render-thread SPSC reload queue, variable regions with merged free lists, an 85% usage eviction threshold, and a 30% fragmentation compaction threshold. Compaction reuploads resident CPU mesh assets into a packed pool through the normal batch. It does not make I/O or CPU asset data streamable.
 

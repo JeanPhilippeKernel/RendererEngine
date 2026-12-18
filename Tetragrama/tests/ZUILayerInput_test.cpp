@@ -1,4 +1,11 @@
+#include <Tetragrama/Components/ZUI/ZUIComponent.h>
+#include <Tetragrama/EditorDockLayout.h>
 #include <Tetragrama/Layers/ZUILayer.h>
+#include <Tetragrama/Layers/ZUIWindowHost.h>
+#include <Tetragrama/Panels/ZUIPanelManagerComponent.h>
+#include <ZEngine/Core/Containers/FixedArray.h>
+#include <ZEngine/Core/Memory/MemoryManager.h>
+#include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/UI/ZUIInput.h>
 #include <ZEngine/Windows/Events/KeyEvent.h>
@@ -7,6 +14,10 @@
 #include <ZEngine/Windows/Events/WindowEvent.h>
 #include <ZEngine/Windows/Inputs/KeyCodeDefinition.h>
 #include <gtest/gtest.h>
+#include <cstdlib>
+#include <vector>
+
+using ZEngine::Core::Containers::FixedArray;
 
 namespace Tetragrama::Layers
 {
@@ -18,6 +29,338 @@ namespace Tetragrama::Layers
         }
     };
 } // namespace Tetragrama::Layers
+
+struct RegisteredDockTestView : ZEngine::UI::ZUIPanelView
+{
+    void BuildContent(ZEngine::UI::ZUIContext*, float[4]) override {}
+};
+
+TEST(ZUILayerWindowTest, PanelRegistryKeepsBuiltInKeysAndDistinguishesDuplicateExtensionTitles)
+{
+    using ZEngine::UI::ZUIDockHashName;
+    RegisteredDockTestView first     = {};
+    RegisteredDockTestView second    = {};
+    RegisteredDockTestView duplicate = {};
+    first.Title = second.Title = duplicate.Title = "Quest Editor";
+    auto  storage                                = ZEngine::Helpers::CreateScope<Tetragrama::Panels::ZUIPanelManagerComponent>();
+    auto& panels                                 = *storage;
+    EXPECT_EQ(panels.importer.Key, ZUIDockHashName("Importer"));
+    EXPECT_EQ(panels.profiler.Key, ZUIDockHashName("Profiler"));
+    EXPECT_EQ(panels.viewport.Key, ZUIDockHashName("Viewport"));
+    const auto built_ins = panels.RegisteredPanels().size();
+    ASSERT_TRUE(panels.RegisterPanel(first, "studio.quest.first", true));
+    ASSERT_TRUE(panels.RegisterPanel(second, "studio.quest.second", false));
+    EXPECT_FALSE(panels.RegisterPanel(duplicate, "studio.quest.first", true));
+    EXPECT_FALSE(panels.RegisterPanel(first, "studio.quest.other", true));
+    EXPECT_NE(first.Key, second.Key);
+    EXPECT_TRUE(first.Detachable);
+    EXPECT_FALSE(second.Detachable);
+    ASSERT_EQ(panels.RegisteredPanels().size(), built_ins + 2);
+    EXPECT_EQ(panels.RegisteredPanels()[built_ins], &first);
+    EXPECT_EQ(panels.RegisteredPanels()[built_ins + 1], &second);
+
+    ZEngine::Core::Memory::MemoryManager memory = {};
+    memory.Initialize(ZMega(8), {});
+    panels.Manager.Init(&memory.MainArena);
+    panels.RestoreDefaultLayout();
+    EXPECT_FALSE(panels.RegisterPanel(duplicate, "studio.quest.late", true));
+    EXPECT_TRUE(panels.Manager.IsViewVisible(first));
+    EXPECT_TRUE(panels.Manager.IsViewVisible(second));
+    panels.Manager.SetViewVisible(second, false);
+    EXPECT_TRUE(panels.Manager.IsViewVisible(first));
+    EXPECT_FALSE(panels.Manager.IsViewVisible(second));
+    panels.RestoreDefaultLayout();
+    EXPECT_TRUE(panels.Manager.IsViewVisible(second));
+    const auto first_key = first.Key;
+    first.Title          = "Renamed Quest Editor";
+    EXPECT_EQ(ZEngine::UI::ZUIDockWorkspace::ViewKey(&first), first_key);
+    panels.Manager.Shutdown();
+    memory.Shutdown();
+}
+
+TEST(ZUILayerWindowTest, ExplicitContextsKeepInputAndRetirementIndependent)
+{
+    ZEngine::Core::Memory::MemoryManager memory = {};
+    memory.Initialize(ZMega(16), {});
+    ZEngine::UI::ZUIContext first_context  = {};
+    ZEngine::UI::ZUIContext second_context = {};
+    first_context.InputScale[0] = first_context.InputScale[1] = 1.f;
+    second_context.InputScale[0] = second_context.InputScale[1] = 0.5f;
+    Tetragrama::Layers::ZUILayer first                          = {};
+    Tetragrama::Layers::ZUILayer second                         = {};
+    EXPECT_FALSE(first.InitializeForContext(nullptr, nullptr, &first_context));
+    EXPECT_FALSE(first.InitializeForContext(&memory.MainArena, nullptr, nullptr));
+    ASSERT_TRUE(first.InitializeForContext(&memory.MainArena, nullptr, &first_context));
+    ASSERT_TRUE(second.InitializeForContext(&memory.MainArena, nullptr, &second_context));
+    EXPECT_FALSE(first.InitializeForContext(&memory.MainArena, nullptr, &second_context));
+
+    ZEngine::Windows::Events::KeyPressedEvent control{ZENGINE_KEY_LEFT_CONTROL, 0};
+    first.OnEvent(control);
+    EXPECT_TRUE(first_context.CtrlDown);
+    EXPECT_FALSE(second_context.CtrlDown);
+    ZEngine::Windows::Events::MouseButtonMovedEvent move{200., 80., 0., 0.};
+    second.OnEvent(move);
+    EXPECT_FLOAT_EQ(second_context.MousePos[0], 100.f);
+    EXPECT_FLOAT_EQ(second_context.MousePos[1], 40.f);
+    EXPECT_FLOAT_EQ(first_context.MousePos[0], 0.f);
+    ZEngine::Windows::Events::MouseButtonPressedEvent press{ZENGINE_KEY_MOUSE_LEFT};
+    second.OnEvent(press);
+    ZEngine::Windows::Events::WindowFocusLostEvent lost = {};
+    first.OnEvent(lost);
+    EXPECT_FALSE(first_context.CtrlDown);
+    EXPECT_TRUE(second_context.MouseDown[0]);
+
+    Tetragrama::Components::ZUIComponent component = {};
+    first.AddComponent(&component);
+    first.AddComponent(&component);
+    EXPECT_FALSE(first.TryDeinitialize());
+    EXPECT_TRUE(first.RemoveComponent(&component));
+    EXPECT_FALSE(first.RemoveComponent(&component));
+    EXPECT_TRUE(first.TryDeinitialize());
+    first.OnEvent(control);
+    EXPECT_FALSE(first_context.CtrlDown);
+    EXPECT_TRUE(second_context.MouseDown[0]);
+    EXPECT_TRUE(second.TryDeinitialize());
+    EXPECT_FALSE(second_context.MouseDown[0]);
+    memory.Shutdown();
+}
+
+struct ZUIWindowHostTestView : ZEngine::UI::ZUIPanelView
+{
+    uint32_t                 Builds      = 0;
+    ZEngine::UI::ZUIContext* LastContext = nullptr;
+    void                     BuildContent(ZEngine::UI::ZUIContext* context, float[4]) override
+    {
+        ++Builds;
+        LastContext = context;
+    }
+};
+
+struct ZUIWindowHostTestState
+{
+    ZEngine::Core::Memory::MemoryManager Memory              = {};
+    ZEngine::UI::ZUIContext              Contexts[2]         = {};
+    ZEngine::UI::ZUIFontAtlas            Atlases[2]          = {};
+    Tetragrama::Layers::ZUIWindowHost    Hosts[2]            = {};
+    Tetragrama::Components::ZUIComponent Component           = {};
+    ZEngine::UI::ZUIDockWorkspace        Workspace           = {};
+    ZEngine::UI::ZUIPanelManager         MainDock            = {};
+    ZUIWindowHostTestView                Views[2]            = {};
+    bool                                 ContextsInitialized = false;
+    bool                                 ReadActive          = false;
+    uint32_t                             ReadSlot            = 0;
+    VkInstance                           Instance            = VK_NULL_HANDLE;
+
+    ~ZUIWindowHostTestState()
+    {
+        if (ReadActive)
+        {
+            EXPECT_TRUE(Hosts[0].EndOverlayRead(ReadSlot));
+        }
+        for (auto& host : Hosts)
+        {
+            host.RetireSurface();
+            if (auto* dock = host.DockManager())
+            {
+                for (uint32_t i = 0; i < dock->PanelCount; ++i)
+                {
+                    dock->Panels[i].ViewCount = 0;
+                }
+                EXPECT_TRUE(host.DetachWorkspace());
+            }
+            if (auto* layer = host.Layer())
+            {
+                (void) layer->RemoveComponent(&Component);
+            }
+            EXPECT_TRUE(host.TryShutdown());
+        }
+        if (Instance)
+        {
+            vkDestroyInstance(Instance, nullptr);
+        }
+        if (ContextsInitialized)
+        {
+            for (auto& context : Contexts)
+            {
+                ZEngine::UI::ZUIContextDestroy(&context);
+            }
+        }
+        Memory.Shutdown();
+    }
+};
+
+TEST(ZUILayerWindowTest, MonitorChangeKeepsAnAccessibleTitleBarInPlace)
+{
+    const FixedArray areas = {
+        Tetragrama::DockWindowGeometry{-1920, 40, 1920, 1040}
+    };
+    const Tetragrama::DockWindowGeometry window = {-1720, 68, 900, 650};
+    const Tetragrama::DockWindowInsets   frame  = {8, 28, 8, 8};
+    EXPECT_EQ(Tetragrama::FitDockWindowToWorkAreas(window, frame, areas, true), window);
+}
+
+TEST(ZUILayerWindowTest, MonitorChangeFitsTheFrameInsideTheRemainingWorkArea)
+{
+    const FixedArray areas = {
+        Tetragrama::DockWindowGeometry{0, 32, 1280, 720}
+    };
+    const Tetragrama::DockWindowGeometry window   = {-2000, 100, 1800, 900};
+    const Tetragrama::DockWindowInsets   frame    = {8, 30, 8, 8};
+    const Tetragrama::DockWindowGeometry expected = {8, 62, 1264, 682};
+    EXPECT_EQ(Tetragrama::FitDockWindowToWorkAreas(window, frame, areas, true), expected);
+}
+
+TEST(ZUILayerWindowTest, WorkAreaChangeRecoversTheTitleEvenWhenTheClientIsVisible)
+{
+    const FixedArray areas = {
+        Tetragrama::DockWindowGeometry{0, 120, 1280, 700}
+    };
+    const Tetragrama::DockWindowGeometry window   = {780, 60, 600, 480};
+    const Tetragrama::DockWindowInsets   frame    = {8, 30, 8, 8};
+    const Tetragrama::DockWindowGeometry expected = {672, 150, 600, 480};
+    EXPECT_EQ(Tetragrama::FitDockWindowToWorkAreas(window, frame, areas, true), expected);
+}
+
+TEST(ZUILayerWindowTest, NativeHostsRouteEventsAndProtectSurfaceLifetime)
+{
+    if (!std::getenv("ZENGINE_NATIVE_WINDOW_TEST"))
+    {
+        GTEST_SKIP() << "Requires a desktop Vulkan session";
+    }
+    ZUIWindowHostTestState state = {};
+    state.Memory.Initialize(ZMega(64), {});
+    for (auto& context : state.Contexts)
+    {
+        ZEngine::UI::ZUIContextInit(&context, &state.Memory.MainArena, ZMega(2), ZMega(1), 128, 128);
+        context.ScreenW = 128;
+        context.ScreenH = 96;
+    }
+    state.ContextsInitialized                    = true;
+    state.Atlases[0].Handle                      = {.Index = 3, .Generation = 7};
+    state.Contexts[0].Atlas                      = &state.Atlases[0];
+    ZEngine::Windows::WindowConfiguration config = {};
+    ASSERT_TRUE(config.Title.try_init(&state.Memory.MainArena, "ZUI host test"));
+    config.Width  = 128;
+    config.Height = 96;
+    ASSERT_TRUE(state.Hosts[0].Initialize(&state.Memory.MainArena, nullptr, &state.Contexts[0], config));
+    ASSERT_TRUE(state.Hosts[1].Initialize(&state.Memory.MainArena, nullptr, &state.Contexts[1], config));
+    EXPECT_FALSE(state.Hosts[0].ConfigureOverlayStorage(&state.Memory.MainArena, ZMega(1)));
+    ASSERT_TRUE(state.Hosts[0].ConfigureOverlayStorage(&state.Memory.MainArena, ZMega(9)));
+    EXPECT_FALSE(state.Hosts[0].ConfigureOverlayStorage(&state.Memory.MainArena, ZMega(9)));
+    auto* first  = state.Hosts[0].Window()->GetNativeWindow();
+    auto* second = state.Hosts[1].Window()->GetNativeWindow();
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(glfwGetWindowAttrib(first, GLFW_VISIBLE), GLFW_FALSE);
+    EXPECT_EQ(glfwGetWindowAttrib(second, GLFW_VISIBLE), GLFW_FALSE);
+
+    auto scroll = glfwSetScrollCallback(first, nullptr);
+    ASSERT_NE(scroll, nullptr);
+    glfwSetScrollCallback(first, scroll);
+    scroll(first, 0.0, 2.0);
+    EXPECT_FLOAT_EQ(state.Contexts[0].ScrollDelta, 1.f);
+    EXPECT_FLOAT_EQ(state.Contexts[1].ScrollDelta, 0.f);
+    auto close = glfwSetWindowCloseCallback(first, nullptr);
+    ASSERT_NE(close, nullptr);
+    glfwSetWindowCloseCallback(first, close);
+    glfwSetWindowShouldClose(first, GLFW_TRUE);
+    close(first);
+    EXPECT_TRUE(state.Hosts[0].CloseRequested());
+    EXPECT_FALSE(state.Hosts[1].CloseRequested());
+    EXPECT_EQ(glfwWindowShouldClose(first), GLFW_FALSE);
+    state.Hosts[0].ClearCloseRequest();
+    EXPECT_FALSE(state.Hosts[0].CloseRequested());
+
+    state.Hosts[0].Layer()->AddComponent(&state.Component);
+    EXPECT_FALSE(state.Hosts[0].TryShutdown());
+    ASSERT_TRUE(state.Hosts[0].Layer()->RemoveComponent(&state.Component));
+    state.MainDock.Init(&state.Memory.MainArena);
+    ASSERT_NE(state.MainDock.DockTree, nullptr);
+    state.MainDock.DockTree->Root->ContentKey = 10;
+    state.Views[0].Title                      = "Main";
+    state.Views[0].Key                        = 101;
+    state.Views[1].Title                      = "Detached";
+    state.Views[1].Key                        = 102;
+    auto* main_panel                          = state.MainDock.AddPanel(10);
+    state.MainDock.AddView(main_panel, &state.Views[0]);
+    state.MainDock.AddView(main_panel, &state.Views[1]);
+    ZEngine::UI::ZUIWorkspaceHostId main_host     = {};
+    ZEngine::UI::ZUIWorkspaceHostId detached_host = {};
+    ASSERT_TRUE(state.Workspace.AddHost(&state.MainDock, &main_host));
+    ASSERT_TRUE(state.Hosts[0].AttachWorkspace(&state.Workspace, &detached_host));
+    ZEngine::UI::ZUIWorkspacePanelId source = {};
+    ZEngine::UI::ZUIWorkspaceTarget  target = {};
+    ASSERT_TRUE(state.Workspace.CapturePanel(main_host, 10, &source));
+    ASSERT_TRUE(state.Workspace.CaptureEmptyHost(detached_host, &target.Panel));
+    ASSERT_EQ(state.Workspace.Move(source, 102, false, target), ZEngine::UI::ZUIWorkspaceMoveResult::Success);
+    EXPECT_FALSE(state.Hosts[0].DetachWorkspace());
+    EXPECT_FALSE(state.Hosts[0].TryShutdown());
+    ASSERT_TRUE(state.Hosts[0].ProduceOverlay(1.f / 60.f));
+    EXPECT_FALSE(state.Hosts[0].ProduceOverlay(1.f / 60.f));
+    EXPECT_GT(state.Views[1].Builds, 0u);
+    EXPECT_EQ(state.Views[1].LastContext, &state.Contexts[0]);
+    const auto                                             source_adapter = state.Hosts[0].OverlaySource();
+    ZEngine::Rendering::Renderers::AuxiliaryZUIOverlayRead read           = {};
+    ASSERT_TRUE(source_adapter.Begin(source_adapter.Context, &read));
+    state.ReadSlot   = read.Slot;
+    state.ReadActive = true;
+    ASSERT_NE(read.Payload, nullptr);
+    EXPECT_GT(read.Payload->VtxCount, 0u);
+    EXPECT_GT(read.Payload->IdxCount, 0u);
+    EXPECT_GT(read.FramebufferWidth, 0u);
+    EXPECT_GT(read.FramebufferHeight, 0u);
+    bool atlas_found = false;
+    for (uint32_t i = 0; i < read.Payload->CmdCount; ++i)
+    {
+        const auto& command = read.Payload->Cmds[i];
+        if (command.ElemCount && command.TexIdx == 3)
+        {
+            EXPECT_TRUE(command.TextureIdentityKnown);
+            EXPECT_EQ(command.TextureGeneration, 7u);
+            atlas_found = true;
+        }
+    }
+    EXPECT_TRUE(atlas_found);
+    ASSERT_TRUE(source_adapter.End(source_adapter.Context, state.ReadSlot));
+    state.ReadActive = false;
+    ASSERT_TRUE(state.Hosts[0].ProduceOverlay(1.f / 60.f));
+    ASSERT_TRUE(source_adapter.Begin(source_adapter.Context, &read));
+    state.ReadSlot                                 = read.Slot;
+    state.ReadActive                               = true;
+    ZEngine::UI::ZUIWorkspaceViewLocation location = {};
+    ASSERT_TRUE(state.Workspace.FindView(102, &location));
+    ASSERT_TRUE(state.Workspace.CapturePanel(detached_host, location.DockKey, &source));
+    ASSERT_TRUE(state.Workspace.CapturePanel(main_host, 10, &target.Panel));
+    ASSERT_EQ(state.Workspace.Move(source, 102, false, target), ZEngine::UI::ZUIWorkspaceMoveResult::Success);
+    ASSERT_TRUE(state.Hosts[0].DetachWorkspace());
+    EXPECT_FALSE(state.Hosts[0].TryShutdown());
+    ASSERT_TRUE(state.Hosts[0].EndOverlayRead(state.ReadSlot));
+    state.ReadActive = false;
+    ASSERT_TRUE(state.Hosts[0].AttachWorkspace(&state.Workspace, &detached_host));
+    ASSERT_TRUE(state.Hosts[0].DetachWorkspace());
+    ASSERT_TRUE(glfwVulkanSupported());
+    uint32_t     count    = 0;
+    const char** required = glfwGetRequiredInstanceExtensions(&count);
+    ASSERT_NE(required, nullptr);
+    std::vector<cstring> extensions(required, required + count);
+    VkInstanceCreateInfo create = {};
+    create.sType                = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+#if defined(__APPLE__)
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    create.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#endif
+    create.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+    create.ppEnabledExtensionNames = extensions.data();
+    ASSERT_EQ(vkCreateInstance(&create, nullptr, &state.Instance), VK_SUCCESS);
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    ASSERT_EQ(state.Hosts[0].CreateSurface(state.Instance, &surface), VK_SUCCESS);
+    ASSERT_NE(surface, VK_NULL_HANDLE);
+    EXPECT_FALSE(state.Hosts[0].TryShutdown());
+    state.Hosts[0].RetireSurface();
+    EXPECT_TRUE(state.Hosts[0].TryShutdown());
+    EXPECT_TRUE(state.Hosts[1].Show());
+    EXPECT_EQ(glfwGetWindowAttrib(second, GLFW_VISIBLE), GLFW_TRUE);
+}
 
 class ZUILayerInputTest : public testing::Test
 {
@@ -57,6 +400,21 @@ TEST_F(ZUILayerInputTest, ControlUndoRedoAndSelectAllReachTheUI)
     EXPECT_TRUE(ctx.CtrlAPressed);
     Release(ZENGINE_KEY_LEFT_CONTROL);
     EXPECT_FALSE(ctx.CtrlDown);
+}
+
+TEST_F(ZUILayerInputTest, ScrollEventsReachOnlyTheirOwningContext)
+{
+    ZEngine::UI::ZUIContext      other_context = {};
+    Tetragrama::Layers::ZUILayer other_layer   = {};
+    Tetragrama::Layers::ZUILayerInputTestAccess::Bind(other_layer, other_context);
+    ZEngine::Windows::Events::MouseButtonWheelEvent first{0.0, 2.0};
+    layer.OnEvent(first);
+    EXPECT_FLOAT_EQ(ctx.ScrollDelta, 1.f);
+    EXPECT_FLOAT_EQ(other_context.ScrollDelta, 0.f);
+    ZEngine::Windows::Events::MouseButtonWheelEvent second{0.0, -0.25};
+    other_layer.OnEvent(second);
+    EXPECT_FLOAT_EQ(ctx.ScrollDelta, 1.f);
+    EXPECT_FLOAT_EQ(other_context.ScrollDelta, -0.25f);
 }
 
 TEST_F(ZUILayerInputTest, ShortcutEnterActivationAndPressTimeSelectionModifiersReachTheUI)
