@@ -6,6 +6,7 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/CrashHandlers/CrashHandler.h>
 #include <ZEngine/EngineConfiguration.h>
+#include <ZEngine/Hardwares/VulkanGpuSelection.h>
 #include <ZEngine/Helpers/ThreadPool.h>
 #include <ZEngine/Logging/Logger.h>
 #include <ZEngine/Profiling/MemoryProfiler.h>
@@ -28,9 +29,7 @@ int applicationEntryPoint(int argc, char* argv[])
     const auto crash_log_directory        = executable_directory.empty() ? std::filesystem::path("CrashDumps") : executable_directory / "CrashDumps";
     const auto crash_log_directory_string = crash_log_directory.string();
 
-    CrashHandler::Install("Obelisk", "1.0.0", crash_log_directory_string.c_str());
-
-    CLI::App cli{"ObeliskCLI"};
+    CLI::App   cli{"ObeliskCLI"};
     argv                                      = cli.ensure_utf8(argv);
     std::string config_file                   = "";
     std::string cooked_package                = "";
@@ -42,6 +41,8 @@ int applicationEntryPoint(int argc, char* argv[])
     std::string cooked_alternate              = "";
     std::string cooked_stage_trace            = "";
     std::string cooked_camera                 = "";
+    std::string gpu_report                    = {};
+    std::string preferred_gpu                 = {};
     bool        launch_editor                 = false;
     bool        gizmo_debug                   = false;
     bool        cooked_exit_after_frame       = false;
@@ -69,6 +70,8 @@ int applicationEntryPoint(int argc, char* argv[])
     bool        cooked_shutdown_cpu           = false;
     bool        cooked_shutdown_gpu           = false;
     cli.add_option("--projectConfigFile", config_file, "The project config file");
+    cli.add_option("--listGpus", gpu_report, "Write a GPU compatibility report to a JSON file and exit");
+    cli.add_option("--gpu", preferred_gpu, "Use the specified Vulkan device UUID from the GPU report");
     cli.add_option("--cookedPackage", cooked_package, "Read-only cooked package directory");
     cli.add_option("--cookedScene", cooked_scene, "Scene UUID in the cooked package");
     cli.add_flag("--cookedRuntimeView", cooked_runtime_view, "Use the cooked scene's authored camera in the editor-hosted full-window view");
@@ -106,6 +109,22 @@ int applicationEntryPoint(int argc, char* argv[])
     cli.add_flag("--gizmoDebug", gizmo_debug, "Show the non-interactive native gizmo renderer fixture (editor only)");
 
     CLI11_PARSE(cli, argc, argv);
+    if (!gpu_report.empty())
+    {
+        if (cli.count_all() != cli.count() + 1)
+        {
+            std::fprintf(stderr, "--listGpus must be used without launch options.\n");
+            return 2;
+        }
+        return Hardwares::WriteVulkanGpuReport(gpu_report);
+    }
+    if (!preferred_gpu.empty() && (preferred_gpu.size() != 32 || preferred_gpu.find_first_not_of("0123456789abcdef") != std::string::npos))
+    {
+        std::fprintf(stderr, "--gpu requires the 32 lowercase hexadecimal characters of a device ID from --listGpus.\n");
+        return 2;
+    }
+
+    CrashHandler::Install("Obelisk", "1.0.0", crash_log_directory_string.c_str());
 
     if (cooked_fixed_window && !((cooked_standalone && cooked_exit_after_frame) || (launch_editor && !source_capture.empty() && cooked_runtime_view)))
     {
@@ -301,7 +320,8 @@ int applicationEntryPoint(int argc, char* argv[])
         app = runtime;
     }
 
-    app->ConfigFile = config_file_str;
+    app->ConfigFile               = config_file_str;
+    app->WindowCfg.PreferredGpuId = preferred_gpu;
     if (cooked_fixed_window)
     {
         app->WindowCfg.Width     = 1280;

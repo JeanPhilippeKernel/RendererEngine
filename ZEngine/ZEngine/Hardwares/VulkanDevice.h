@@ -1,5 +1,6 @@
 #pragma once
 #include <vulkan/vulkan.h>
+#include <string_view>
 
 struct RRMUploadBatchTestHelper;
 
@@ -435,7 +436,7 @@ namespace ZEngine::Hardwares
         ZEngine::Core::Memory::ArenaAllocator*                                                                                       Arena                                         = nullptr;
         void*                                                                                                                        RRM                                           = nullptr;
 
-        void                                                                                                                         Initialize(ZEngine::Core::Memory::ArenaAllocator* arena, Windows::CoreWindow* const window, uint32_t worker_thread_count);
+        void                                                                                                                         Initialize(ZEngine::Core::Memory::ArenaAllocator* arena, Windows::CoreWindow* const window, uint32_t worker_thread_count, std::string_view preferred_gpu = {});
         void                                                                                                                         Deinitialize();
         void                                                                                                                         Dispose();
         bool                                                                                                                         QueueSubmit(CommandBuffer* const command_buffer, Rendering::Primitives::Semaphore* const signal_semaphore, VkPipelineStageFlags2 wait_flag, uint64_t signal_value, uint64_t wait_value, Rendering::Primitives::Semaphore* const wait_timeline);
