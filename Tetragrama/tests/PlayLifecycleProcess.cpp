@@ -333,7 +333,7 @@ namespace
             }
             if (CurrentWindow)
             {
-                glfwSetScrollCallback(static_cast<GLFWwindow*>(CurrentWindow->GetNativeWindow()), nullptr);
+                glfwSetScrollCallback(CurrentWindow->GetNativeWindow(), nullptr);
             }
         }
 

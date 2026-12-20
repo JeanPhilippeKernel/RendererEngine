@@ -246,16 +246,16 @@ namespace
             return false;
         }
         void                                    SetVSync(bool) override {}
-        void                                    SetCallbackFunction(const EventCallbackFn&) override {}
+        void                                    SetCallbackFunction(EventCallbackFn, void*) override {}
         const ZEngine::Windows::WindowProperty& GetWindowProperty() const override
         {
             return m_property;
         }
-        bool CreateSurface(void*, void**) override
+        bool CreateSurface(VkInstance, VkSurfaceKHR*) override
         {
             return false;
         }
-        void* GetNativeWindow() const override
+        GLFWwindow* GetNativeWindow() const override
         {
             return nullptr;
         }

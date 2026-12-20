@@ -112,12 +112,13 @@ namespace ZEngine::Hardwares
         // beginning of every frame and set only for a traced graph submission.
         bool                                                       TraceSubmission              = false;
 
-        // Returns false when no image was acquired (timeout, failed acquire, or
-        // zero-size surface). Callers must skip all rendering work for that frame.
+        // A frame can record scene work with or without an acquired image.
         bool                                                       IsFrameValid() const
         {
-            return Recreation != RecreationState::FrameAborted && CurrentFrame != nullptr && CurrentFrame->ImageIndex != std::numeric_limits<uint32_t>::max();
+            return CurrentFrame && (m_render_without_image || (Recreation != RecreationState::FrameAborted && CurrentFrame->ImageIndex != std::numeric_limits<uint32_t>::max()));
         }
+
+        bool              IsRenderingWithoutImage() const;
 
         void              Initialize(VulkanDevice* const device, uint32_t buffered_frame_size);
         void              UpdateFramebufferExtent(uint32_t width, uint32_t height);
@@ -127,6 +128,8 @@ namespace ZEngine::Hardwares
         void              Dispose();
 
         void              AcquireNextImage(uint32_t frame_context_idx);
+        // Reuse a graphics frame context without acquiring or presenting a WSI image.
+        void              BeginFrameWithoutImage(uint32_t frame_context_idx);
         /// @brief Updates the frame's acquired-image state; only success/suboptimal have an image.
         bool              ApplyAcquireResult(FrameContext& frame, VkResult result, uint32_t image_index);
         void              CollectAsyncGPUOperations();
@@ -147,6 +150,7 @@ namespace ZEngine::Hardwares
 #endif
 
     private:
+        bool m_render_without_image = false;
         void ClearImageInFlightReferences(Rendering::Primitives::Fence* fence, uint32_t frame_index);
     };
     ZDEFINE_PTR(DeviceSwapchain);

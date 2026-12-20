@@ -300,6 +300,32 @@ FetchContent_MakeAvailable(
   fastgltf
   )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Use build-local GLFW sources for the XIC hooks and Wayland drop positions.
+  find_package(Git REQUIRED)
+  set(glfw_linux_sources "${glfw3_BINARY_DIR}/zengine-linux")
+  file(MAKE_DIRECTORY "${glfw_linux_sources}/src")
+  set(glfw_linux_replacements)
+  foreach(source IN ITEMS x11_init.c x11_window.c wl_window.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${glfw3_SOURCE_DIR}/src/${source}")
+    file(COPY_FILE "${glfw3_SOURCE_DIR}/src/${source}" "${glfw_linux_sources}/src/${source}")
+    list(APPEND glfw_linux_replacements "${glfw_linux_sources}/src/${source}")
+  endforeach()
+  foreach(patch IN ITEMS glfw-x11-text-input.patch glfw-wayland-drop-position.patch)
+    set(glfw_patch "${CMAKE_CURRENT_SOURCE_DIR}/ZEngine/ZEngine/Windows/Platform/${patch}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${glfw_patch}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
+        "GIT_CEILING_DIRECTORIES=${glfw3_BINARY_DIR}" "${GIT_EXECUTABLE}" apply "${glfw_patch}"
+      WORKING_DIRECTORY "${glfw_linux_sources}"
+      COMMAND_ERROR_IS_FATAL ANY)
+  endforeach()
+
+  get_target_property(glfw_sources glfw SOURCES)
+  list(FILTER glfw_sources EXCLUDE REGEX "(^|/)(x11_init|x11_window|wl_window)[.]c$")
+  set_property(TARGET glfw PROPERTY SOURCES "${glfw_sources}")
+  target_sources(glfw PRIVATE ${glfw_linux_replacements})
+endif()
+
 if(APPLE)
   # These dependency targets link only system libraries in this configuration.
   # Do not inherit the root's absolute install rpath: the frameworks do not need

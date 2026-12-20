@@ -66,6 +66,10 @@ namespace ZEngine::UI
                 }
 
                 bool can_hover = (!ctx->ModalBox || inside_modal || inside_popup) && (!ctx->PopupStackSize || inside_popup);
+                if (can_hover && exact && (box->Flags & ZUI_BlockDrop))
+                {
+                    query.BlocksDrop = true;
+                }
 
                 if (can_hover && !(box->Flags & ZUI_Disabled) && (!box->CustomHitTest || box->CustomHitTest(box, point, box->CustomHitTestData)))
                 {
@@ -229,16 +233,13 @@ namespace ZEngine::UI
         {
             if (ctx->DragSourceKey != 0)
             {
-                // ctx->HotKey is frozen while MouseDown[0] (see above), so it still
-                // points at wherever the drag started — new_hot is this frame's
-                // fresh hit-test, i.e. wherever the mouse was actually released.
-                //
                 // DragPayload/DragPayloadLen are left untouched: ZUIAcceptDrop reads
                 // them next frame, and clearing DragPayloadLen here made every drop
                 // report success with an empty payload. ZUIBeginDragSource overwrites
                 // both on the next drag, so nothing goes stale by leaving them.
+                const auto target  = ctx->MouseReleaseSerial[0] ? ZUIQueryPointer(ctx, ctx->MouseReleasePos[0]) : query;
                 ctx->DragDropFired = true;
-                ctx->DragTargetKey = new_hot;
+                ctx->DragTargetKey = !target.BlocksDrop && target.HotBox ? target.HotBox->Key : 0;
                 ctx->DragSourceKey = 0;
             }
             ctx->ActiveKey = 0;

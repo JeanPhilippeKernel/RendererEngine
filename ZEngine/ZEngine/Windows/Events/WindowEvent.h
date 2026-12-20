@@ -1,9 +1,36 @@
 #pragma once
 #include <ZEngine/Core/CoreEvent.h>
 #include <fmt/format.h>
+#include <span>
 
 namespace ZEngine::Windows::Events
 {
+    struct WindowFilesDroppedEvent final : Core::CoreEvent
+    {
+        // The window backend owns these paths until synchronous dispatch returns.
+        WindowFilesDroppedEvent(std::span<cstring const> paths, double x, double y) : Paths(paths), X(x), Y(y) {}
+
+        Core::EventType GetType() const override
+        {
+            return GetStaticType();
+        }
+        int GetCategory() const override
+        {
+            return GetStaticCategory();
+        }
+        std::string ToString() const override
+        {
+            return "WindowFilesDroppedEvent";
+        }
+
+        EVENT_TYPE(WindowFilesDropped)
+        EVENT_CATEGORY(Input)
+
+        std::span<cstring const> Paths = {};
+        double                   X     = 0.0;
+        double                   Y     = 0.0;
+    };
+
     class WindowFocusLostEvent : public Core::CoreEvent
     {
     public:

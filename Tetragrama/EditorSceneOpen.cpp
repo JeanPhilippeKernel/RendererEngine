@@ -398,6 +398,7 @@ namespace Tetragrama
         {
             return;
         }
+        FinishFloatingDockHosts();
         m_play_capture.ShutdownAfterReadersJoined();
         if (ContentBrowser)
         {

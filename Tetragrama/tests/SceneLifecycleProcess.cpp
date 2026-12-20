@@ -85,9 +85,8 @@ namespace
             }
             if (CurrentWindow)
             {
-                // ZUILayer installs this callback directly, bypassing events.
-                // Do not let a trackpad scroll change the fixed fixture either.
-                glfwSetScrollCallback(static_cast<GLFWwindow*>(CurrentWindow->GetNativeWindow()), nullptr);
+                // Do not let a trackpad scroll change the fixed fixture.
+                glfwSetScrollCallback(CurrentWindow->GetNativeWindow(), nullptr);
             }
         }
 

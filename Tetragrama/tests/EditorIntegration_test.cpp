@@ -449,7 +449,7 @@ protected:
         ASSERT_FALSE(HasFatalFailure());
         pipeline         = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
         pipeline->ZUICtx = &ctx;
-        pipeline->OverlayBuildAvailable.value.store(false);
+        pipeline->OverlayMailbox.BuildAvailable.value.store(false);
         editor->RenderPipeline = pipeline.get();
         layer.Initialize(&memory.MainArena, editor.get());
         editor->ZUIUILayer = &layer;
@@ -722,7 +722,7 @@ TEST_F(EditorHistoryInputTest, DistinctUndoPressesAreQueuedInOrderWithoutAnOverl
     EXPECT_EQ(editor->Session.History().UndoCount(), 0u);
     EXPECT_EQ(editor->Session.History().RedoCount(), 2u);
     EXPECT_EQ(memory.MainArena.m_current_offset, offset);
-    EXPECT_FALSE(pipeline->OverlayBuildAvailable.value.load());
+    EXPECT_FALSE(pipeline->OverlayMailbox.BuildAvailable.value.load());
 }
 
 TEST_F(EditorHistoryInputTest, UndoThenRedoBeforeAnUpdateReturnsToTheSavedCheckpoint)
@@ -1092,8 +1092,8 @@ TEST_F(EditorHistoryInputTest, PendingPopupRetiresAllNativeModeEdgesWithoutPubli
     EXPECT_EQ(ctx.PopupStackSize, 0u);
     EXPECT_EQ(ctx.FrameIndex, frame);
     EXPECT_EQ(editor->Session.GizmoSettings().Revision, revision);
-    ZEngine::Applications::OverlayPayload* overlay = nullptr;
-    uint32_t                               slot    = 0;
+    ZEngine::Applications::OverlayPayloadPtr overlay = nullptr;
+    uint32_t                                 slot    = 0;
     EXPECT_FALSE(pipeline->BeginOverlayWrite(overlay, slot));
     ZUIClosePopup(&ctx);
     for (uint32_t update = 0; update < 16; ++update)
@@ -1171,7 +1171,7 @@ TEST_F(EditorIntegrationTest, BackpressuredModeTransitionCancelsPreviewAndReleas
 {
     auto pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
     pipeline->ZUICtx = &ctx;
-    pipeline->OverlayBuildAvailable.value.store(false);
+    pipeline->OverlayMailbox.BuildAvailable.value.store(false);
     editor->RenderPipeline = pipeline.get();
     ctx.ViewportInputKey = ctx.HotKey = 42;
     ASSERT_TRUE(editor->Session.BeginMutationPhase());
@@ -1183,8 +1183,8 @@ TEST_F(EditorIntegrationTest, BackpressuredModeTransitionCancelsPreviewAndReleas
     editor->Session.EndMutationPhase();
     ctx.InteractionCapture = {true, true};
     ASSERT_TRUE(editor->ProcessGizmoShortcut(&ctx, ZUIKey::W));
-    ZEngine::Applications::OverlayPayload* overlay = nullptr;
-    uint32_t                               slot    = 0;
+    ZEngine::Applications::OverlayPayloadPtr overlay = nullptr;
+    uint32_t                                 slot    = 0;
     EXPECT_FALSE(pipeline->BeginOverlayWrite(overlay, slot));
     editor->UpdateSessionInput(&ctx, true);
     EXPECT_FALSE(editor->Session.Active());
@@ -1318,7 +1318,7 @@ TEST_F(EditorIntegrationTest, BackpressuredOverlayDoesNotDelayCancellationOrCame
 
     auto pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
     pipeline->ZUICtx = &ctx;
-    pipeline->OverlayBuildAvailable.value.store(false);
+    pipeline->OverlayMailbox.BuildAvailable.value.store(false);
     editor->RenderPipeline   = pipeline.get();
     editor->CameraController = &camera;
     ctx.ViewportInputKey = ctx.HotKey = 42;
@@ -1332,8 +1332,8 @@ TEST_F(EditorIntegrationTest, BackpressuredOverlayDoesNotDelayCancellationOrCame
 
     for (uint32_t update = 0; update < 3; ++update)
     {
-        ZEngine::Applications::OverlayPayload* overlay = nullptr;
-        uint32_t                               slot    = 0;
+        ZEngine::Applications::OverlayPayloadPtr overlay = nullptr;
+        uint32_t                                 slot    = 0;
         EXPECT_FALSE(pipeline->BeginOverlayWrite(overlay, slot));
         editor->Update(1.f / 60.f);
         EXPECT_TRUE(camera.Used.Pointer);
@@ -1355,7 +1355,7 @@ TEST_F(EditorIntegrationTest, BackpressuredNumericControlPreviewsAndCommitsTheFi
 {
     auto pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
     pipeline->ZUICtx = &ctx;
-    pipeline->OverlayBuildAvailable.value.store(false);
+    pipeline->OverlayMailbox.BuildAvailable.value.store(false);
     editor->RenderPipeline = pipeline.get();
     ctx.ActiveKey          = 42;
     ctx.MouseDown[0]       = true;
@@ -1389,7 +1389,7 @@ TEST_F(EditorIntegrationTest, EscapeDiscardsPendingNumericPressAndPreventsRetain
 {
     auto pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
     pipeline->ZUICtx = &ctx;
-    pipeline->OverlayBuildAvailable.value.store(false);
+    pipeline->OverlayMailbox.BuildAvailable.value.store(false);
     editor->RenderPipeline = pipeline.get();
     ctx.ActiveKey          = 42;
     ctx.MouseDown[0] = ctx.MousePressed[0] = true;
@@ -1562,7 +1562,7 @@ namespace
             ZUIContextInit(&ctx, &memory.MainArena, ZKilo(128), ZKilo(64), 64, 32);
             pipeline         = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
             pipeline->ZUICtx = &ctx;
-            pipeline->OverlayBuildAvailable.value.store(false);
+            pipeline->OverlayMailbox.BuildAvailable.value.store(false);
             editor->RenderPipeline   = pipeline.get();
             editor->CameraController = &camera;
             editor->State            = &state;
@@ -1898,7 +1898,7 @@ protected:
         EXPECT_EQ(ctx.ActiveKey, 0u);
         EXPECT_EQ(ctx.FrameIndex, ui_frame);
         EXPECT_EQ(ctx.FrameArena.m_current_offset, bytes);
-        EXPECT_FALSE(pipeline->OverlayBuildAvailable.value.load());
+        EXPECT_FALSE(pipeline->OverlayMailbox.BuildAvailable.value.load());
         if (!GetParam())
         {
             ZUIFeedMouseButton(&ctx, 0, false);
@@ -2069,8 +2069,8 @@ TEST_F(EditorGizmoIntegrationTest, RetainedHandleCapturesBeforeCameraUpdateWithN
     ctx.AltDown         = true;
     for (uint32_t update = 0; update < 10; ++update)
     {
-        ZEngine::Applications::OverlayPayload* overlay = nullptr;
-        uint32_t                               slot    = 0;
+        ZEngine::Applications::OverlayPayloadPtr overlay = nullptr;
+        uint32_t                                 slot    = 0;
         ASSERT_FALSE(pipeline->BeginOverlayWrite(overlay, slot));
         editor->Update(1.f / 60.f);
         EXPECT_EQ(editor->GizmoViewport.Hovered(), Gizmo::Handle::TranslateView);
@@ -2478,9 +2478,9 @@ TEST_F(EditorGizmoIntegrationTest, MovingFlyAndOrbitCamerasPublishCoherentGizmos
     };
     camera.AdvanceCamera = true;
     pipeline->InitializeFrameStorage(&memory.MainArena, 1);
-    pipeline->OverlayBuildAvailable.value.store(true);
-    OverlayPayload* overlay = nullptr;
-    uint32_t        slot    = 0;
+    pipeline->OverlayMailbox.BuildAvailable.value.store(true);
+    OverlayPayloadPtr overlay = nullptr;
+    uint32_t          slot    = 0;
     ASSERT_TRUE(pipeline->BeginOverlayWrite(overlay, slot));
     pipeline->PublishOverlay(slot);
     ASSERT_FALSE(pipeline->BeginOverlayWrite(overlay, slot));
@@ -2791,7 +2791,9 @@ TEST_F(EditorGizmoIntegrationTest, ResizeAndMinimizeRetireLayoutUntilItIsRebound
         editor->ProcessEvent(*event);
         EXPECT_FALSE(editor->GizmoViewport.Bound(&ctx));
         editor->Update(1.f / 60.f);
-        EXPECT_FALSE(camera.Used.Pointer);
+        const bool minimized = event->GetType() == ZEngine::Core::EventType::WindowMinimized;
+        EXPECT_EQ(camera.Used.Pointer, minimized);
+        EXPECT_EQ(camera.Used.Keyboard, minimized);
         EXPECT_EQ(editor->GizmoViewport.Hits().Count, 0u);
         BindUI();
     }

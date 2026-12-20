@@ -1,0 +1,23 @@
+--- a/src/wl_window.c
++++ b/src/wl_window.c
+@@ -2202,6 +2202,8 @@
+                 _glfw.wl.dragOffer = offer;
+                 _glfw.wl.dragFocus = window;
+                 _glfw.wl.dragSerial = serial;
++                window->wl.cursorPosX = wl_fixed_to_double(x);
++                window->wl.cursorPosY = wl_fixed_to_double(y);
+
+                 wl_data_offer_accept(offer, serial, "text/uri-list");
+             }
+@@ -2235,6 +2237,11 @@
+                                    wl_fixed_t x,
+                                    wl_fixed_t y)
+ {
++    if (_glfw.wl.dragFocus)
++    {
++        _glfw.wl.dragFocus->wl.cursorPosX = wl_fixed_to_double(x);
++        _glfw.wl.dragFocus->wl.cursorPosY = wl_fixed_to_double(y);
++    }
+ }
+
+ static void dataDeviceHandleDrop(void* userData,

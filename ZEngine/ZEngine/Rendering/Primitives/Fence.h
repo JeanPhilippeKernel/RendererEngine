@@ -18,8 +18,18 @@ namespace ZEngine::Rendering::Primitives
 
     struct Fence
     {
+        Fence() = default;
         Fence(Hardwares::VulkanDevice* const device, bool as_signaled = false);
         ~Fence();
+        Fence(const Fence&)                              = delete;
+        Fence&                   operator=(const Fence&) = delete;
+
+        // Used by subsystems that retire their own GPU work before releasing the fence.
+        [[nodiscard]] VkResult   Initialize(VkDevice device, bool as_signaled = false);
+        [[nodiscard]] VkResult   GetStatus() const;
+        [[nodiscard]] VkResult   WaitResult(uint64_t timeout) const;
+        [[nodiscard]] VkResult   TryReset();
+        void                     Release();
 
         Hardwares::VulkanDevice* Device = nullptr;
         bool                     IsSignaled();
@@ -33,6 +43,7 @@ namespace ZEngine::Rendering::Primitives
         VkFence                  GetHandle() const;
 
     private:
+        VkDevice   m_device = VK_NULL_HANDLE;
         FenceState m_fence_state{FenceState::Idle};
         VkFence    m_handle{VK_NULL_HANDLE};
         uint64_t   m_retirement_reservation = 0;

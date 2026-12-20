@@ -197,7 +197,15 @@ namespace ZEngine::Rendering::Renderers
         // updates both pointers to the active frame's views before Execute(),
         // which is when RenderGraph stamps its runtime barriers.
         RenderGraph->ImportBuffer(RendererBufferName::CullingInput, &RenderSceneData->CullingInputBuffers[0]);
-        RenderGraph->ImportBuffer(RendererBufferName::CulledIndirect, &RenderSceneData->CulledIndirectBuffers[0]);
+        // The graphics queue can reuse a GPU-written slot after previous
+        // culling and indirect draws. The first compute write must cover both.
+        RenderGraph->ImportBuffer(
+            RendererBufferName::CulledIndirect,
+            &RenderSceneData->CulledIndirectBuffers[0],
+            {
+            .Stage  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+            .Access = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+            });
         ZENGINE_VALIDATE_ASSERT(Device->RRM != nullptr, "Graphic renderer requires a render resource manager")
         auto* const rrm                  = static_cast<Rendering::RenderResourceManager*>(Device->RRM);
         const auto  fallback_environment = rrm->GetOrCreateFallbackCubemap();

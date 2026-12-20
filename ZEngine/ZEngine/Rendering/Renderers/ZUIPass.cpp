@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::UI;
@@ -24,21 +25,68 @@ namespace ZEngine::Rendering::Renderers
 
     VkRect2D ZUIRenderPayload::GetScissorRect(const UI::ZUIDrawListCmd& cmd, VkExtent2D render_extent) const
     {
-        if (!(Scale[0] > 0.f) || !(Scale[1] > 0.f) || !(cmd.ClipW > 0.f) || !(cmd.ClipH > 0.f))
+        if (!(Scale[0] > 0.f) || !(Scale[1] > 0.f) || !(cmd.ClipW > 0.f) || !(cmd.ClipH > 0.f) || !std::isfinite(Scale[0]) || !std::isfinite(Scale[1]) || !std::isfinite(cmd.ClipX) || !std::isfinite(cmd.ClipY) || !std::isfinite(cmd.ClipW) || !std::isfinite(cmd.ClipH) || render_extent.width > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) || render_extent.height > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
+        {
             return {};
+        }
 
-        const float scale_x = 0.5f * (float) render_extent.width * Scale[0];
-        const float scale_y = 0.5f * (float) render_extent.height * Scale[1];
+        const float scale_x = 0.5f * static_cast<float>(render_extent.width) * Scale[0];
+        const float scale_y = 0.5f * static_cast<float>(render_extent.height) * Scale[1];
+        if (!(scale_x > 0.f) || !(scale_y > 0.f) || !std::isfinite(scale_x) || !std::isfinite(scale_y))
+        {
+            return {};
+        }
         // Round outward and clamp both endpoints before converting to unsigned
         // extents. This also handles partially off-screen and empty clip regions.
-        const float x0      = std::clamp(floorf(cmd.ClipX * scale_x), 0.f, (float) render_extent.width);
-        const float y0      = std::clamp(floorf(cmd.ClipY * scale_y), 0.f, (float) render_extent.height);
-        const float x1      = std::clamp(ceilf((cmd.ClipX + cmd.ClipW) * scale_x), x0, (float) render_extent.width);
-        const float y1      = std::clamp(ceilf((cmd.ClipY + cmd.ClipH) * scale_y), y0, (float) render_extent.height);
+        const double x0 = std::clamp(static_cast<double>(std::floor(cmd.ClipX * scale_x)), 0.0, static_cast<double>(render_extent.width));
+        const double y0 = std::clamp(static_cast<double>(std::floor(cmd.ClipY * scale_y)), 0.0, static_cast<double>(render_extent.height));
+        const double x1 = std::clamp(static_cast<double>(std::ceil((cmd.ClipX + cmd.ClipW) * scale_x)), x0, static_cast<double>(render_extent.width));
+        const double y1 = std::clamp(static_cast<double>(std::ceil((cmd.ClipY + cmd.ClipH) * scale_y)), y0, static_cast<double>(render_extent.height));
         return {
             {        (int32_t) x0,         (int32_t) y0},
             {(uint32_t) (x1 - x0), (uint32_t) (y1 - y0)}
         };
+    }
+
+    uint32_t ZUIRenderPayload::VisitDrawBatches(VkExtent2D render_extent, uint32_t uploaded_index_count, ZUIDrawBatchFn emit, void* context) const
+    {
+        if (!emit || (!Cmds && CmdCount) || !(Scale[0] > 0.f) || !(Scale[1] > 0.f) || !std::isfinite(Scale[0]) || !std::isfinite(Scale[1]) || !std::isfinite(Translate[0]) || !std::isfinite(Translate[1]))
+        {
+            return 0;
+        }
+        ZUIDrawBatch batch      = {};
+        batch.Push.Scale[0]     = Scale[0];
+        batch.Push.Scale[1]     = Scale[1];
+        batch.Push.Translate[0] = Translate[0];
+        batch.Push.Translate[1] = Translate[1];
+        batch.Push.FbScale[0]   = 0.5f * static_cast<float>(render_extent.width) * Scale[0];
+        batch.Push.FbScale[1]   = 0.5f * static_cast<float>(render_extent.height) * Scale[1];
+        if (!std::isfinite(batch.Push.FbScale[0]) || !std::isfinite(batch.Push.FbScale[1]))
+        {
+            return 0;
+        }
+        uint32_t emitted = 0;
+        for (uint32_t index = 0; index < CmdCount; ++index)
+        {
+            const auto& cmd = Cmds[index];
+            if (cmd.ElemCount == 0 || cmd.IdxOffset > uploaded_index_count || cmd.ElemCount > uploaded_index_count - cmd.IdxOffset)
+            {
+                continue;
+            }
+            batch.Scissor = GetScissorRect(cmd, render_extent);
+            if (batch.Scissor.extent.width == 0 || batch.Scissor.extent.height == 0)
+            {
+                continue;
+            }
+            batch.Push.TexIdx     = cmd.TexIdx;
+            batch.Push.Shadow     = cmd.Shadow;
+            batch.Push.ColorField = cmd.ColorField;
+            batch.IndexOffset     = cmd.IdxOffset;
+            batch.IndexCount      = cmd.ElemCount;
+            emit(context, batch);
+            ++emitted;
+        }
+        return emitted;
     }
 
     // Initialize / Deinitialize
@@ -103,8 +151,12 @@ namespace ZEngine::Rendering::Renderers
         m_payload = payload;
     }
 
-    bool ZUIPass::Register(Hardwares::VulkanDevicePtr const /*device*/, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
+    bool ZUIPass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
+        if (device && device->SwapchainPtr && device->SwapchainPtr->IsRenderingWithoutImage())
+        {
+            return false;
+        }
         ZENGINE_VALIDATE_ASSERT(res_builder != nullptr, "ZUI pass requires a render graph resource builder")
         res_builder->ReadTexture(RendererResourceName::FrameColorRenderTargetName);
         // Dynamic Project View images share the bindless array with the atlas.
@@ -113,8 +165,11 @@ namespace ZEngine::Rendering::Renderers
         res_builder->ReadBindless();
         res_builder->WriteSwapchain();
 
-        m_vtx_upload = 0;
-        m_idx_upload = 0;
+        // Record against the same graph frame that selected the upload buffers.
+        // A different window's current swapchain frame is not this pass's frame.
+        m_frame_index = frame_context.FrameIndex;
+        m_vtx_upload  = 0;
+        m_idx_upload  = 0;
         if (!m_payload || m_payload->VtxCount == 0 || m_payload->CmdCount == 0)
             return true;
 
@@ -126,7 +181,7 @@ namespace ZEngine::Rendering::Renderers
         static constexpr uint32_t kIdxCap = IndexCapacity;
         m_vtx_upload                      = m_payload->VtxCount > kVtxCap ? kVtxCap : m_payload->VtxCount;
         m_idx_upload                      = m_payload->IdxCount > kIdxCap ? kIdxCap : m_payload->IdxCount;
-        const uint32_t frame_buffer_index = frame_context.FrameIndex % FRAMES_IN_FLIGHT;
+        const uint32_t frame_buffer_index = m_frame_index % FRAMES_IN_FLIGHT;
         rrm->UpdateBuffer(VtxBHandles[frame_buffer_index], m_payload->Vtx, m_vtx_upload * sizeof(ZUIDrawVtx));
         rrm->UpdateBuffer(IdxBHandles[frame_buffer_index], m_payload->Idx, m_idx_upload * sizeof(uint16_t));
         return true;
@@ -204,7 +259,7 @@ namespace ZEngine::Rendering::Renderers
         float    wv              = ctx->Atlas ? ctx->Atlas->WhiteV : 0.f;
 
         // Init draw list into payload_arena
-        ZUIDrawListInit(&ctx->DrawList, payload_arena, kMaxVtx, kMaxIdx, wu, wv, atlas_idx);
+        ZUIDrawListInit(&ctx->DrawList, payload_arena, kMaxVtx, kMaxIdx, wu, wv, atlas_idx, ctx->Atlas ? ctx->Atlas->Handle.Generation : 0, ctx->Atlas && ctx->Atlas->Handle.Valid());
         // One framebuffer pixel of coverage at native, Retina and fractional DPI.
         ctx->DrawList.FringeScale = std::isfinite(ctx->UIScale) && ctx->UIScale > 0.f ? 1.f / ctx->UIScale : 1.f;
         ZUIDrawListPushClipRect(&ctx->DrawList, 0.f, 0.f, screen_w, screen_h, false);
@@ -341,7 +396,7 @@ namespace ZEngine::Rendering::Renderers
 
                 if (box->TextureIndex != 0xFFFFFFFFu)
                 {
-                    ZUIDrawListAddImage(&ctx->DrawList, box->TextureIndex, bx0, by0, bx1, by1, 0.f, box->TextureFlipV ? 1.f : 0.f, 1.f, box->TextureFlipV ? 0.f : 1.f, ZUIPackColor(1.f, 1.f, 1.f, 1.f));
+                    ZUIDrawListAddImage(&ctx->DrawList, box->TextureIndex, bx0, by0, bx1, by1, 0.f, box->TextureFlipV ? 1.f : 0.f, 1.f, box->TextureFlipV ? 0.f : 1.f, ZUIPackColor(1.f, 1.f, 1.f, 1.f), box->TextureGeneration, box->TextureIdentityKnown);
                 }
                 else if (all_same)
                 {
@@ -406,16 +461,17 @@ namespace ZEngine::Rendering::Renderers
 
                 uint32_t text_col = ZUIPackColor(box->TextColor);
 
-                for (uint32_t ci = 0; ci < box->Label.Len; ++ci)
+                for (uint32_t ci = 0; ci < box->Label.Len;)
                 {
-                    uint32_t cp  = (uint8_t) box->Label.Ptr[ci];
-                    uint32_t idx = cp - font->FirstCodepoint;
-                    if (cp < font->FirstCodepoint || idx >= font->GlyphCount)
+                    uint32_t    consumed  = 0;
+                    const auto* glyph     = ZUIReadTextGlyph(*font, box->Label.Ptr + ci, box->Label.Len - ci, consumed);
+                    ci                   += consumed;
+                    if (!glyph)
                     {
                         continue;
                     }
 
-                    const ZUIGlyph& g   = font->Glyphs[idx];
+                    const ZUIGlyph& g   = *glyph;
                     float           gx0 = cx + g.OffsetX * fs;
                     float           gy0 = baseline + g.OffsetY * fs;
                     float           gx1 = gx0 + g.Width * fs;
@@ -424,7 +480,7 @@ namespace ZEngine::Rendering::Renderers
                     // Pass raw subpixel coords — OversampleH=3 atlas has sub-pixel columns
                     // that the GPU bilinear filter selects. floorf() here wastes the entire
                     // oversampling benefit (matched against ImGui RenderText lines 5940-5943).
-                    ZUIDrawListAddImage(&ctx->DrawList, atlas_idx, gx0, gy0, gx1, gy1, g.U0, g.V0, g.U1, g.V1, text_col);
+                    ZUIDrawListAddImage(&ctx->DrawList, atlas_idx, gx0, gy0, gx1, gy1, g.U0, g.V0, g.U1, g.V1, text_col, ctx->DrawList.AtlasGeneration, ctx->DrawList.AtlasIdentityKnown);
                     cx += g.AdvanceX * fs;
                 }
             }
@@ -450,7 +506,7 @@ namespace ZEngine::Rendering::Renderers
                 const float     baseline = (by0 + by1) * 0.5f + (icon_font->Ascent + icon_font->Descent) * 0.5f * sc;
                 const float     gx0      = pen_x + g.OffsetX * sc;
                 const float     gy0      = baseline + g.OffsetY * sc;
-                ZUIDrawListAddImage(&ctx->DrawList, atlas_idx, gx0, gy0, gx0 + g.Width * sc, gy0 + g.Height * sc, g.U0, g.V0, g.U1, g.V1, ZUIPackColor(box->TextColor));
+                ZUIDrawListAddImage(&ctx->DrawList, atlas_idx, gx0, gy0, gx0 + g.Width * sc, gy0 + g.Height * sc, g.U0, g.V0, g.U1, g.V1, ZUIPackColor(box->TextColor), ctx->DrawList.AtlasGeneration, ctx->DrawList.AtlasIdentityKnown);
             }
 
             // Checkmark (✓ polyline stroke)
@@ -887,13 +943,13 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->EndRenderPass();
     }
 
-    bool ZUIPass::RecordDraw(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
+    bool ZUIPass::RecordDraw(Hardwares::VulkanDevicePtr const /*device*/, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!m_payload || m_vtx_upload == 0 || m_idx_upload == 0)
             return false;
 
         const ZUIRenderPayload& payload     = *m_payload;
-        const uint32_t          frame_index = device->SwapchainPtr->CurrentFrame->Index;
+        const uint32_t          frame_index = m_frame_index;
         const uint32_t          fi          = frame_index % FRAMES_IN_FLIGHT;
         {
             auto*            gp            = static_cast<RenderPasses::GraphicPass*>(pass);
@@ -903,39 +959,21 @@ namespace ZEngine::Rendering::Renderers
             command_buffer->BindVertexBuffer(VtxBHandles[fi]);
             command_buffer->BindIndexBuffer(IdxBHandles[fi], VK_INDEX_TYPE_UINT16);
 
-            ZUIDrawPushConstant pc = {};
-            pc.Scale[0]            = payload.Scale[0];
-            pc.Scale[1]            = payload.Scale[1];
-            pc.Translate[0]        = payload.Translate[0];
-            pc.Translate[1]        = payload.Translate[1];
-            pc.FbScale[0]          = 0.5f * (float) render_extent.width * payload.Scale[0];
-            pc.FbScale[1]          = 0.5f * (float) render_extent.height * payload.Scale[1];
-
-            for (uint32_t i = 0; i < payload.CmdCount; ++i)
+            struct DrawContext
             {
-                const ZUIDrawListCmd& cmd = payload.Cmds[i];
-                if (cmd.ElemCount == 0)
-                {
-                    continue;
-                }
-                // Skip commands that reference indices beyond the clamped upload range
-                if (cmd.IdxOffset + cmd.ElemCount > m_idx_upload)
-                {
-                    continue;
-                }
+                Hardwares::CommandBufferPtr Command    = nullptr;
+                uint32_t                    FrameIndex = 0;
 
-                const VkRect2D scissor = payload.GetScissorRect(cmd, render_extent);
-                if (scissor.extent.width == 0 || scissor.extent.height == 0)
-                    continue;
-                command_buffer->SetScissor(scissor.extent.width, scissor.extent.height, scissor.offset.x, scissor.offset.y);
-                pc.TexIdx     = cmd.TexIdx;
-                pc.Shadow     = cmd.Shadow;
-                pc.ColorField = cmd.ColorField;
-
-                command_buffer->PushConstants(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ZUIDrawPushConstant), &pc);
-                command_buffer->BindDescriptorSets(frame_index);
-                command_buffer->DrawIndexed(cmd.ElemCount, 1, cmd.IdxOffset, 0, 0);
-            }
+                static void                 Emit(void* context, const ZUIDrawBatch& batch)
+                {
+                    auto& draw = *static_cast<DrawContext*>(context);
+                    draw.Command->SetScissor(batch.Scissor.extent.width, batch.Scissor.extent.height, batch.Scissor.offset.x, batch.Scissor.offset.y);
+                    draw.Command->PushConstants(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ZUIDrawPushConstant), &batch.Push);
+                    draw.Command->BindDescriptorSets(draw.FrameIndex);
+                    draw.Command->DrawIndexed(batch.IndexCount, 1, batch.IndexOffset, 0, 0);
+                }
+            } draw_context = {.Command = command_buffer, .FrameIndex = frame_index};
+            payload.VisitDrawBatches(render_extent, m_idx_upload, &DrawContext::Emit, &draw_context);
         }
         return true;
     }

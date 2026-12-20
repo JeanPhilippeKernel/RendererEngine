@@ -1,5 +1,7 @@
 # ZUI — Floating Windows and Docking
 
+> **Status note:** This older sketch covers floating panels inside a single editor window. The [ZUI native detachable windows](zui-native-detachable-windows.md) design describes the current v6 workspace layout and multi-window renderer.
+
 **Status:** Planning
 **Branch target:** `feature/zui-floating-dock`
 **Priority:** P2 — Major editor UX improvement

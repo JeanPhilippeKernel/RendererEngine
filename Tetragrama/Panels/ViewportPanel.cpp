@@ -1,8 +1,6 @@
 #include <Tetragrama/Editor.h>
-#include <Tetragrama/Panels/PanelHelpers.h>
 #include <Tetragrama/Panels/ViewportPanel.h>
 #include <ZEngine/Applications/AppRenderPipeline.h>
-#include <ZEngine/Core/VFS/VFSPath.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Rendering/Renderers/GraphicRenderer.h>
@@ -13,7 +11,6 @@
 
 using namespace ZEngine::UI;
 using namespace ZEngine::Helpers;
-using namespace ZEngine::Core::VFS;
 
 namespace Tetragrama::Panels
 {
@@ -200,7 +197,7 @@ namespace Tetragrama::Panels
             return;
         }
 
-        m_scene_texture                 = app->RenderPipeline->SceneRenderer->GetFrameOutput();
+        m_scene_texture                 = app->IsDetachedViewportContext(ctx) ? app->RenderPipeline->GetAuxiliaryViewportTexture() : app->RenderPipeline->SceneRenderer->GetFrameOutput();
 
         float sw                        = rect[2] - rect[0];
         float sh                        = rect[3] - rect[1];
@@ -210,13 +207,15 @@ namespace Tetragrama::Panels
         ZUIBox* bg                      = ZUIBeginColumn(ctx, "##vp_bg", ZFill(), ZFill());
         bg->Flags                       = bg->Flags | ZUI_DrawBackground;
         ZUIBoxSetColorArr(bg, kDarkBg);
-        bg->EdgeSoftness  = 0.f;
+        bg->EdgeSoftness          = 0.f;
 
         // Scene image — fills the column, drag-drop target
-        ZUIBox* img       = ZUIPushBox(ctx, "##vp_img", 8, ZUI_DrawBackground | ZUI_Clickable | ZUI_NoKeyboardFocus);
-        img->Size[0]      = ZFill();
-        img->Size[1]      = ZFill();
-        img->TextureIndex = m_scene_texture.Valid() ? (uint32_t) m_scene_texture.Index : 0xFFFFFFFFu;
+        ZUIBox* img               = ZUIPushBox(ctx, "##vp_img", 8, ZUI_DrawBackground | ZUI_Clickable | ZUI_NoKeyboardFocus);
+        img->Size[0]              = ZFill();
+        img->Size[1]              = ZFill();
+        img->TextureIndex         = m_scene_texture.Valid() ? (uint32_t) m_scene_texture.Index : 0xFFFFFFFFu;
+        img->TextureGeneration    = m_scene_texture.Generation;
+        img->TextureIdentityKnown = m_scene_texture.Valid();
         ZUIBoxSetColor(img, 1.f, 1.f, 1.f, m_scene_texture.Valid() ? 1.f : 0.f);
         ctx->ViewportInputKey   = img->Key;
         // Read-only scenes remain selectable. Authoring tools add their own
@@ -254,50 +253,20 @@ namespace Tetragrama::Panels
         ZUIPopBox(ctx);
 
         // Keep ViewportHovered for ZUI-level concerns (drag-drop, scroll routing).
-        ctx->ViewportHovered             = (img_sig.Flags & ZUI_SignalHovered) != 0;
+        ctx->ViewportHovered              = (img_sig.Flags & ZUI_SignalHovered) != 0;
 
-        // Drag-drop: accept scene files and raw mesh formats
-        char               drop_buf[512] = {};
-        ZUIDragPayloadKind drop_kind     = ZUIDragPayloadKind::Opaque;
-        if (ZUIAcceptDrop(ctx, img, drop_buf, (uint32_t) sizeof(drop_buf), &drop_kind) && drop_kind != ZUIDragPayloadKind::Opaque && secure_strlen(drop_buf) > 0)
+        char               drop_path[512] = {};
+        ZUIDragPayloadKind drop_kind      = ZUIDragPayloadKind::Opaque;
+        if (ZUIAcceptDrop(ctx, img, drop_path, sizeof(drop_path), &drop_kind))
         {
-            const auto parsed        = ZEngine::Core::VFS::VFSPath::Parse(drop_buf);
-            const auto ext           = parsed.Succeeded() ? parsed.Value().Extension() : ZEngine::Core::VFS::VFSPathComponent{};
-            char       extension[12] = {};
-            if (ext.Length < sizeof(extension))
-            {
-                for (size_t i = 0; i < ext.Length; ++i)
-                {
-                    extension[i] = ext.Data[i] >= 'A' && ext.Data[i] <= 'Z' ? ext.Data[i] + ('a' - 'A') : ext.Data[i];
-                }
-            }
-            // Cooked assets are loaded through the VFS; native files are only accepted by importers.
-            if (drop_kind == ZUIDragPayloadKind::VFSPath && ZEngine::Helpers::secure_strcmp(extension, ".zescene") == 0)
-            {
-                (void) app->RequestSceneOpen(parsed.Value(), app->Session.SceneEpoch());
-            }
-            else if (drop_kind == ZUIDragPayloadKind::VFSPath && ZEngine::Helpers::secure_strcmp(extension, ".zemesh") == 0)
-            {
-                (void) app->RequestMeshDrop(parsed.Value(), app->Session.SceneEpoch());
-            }
-            else if (app->Configuration && (ZEngine::Helpers::secure_strcmp(extension, ".glb") == 0 || ZEngine::Helpers::secure_strcmp(extension, ".gltf") == 0 || ZEngine::Helpers::secure_strcmp(extension, ".fbx") == 0 || ZEngine::Helpers::secure_strcmp(extension, ".obj") == 0))
-            {
-                auto* eng = ZEngine::Engine::GetContext();
-                if (ResolveDroppedFile(drop_buf, drop_kind, app->Configuration->WorkingSpacePath.c_str(), eng ? eng->EngineAssetsNativeRoot : nullptr, app->Configuration->PendingImportPath, sizeof(app->Configuration->PendingImportPath)))
-                {
-                    const auto name = parsed.Value().Filename();
-                    secure_strncpy(app->Configuration->PendingImportName, sizeof(app->Configuration->PendingImportName), name.Data, name.Length < sizeof(app->Configuration->PendingImportName) ? name.Length : sizeof(app->Configuration->PendingImportName) - 1);
-                    app->Configuration->ShowImporter       = true;
-                    app->Configuration->PendingImportEpoch = app->Session.SceneEpoch();
-                    app->Configuration->FocusImporter      = true;
-                }
-            }
+            app->HandleViewportDrop(drop_path, drop_kind);
         }
 
-        // Resize: emit a resize request whenever the docked area changes
+        // The scene uses the retained frame state during native live resize.
+        // Queue the final extent when normal UI production resumes.
         const uint32_t requested_width  = static_cast<uint32_t>(sw);
         const uint32_t requested_height = static_cast<uint32_t>(sh);
-        if (requested_width > 0 && requested_height > 0 && (requested_width != m_last_w || requested_height != m_last_h) && app->State)
+        if (requested_width > 0 && requested_height > 0 && (requested_width != m_last_w || requested_height != m_last_h) && app->State && !app->IsDetachedViewportLiveResize(ctx))
         {
             if (app->State->RenderTargetResizeRequests.push({.Width = requested_width, .Height = requested_height}))
             {
@@ -310,7 +279,7 @@ namespace Tetragrama::Panels
         // scene info bottom-left, performance readout bottom-right.
         {
             ZUIBox* top      = ZUIBeginRow(ctx, "##vp_top", ZPx(sw - 16.f), ZPx(26.f));
-            top->Flags       = top->Flags | ZUI_FloatX | ZUI_FloatY;
+            top->Flags       = top->Flags | ZUI_FloatX | ZUI_FloatY | ZUI_BlockDrop;
             top->FloatPos[0] = 8.f;
             top->FloatPos[1] = 8.f;
             top->MainAlign   = ZUIAlign::SpaceBetween;

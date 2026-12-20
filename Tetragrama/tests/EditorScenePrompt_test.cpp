@@ -5,6 +5,7 @@
 #include <ZEngine/UI/ZUIInput.h>
 #include <ZEngine/UI/ZUITokens.h>
 #include <ZEngine/UI/ZUIWidgets.h>
+#include <ZEngine/Windows/GameWindow.h>
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -67,7 +68,7 @@ protected:
         engine->Scene         = &world;
         pipeline              = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
         pipeline->ZUICtx      = &ctx;
-        pipeline->OverlayBuildAvailable.value.store(false);
+        pipeline->OverlayMailbox.BuildAvailable.value.store(false);
         editor->RenderPipeline   = pipeline.get();
         editor->CameraController = &camera;
         ZUIContextInit(&ctx, &memory.MainArena, ZMega(1), ZKilo(128), 256, 128);
@@ -228,8 +229,8 @@ TEST_F(EditorScenePromptTest, EscapeReleasesOwnedModalCaptureWithoutAnyNewOverla
     ctx.EscapePressed   = true;
     Frame();
     ASSERT_TRUE(Process());
-    ZEngine::Applications::OverlayPayload* overlay = nullptr;
-    uint32_t                               slot    = 0;
+    ZEngine::Applications::OverlayPayloadPtr overlay = nullptr;
+    uint32_t                                 slot    = 0;
     ASSERT_FALSE(pipeline->BeginOverlayWrite(overlay, slot));
     editor->Update(1.f / 60.f);
     EXPECT_FALSE(camera.Used.Pointer);
@@ -272,6 +273,42 @@ TEST_F(EditorScenePromptTest, EscapeNeverCancelsAConfirmationBehindAnotherModal)
     EXPECT_TRUE(editor->SceneChangePromptState().Visible());
     EXPECT_EQ(world.AliveCount(), 1u);
     EXPECT_TRUE(owner.IsDirty());
+}
+
+TEST_F(EditorScenePromptTest, NewSceneConsentRequestsMainWindowActivationOncePerPrompt)
+{
+    struct PromptWindow final : ZEngine::Windows::GameWindow
+    {
+        uint32_t RestoreRequests = 0;
+        bool     Minimized       = true;
+        bool     IsMinimized() const override
+        {
+            return Minimized;
+        }
+        void RequestRestore() override
+        {
+            ++RestoreRequests;
+        }
+    } window;
+
+    ASSERT_TRUE(editor->ChooseSceneChange(SceneChangeChoice::Cancel, editor->SceneChangePromptState().Serial));
+    ASSERT_TRUE(Process());
+    editor->CurrentWindow = &window;
+    EXPECT_TRUE(editor->RequestNewScene());
+    EXPECT_TRUE(Process());
+    EXPECT_TRUE(editor->SceneChangePromptState().Visible());
+    EXPECT_EQ(window.RestoreRequests, 1u);
+    EXPECT_TRUE(Process());
+    EXPECT_EQ(window.RestoreRequests, 1u);
+
+    EXPECT_TRUE(editor->ChooseSceneChange(SceneChangeChoice::Cancel, editor->SceneChangePromptState().Serial));
+    EXPECT_TRUE(Process());
+    window.Minimized = false;
+    EXPECT_TRUE(editor->RequestNewScene());
+    EXPECT_TRUE(Process());
+    EXPECT_TRUE(editor->SceneChangePromptState().Visible());
+    EXPECT_EQ(window.RestoreRequests, 2u);
+    editor->CurrentWindow = nullptr;
 }
 
 TEST_F(EditorScenePromptTest, ReplacementEpochRejectsQueuedConsentAndReleasesOwnedCapture)

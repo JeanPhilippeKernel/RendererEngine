@@ -5,28 +5,56 @@ namespace ZEngine::Rendering::Primitives
 {
     Semaphore::Semaphore(Hardwares::VulkanDevice* const device, bool is_timeline)
     {
-        IsTimeline                                      = is_timeline;
-        Device                                          = device;
-        VkSemaphoreTypeCreateInfo timeline_create_info  = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-
-        VkSemaphoreCreateInfo     semaphore_create_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        if (is_timeline)
-        {
-            timeline_create_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-            timeline_create_info.initialValue  = 0;
-            semaphore_create_info.pNext        = &timeline_create_info;
-        }
-
+        Device          = device;
         auto retirement = Device->PendingFree.Reserve();
         ZENGINE_VALIDATE_ASSERT(retirement, "No retirement capacity for semaphore")
-        ZENGINE_VALIDATE_ASSERT(vkCreateSemaphore(Device->LogicalDevice, &semaphore_create_info, nullptr, &m_handle) == VK_SUCCESS, "Failed to create Semaphore")
+        ZENGINE_VALIDATE_ASSERT(Initialize(device->LogicalDevice, is_timeline) == VK_SUCCESS, "Failed to create Semaphore")
         m_retirement_reservation = retirement.Detach();
     }
 
     Semaphore::~Semaphore()
     {
+        Release();
+    }
+
+    VkResult Semaphore::Initialize(VkDevice device, bool is_timeline)
+    {
+        if (!device || m_handle)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const VkSemaphoreTypeCreateInfo timeline = {
+            .sType         = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+        };
+        const VkSemaphoreCreateInfo info = {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            .pNext = is_timeline ? &timeline : nullptr,
+        };
+        VkSemaphore    handle = VK_NULL_HANDLE;
+        const VkResult result = vkCreateSemaphore(device, &info, nullptr, &handle);
+        if (result == VK_SUCCESS)
+        {
+            m_device   = device;
+            m_handle   = handle;
+            IsTimeline = is_timeline;
+        }
+        return result;
+    }
+
+    void Semaphore::Release()
+    {
         if (!m_handle)
         {
+            return;
+        }
+        if (!Device)
+        {
+            vkDestroySemaphore(m_device, m_handle, nullptr);
+            m_device          = VK_NULL_HANDLE;
+            m_handle          = VK_NULL_HANDLE;
+            m_semaphore_state = SemaphoreState::Idle;
+            IsTimeline        = false;
             return;
         }
 
@@ -53,7 +81,7 @@ namespace ZEngine::Rendering::Primitives
         wait_info.pSemaphores         = &m_handle;
         wait_info.pValues             = &value;
 
-        ZENGINE_VALIDATE_ASSERT(vkWaitSemaphores(Device->LogicalDevice, &wait_info, timeout) == VK_SUCCESS, "Failed to wait on Semaphore");
+        ZENGINE_VALIDATE_ASSERT(vkWaitSemaphores(m_device, &wait_info, timeout) == VK_SUCCESS, "Failed to wait on Semaphore");
     }
 
     void Semaphore::Signal(const uint64_t value)
@@ -68,7 +96,7 @@ namespace ZEngine::Rendering::Primitives
         signal_info.semaphore             = m_handle;
         signal_info.value                 = value;
 
-        ZENGINE_VALIDATE_ASSERT(vkSignalSemaphore(Device->LogicalDevice, &signal_info) == VK_SUCCESS, "Failed to signal Semaphore");
+        ZENGINE_VALIDATE_ASSERT(vkSignalSemaphore(m_device, &signal_info) == VK_SUCCESS, "Failed to signal Semaphore");
     }
 
     VkSemaphore Semaphore::GetHandle() const

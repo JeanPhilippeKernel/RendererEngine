@@ -33,40 +33,41 @@ namespace ZEngine::Applications
 
     struct GameApplication
     {
-        virtual ~GameApplication()                            = default;
+        virtual ~GameApplication()                                     = default;
 
-        bool                              EnableRenderOverlay = false;
-        cstring                           ConfigFile          = nullptr;
-        cstring                           WorkingSpacePath    = nullptr;
-        Core::VFS::IVFSBackend*           VFSBackend          = nullptr;
-        Windows::WindowConfiguration      WindowCfg           = {};
+        bool                                       EnableRenderOverlay = false;
+        cstring                                    ConfigFile          = nullptr;
+        cstring                                    WorkingSpacePath    = nullptr;
+        Core::VFS::IVFSBackend*                    VFSBackend          = nullptr;
+        Windows::WindowConfiguration               WindowCfg           = {};
 
-        Core::Memory::MemoryManager*      Memory              = nullptr;
-        Windows::CoreWindowPtr            CurrentWindow       = nullptr;
-        ApplicationStatePtr               State               = nullptr;
-        AppRenderPipelinePtr              RenderPipeline      = nullptr;
-        Controllers::ICameraControllerPtr CameraController    = nullptr;
-        Rendering::Scenes::RenderScenePtr CurrentScene        = nullptr;
+        Core::Memory::MemoryManager*               Memory              = nullptr;
+        Windows::CoreWindowPtr                     CurrentWindow       = nullptr;
+        ApplicationStatePtr                        State               = nullptr;
+        AppRenderPipelinePtr                       RenderPipeline      = nullptr;
+        Controllers::ICameraControllerPtr          CameraController    = nullptr;
+        Rendering::Scenes::RenderScenePtr          CurrentScene        = nullptr;
 
-        void                              Initialize(Core::Memory::MemoryManager* memory);
-        void                              Update(Core::TimeStep dt);
+        void                                       Initialize(Core::Memory::MemoryManager* memory);
+        void                                       Update(Core::TimeStep dt);
         /// Sample physical input before the simulation wave; Update reuses it.
-        void                              PollFrameInput();
-        virtual void                      ProcessEvent(Core::CoreEvent&);
-        void                              Run();
-        virtual void                      PrepareScene(RenderFrameState&);
+        void                                       PollFrameInput();
+        [[nodiscard]] virtual Windows::CoreWindow* FrameInputWindow() const;
+        virtual void                               ProcessEvent(Core::CoreEvent&);
+        void                                       Run();
+        virtual void                               PrepareScene(RenderFrameState&);
         /// Main thread, after the scene generation is assigned and before the
         /// immutable frame is published to the render mailbox.
-        virtual void                      PrepareScenePublication(RenderFrameState&) {}
+        virtual void                               PrepareScenePublication(RenderFrameState&);
         /// Capture only the editor/runtime view. Does not drain resize requests,
         /// traverse the active scene, or prepare outgoing selection/pick callbacks.
-        [[nodiscard]] bool                CaptureRenderView(RenderFrameState&) const;
-        void                              Shutdown();
+        [[nodiscard]] bool                         CaptureRenderView(RenderFrameState&) const;
+        void                                       Shutdown();
 
-        virtual void                      OverrideWindowConfiguration() = 0;
+        virtual void                               OverrideWindowConfiguration() = 0;
 
         /// Request denial of project-source services as soon as they are created.
-        [[nodiscard]] virtual bool        WantsSourceIndependenceAudit() const
+        [[nodiscard]] virtual bool                 WantsSourceIndependenceAudit() const
         {
             return false;
         }
@@ -77,24 +78,21 @@ namespace ZEngine::Applications
         virtual void               OnEvent(Core::CoreEvent&) = 0;
         virtual void               OnUpdate(float dt)        = 0;
         /// Main thread, after input polling and before fixed simulation steps.
-        virtual void               OnSimulationInput(EngineContext&) {}
+        virtual void               OnSimulationInput(EngineContext&);
         /// An application may retain an already synchronized render scene while
         /// an exclusive read-only snapshot worker observes its source world.
-        [[nodiscard]] virtual bool ShouldSynchronizeScene() const
-        {
-            return true;
-        }
+        [[nodiscard]] virtual bool ShouldSynchronizeScene() const;
 
-        virtual void OnPreRender()  = 0;
-        virtual void OnPostRender() = 0;
-        virtual void OnRenderUI()   = 0;
+        virtual void               OnPreRender()  = 0;
+        virtual void               OnPostRender() = 0;
+        virtual void               OnRenderUI()   = 0;
 
-        virtual void OnClosing()    = 0;
-        virtual void OnClosed()     = 0;
+        virtual void               OnClosing()    = 0;
+        virtual void               OnClosed()     = 0;
 
         /// Main-thread user close intent, not teardown. Return false to defer or
         /// cancel (for example, while awaiting unsaved-document consent).
-        virtual bool OnCloseRequested()
+        virtual bool               OnCloseRequested()
         {
             return true;
         }
@@ -110,16 +108,21 @@ namespace ZEngine::Applications
         /// Request one fixed simulation step while continuous simulation is off.
         /// The application must retain the request until the completion callback;
         /// an unavailable world or publication guard does not consume it.
-        [[nodiscard]] virtual bool ShouldStepSimulation() const
-        {
-            return false;
-        }
-        virtual void OnSingleSimulationStepCompleted() {}
+        [[nodiscard]] virtual bool ShouldStepSimulation() const;
+        virtual void               OnSingleSimulationStepCompleted();
 
         /// Called after render/pool workers and queued main-thread callbacks stop,
         /// before ECS and asset/device services shut down. Applications owning a
         /// replacement world retire it here and restore engine-owned ECS pointers.
-        virtual void OnWorldShutdown(EngineContext&) {}
+        virtual void               OnWorldShutdown(EngineContext&) {}
+
+        /// Main-thread policy for continuing scene frames without the primary surface.
+        [[nodiscard]] virtual bool HasVisibleDetachedViewport() const;
+
+        /// Render-thread hooks for application-owned auxiliary surfaces.
+        virtual void               RenderAuxiliaryWindows();
+        /// Called after the render loop stops, until all submitted window work retires.
+        [[nodiscard]] virtual bool ShutdownAuxiliaryWindows();
 
     private:
         uint32_t m_render_target_width           = 0;

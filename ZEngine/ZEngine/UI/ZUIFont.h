@@ -113,11 +113,14 @@ namespace ZEngine::UI
         float                                  size_heading         = 0.f,
         const char*                            asset_icons_vfs_path = nullptr);
 
+    /// Read one UTF-8 glyph or standalone legacy atlas byte from nonempty text.
+    [[nodiscard]] const ZUIGlyph* ZUIReadTextGlyph(const ZUIFont& font, const char* text, uint32_t length, uint32_t& consumed);
+
     /// @brief Measure the rendered extent of a string in logical pixels.
     /// @param font     Font to measure with; must not be nullptr.
     /// @param str      String to measure (need not be null-terminated beyond @p len).
     /// @param len      Number of bytes in @p str.
     /// @param out_size Receives [width, height] in logical pixels.
-    void ZUIMeasureText(const ZUIFont* font, const char* str, uint32_t len, float out_size[2]);
+    void                          ZUIMeasureText(const ZUIFont* font, const char* str, uint32_t len, float out_size[2]);
 
 } // namespace ZEngine::UI

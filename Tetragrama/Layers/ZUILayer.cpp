@@ -12,42 +12,59 @@
 #include <ZEngine/Windows/Events/MouseEvent.h>
 #include <ZEngine/Windows/Events/TextInputEvent.h>
 #include <ZEngine/Windows/Inputs/KeyCodeDefinition.h>
+#include <algorithm>
 
 using namespace ZEngine::Windows::Events;
 
 namespace Tetragrama::Layers
 {
-    // File-static ZUI context pointer — used by the chained GLFW scroll callback below.
-    // Single ZUILayer instance per process, so a static is safe.
-    static ZEngine::UI::ZUIContext* s_zui_ctx_for_scroll = nullptr;
-
-    void                            ZUILayer::Initialize(ZEngine::Core::Memory::ArenaAllocator* arena, ZEngine::Applications::GameApplicationPtr app)
+    void ZUILayer::Initialize(ZEngine::Core::Memory::ArenaAllocator* arena, ZEngine::Applications::GameApplicationPtr app)
     {
+        auto*      context     = app && app->RenderPipeline ? app->RenderPipeline->ZUICtx : nullptr;
+        const bool initialized = InitializeForContext(arena, app, context, app ? app->CurrentWindow : nullptr);
+        ZENGINE_VALIDATE_ASSERT(initialized, "Unable to initialize the editor ZUI layer")
+        (void) initialized;
+    }
+
+    bool ZUILayer::InitializeForContext(ZEngine::Core::Memory::ArenaAllocator* arena, ZEngine::Applications::GameApplicationPtr app, ZEngine::UI::ZUIContext* context, ZEngine::Windows::CoreWindow* window)
+    {
+        if (!arena || !context || Arena || m_ctx || !arena->TryCreateSubArena(ZMega(4), &LocalArena, "EditorContext/ZUILayer"))
+        {
+            return false;
+        }
         Arena      = arena;
         CurrentApp = app;
-        m_ctx      = app->RenderPipeline ? app->RenderPipeline->ZUICtx : nullptr;
-        arena->CreateSubArena(ZMega(4), &LocalArena, "EditorContext/ZUILayer");
+        m_ctx      = context;
+        m_window   = window;
+        return true;
+    }
 
-        // Engine::Initialize registers a GLFW scroll callback that overrides GameWindow's,
-        // so MouseButtonWheelEvent never fires for ZUI.  Register here (AFTER Engine::Initialize)
-        // so our callback wins.  We chain both consumers: InputManager (FlyCamera) + ZUIContext.
-        s_zui_ctx_for_scroll = m_ctx;
-        if (app->CurrentWindow)
+    void ZUILayer::Deinitialize()
+    {
+        (void) TryDeinitialize();
+    }
+
+    bool ZUILayer::TryDeinitialize()
+    {
+        if (m_component_count)
         {
-            auto* native = static_cast<GLFWwindow*>(app->CurrentWindow->GetNativeWindow());
-            glfwSetScrollCallback(native, [](GLFWwindow*, double /*x*/, double y) {
-                auto* eng = ZEngine::Engine::GetContext();
-                if (eng && eng->InputManager)
-                {
-                    eng->InputManager->AccumulateScroll(y);
-                }
-                // Clamp to ±1 per event so trackpad momentum doesn't overshoot
-                if (s_zui_ctx_for_scroll)
-                {
-                    s_zui_ctx_for_scroll->ScrollDelta += (float) std::clamp(y, -1.0, 1.0);
-                }
-            });
+            return false;
         }
+        if (m_ctx)
+        {
+            ResetInput();
+        }
+        m_ctx             = nullptr;
+        m_window          = nullptr;
+        m_component_count = 0;
+        for (auto& component : m_components)
+        {
+            component = nullptr;
+        }
+        CurrentApp = nullptr;
+        Arena      = nullptr;
+        LocalArena.Shutdown();
+        return true;
     }
 
     bool ZUILayer::OnEvent(ZEngine::Core::CoreEvent& event)
@@ -62,6 +79,7 @@ namespace Tetragrama::Layers
         event_dispatcher.Dispatch<MouseButtonPressedEvent>(std::bind(&ZUILayer::OnMouseButtonPressed, this, std::placeholders::_1));
         event_dispatcher.Dispatch<MouseButtonReleasedEvent>(std::bind(&ZUILayer::OnMouseButtonReleased, this, std::placeholders::_1));
         event_dispatcher.Dispatch<MouseButtonMovedEvent>(std::bind(&ZUILayer::OnMouseButtonMoved, this, std::placeholders::_1));
+        event_dispatcher.Dispatch<MouseButtonWheelEvent>(std::bind(&ZUILayer::OnMouseButtonWheelMoved, this, std::placeholders::_1));
         event_dispatcher.Dispatch<TextInputEvent>(std::bind(&ZUILayer::OnTextInputRaised, this, std::placeholders::_1));
         return false;
     }
@@ -99,10 +117,54 @@ namespace Tetragrama::Layers
 
     void ZUILayer::AddComponent(Components::ZUIComponent* cmp)
     {
+        (void) TryAddComponent(cmp);
+    }
+
+    bool ZUILayer::TryAddComponent(Components::ZUIComponent* cmp)
+    {
+        if (!cmp)
+        {
+            return false;
+        }
+        for (uint32_t index = 0; index < m_component_count; ++index)
+        {
+            if (m_components[index] == cmp)
+            {
+                return false;
+            }
+        }
         if (m_component_count < kMaxComponents)
         {
             m_components[m_component_count++] = cmp;
+            return true;
         }
+        return false;
+    }
+
+    bool ZUILayer::RemoveComponent(Components::ZUIComponent* cmp)
+    {
+        if (!cmp)
+        {
+            return false;
+        }
+        for (uint32_t index = 0; index < m_component_count; ++index)
+        {
+            if (m_components[index] == cmp)
+            {
+                for (uint32_t next = index + 1; next < m_component_count; ++next)
+                {
+                    m_components[next - 1] = m_components[next];
+                }
+                m_components[--m_component_count] = nullptr;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool ZUILayer::HasComponents() const
+    {
+        return m_component_count != 0;
     }
 
     void ZUILayer::UpdateModifiers(ZENGINE_KEYCODE key, bool pressed)
@@ -291,17 +353,18 @@ namespace Tetragrama::Layers
         // Clipboard paste: Ctrl+V → inject clipboard text into TextInput
         if (shortcut && key == ZEngine::Windows::Inputs::GlfwKey::KEY_V)
         {
-            if (CurrentApp && CurrentApp->CurrentWindow)
+            if (m_window)
             {
-                auto*       native = static_cast<GLFWwindow*>(CurrentApp->CurrentWindow->GetNativeWindow());
+                auto*       native = m_window->GetNativeWindow();
                 const char* clip   = glfwGetClipboardString(native);
                 if (clip)
                 {
-                    for (uint32_t i = 0; clip[i] && m_ctx->TextInputLen < 31; ++i)
+                    size_t length = 0;
+                    while (length < sizeof(m_ctx->TextInput) && clip[length])
                     {
-                        m_ctx->TextInput[m_ctx->TextInputLen++] = clip[i];
+                        ++length;
                     }
-                    m_ctx->TextInput[m_ctx->TextInputLen] = '\0';
+                    ZEngine::UI::ZUIFeedText(m_ctx, std::string_view(clip, length));
                 }
             }
         }
@@ -380,9 +443,10 @@ namespace Tetragrama::Layers
         return false;
     }
 
-    bool ZUILayer::OnMouseButtonWheelMoved(MouseButtonWheelEvent& /*e*/)
+    bool ZUILayer::OnMouseButtonWheelMoved(MouseButtonWheelEvent& e)
     {
-        // Scroll is handled by the GLFW callback registered in Initialize.
+        // Limit each event so trackpad momentum cannot overshoot UI controls.
+        ZEngine::UI::ZUIFeedScroll(m_ctx, static_cast<float>(std::clamp(e.GetOffetY(), -1.0, 1.0)));
         return false;
     }
 
@@ -405,14 +469,7 @@ namespace Tetragrama::Layers
         {
             return false;
         }
-        for (unsigned char c : e.GetText())
-        {
-            if (m_ctx->TextInputLen < 31)
-            {
-                m_ctx->TextInput[m_ctx->TextInputLen++] = (char) c;
-            }
-        }
-        m_ctx->TextInput[m_ctx->TextInputLen] = '\0';
+        ZEngine::UI::ZUIFeedText(m_ctx, e.GetText());
         return false;
     }
 } // namespace Tetragrama::Layers

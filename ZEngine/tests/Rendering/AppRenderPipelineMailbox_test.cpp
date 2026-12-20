@@ -178,34 +178,34 @@ TEST(AppRenderPipelineMailboxTest, RetainsImmutableSelectionOutlineMembership)
 
 TEST(AppRenderPipelineMailboxTest, OverlayBuildIsPacedAndCanReplaceRetainedOverlay)
 {
-    auto            pipeline   = ZEngine::Helpers::CreateScope<AppRenderPipeline>();
+    auto              pipeline   = ZEngine::Helpers::CreateScope<AppRenderPipeline>();
 
-    OverlayPayload* first      = nullptr;
-    uint32_t        first_slot = 0;
+    OverlayPayloadPtr first      = nullptr;
+    uint32_t          first_slot = 0;
     ASSERT_TRUE(pipeline->BeginOverlayWrite(first, first_slot));
     ASSERT_NE(first, nullptr);
     pipeline->PublishOverlay(first_slot);
 
     // One UI build is permitted for each completed presentation frame.
-    OverlayPayload* blocked      = nullptr;
-    uint32_t        blocked_slot = 0;
+    OverlayPayloadPtr blocked      = nullptr;
+    uint32_t          blocked_slot = 0;
     EXPECT_FALSE(pipeline->BeginOverlayWrite(blocked, blocked_slot));
 
-    OverlayPayload* retained      = nullptr;
-    uint32_t        retained_slot = 0;
+    OverlayPayloadPtr retained      = nullptr;
+    uint32_t          retained_slot = 0;
     ASSERT_TRUE(pipeline->BeginOverlayRead(retained, retained_slot));
     ASSERT_EQ(retained, first);
     EXPECT_EQ(retained->Sequence, 1u);
 
     pipeline->NotifyOverlayFrameComplete();
-    OverlayPayload* replacement      = nullptr;
-    uint32_t        replacement_slot = 0;
+    OverlayPayloadPtr replacement      = nullptr;
+    uint32_t          replacement_slot = 0;
     ASSERT_TRUE(pipeline->BeginOverlayWrite(replacement, replacement_slot));
     ASSERT_NE(replacement, nullptr);
     pipeline->PublishOverlay(replacement_slot);
 
-    OverlayPayload* next      = nullptr;
-    uint32_t        next_slot = 0;
+    OverlayPayloadPtr next      = nullptr;
+    uint32_t          next_slot = 0;
     ASSERT_TRUE(pipeline->BeginOverlayRead(next, next_slot));
     EXPECT_EQ(next->Sequence, 2u);
 

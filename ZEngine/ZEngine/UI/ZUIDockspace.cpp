@@ -1,15 +1,76 @@
 #include <ZEngine/Core/Memory/Allocator.h>
 #include <ZEngine/UI/ZUIDockspace.h>
+#include <atomic>
+#include <memory>
 
 using namespace ZEngine::Core::Memory;
 
 namespace ZEngine::UI
 {
+    static std::atomic<uint64_t> s_next_dock_tree_instance{1};
+
     // Helpers
 
-    static ZUIDockNode* AllocNode(ZUIDockTree* tree)
+    ZUIDockNode*                 ZUIDockAllocNode(ZUIDockTree* tree)
     {
-        return ZPushStructCtor<ZUIDockNode>(tree->Arena);
+        ZUIDockNode* node = tree->FreeNodes;
+        if (node)
+        {
+            tree->FreeNodes = node->Next;
+            *node           = {};
+        }
+        else
+        {
+            auto* storage = ZPushStruct<ZUIDockNode>(tree->Arena);
+            if (!storage)
+            {
+                return nullptr;
+            }
+            node = std::construct_at(storage);
+        }
+        node->Generation = ++tree->NextGeneration;
+        return node;
+    }
+
+    void ZUIDockReleaseNode(ZUIDockTree* tree, ZUIDockNode* node)
+    {
+        if (tree->Focused == node)
+        {
+            tree->Focused = nullptr;
+        }
+        *node           = {};
+        node->Next      = tree->FreeNodes;
+        tree->FreeNodes = node;
+    }
+
+    void ZUIDockReleaseSubtree(ZUIDockTree* tree, ZUIDockNode* node)
+    {
+        if (!node)
+        {
+            return;
+        }
+        for (auto* child = node->First; child;)
+        {
+            auto* next = child->Next;
+            ZUIDockReleaseSubtree(tree, child);
+            child = next;
+        }
+        ZUIDockReleaseNode(tree, node);
+    }
+
+    void ZUIDockSetLeafKey(ZUIDockTree* tree, ZUIDockNode* leaf, uint64_t key)
+    {
+        if (!tree || !leaf || leaf->First || leaf->ContentKey == key)
+        {
+            return;
+        }
+        if (tree->Focused == leaf)
+        {
+            tree->Focused = nullptr;
+        }
+        leaf->ContentKey = key;
+        leaf->Generation = ++tree->NextGeneration;
+        ++tree->Revision;
     }
 
     static void AppendChild(ZUIDockNode* parent, ZUIDockNode* child)
@@ -96,22 +157,50 @@ namespace ZEngine::UI
 
     ZUIDockTree* ZUIDockTreeCreate(ArenaAllocator* persistent_arena)
     {
-        auto* tree              = ZPushStructCtor<ZUIDockTree>(persistent_arena);
-        tree->Arena             = persistent_arena;
-        tree->Root              = AllocNode(tree);
+        if (!persistent_arena)
+        {
+            return nullptr;
+        }
+        auto* storage = ZPushStruct<ZUIDockTree>(persistent_arena);
+        if (!storage)
+        {
+            return nullptr;
+        }
+        auto* tree       = std::construct_at(storage);
+        tree->Arena      = persistent_arena;
+        tree->InstanceId = s_next_dock_tree_instance.fetch_add(1, std::memory_order_relaxed);
+        tree->Root       = ZUIDockAllocNode(tree);
+        if (!tree->Root)
+        {
+            return nullptr;
+        }
         tree->Root->PctOfParent = 1.f;
+        tree->Revision          = 1;
         return tree;
     }
 
     ZUIDockNode* ZUIDockSplitH(ZUIDockTree* tree, ZUIDockNode* node, float left_pct, uint64_t left_key, uint64_t right_key)
     {
+        if (!tree || !node)
+        {
+            return nullptr;
+        }
+        auto* left = ZUIDockAllocNode(tree);
+        if (!left)
+        {
+            return nullptr;
+        }
+        auto* right = ZUIDockAllocNode(tree);
+        if (!right)
+        {
+            ZUIDockReleaseNode(tree, left);
+            return nullptr;
+        }
         float avail        = node->RectMax[0] - node->RectMin[0]; // >0 if already laid out
 
         node->SplitAxis    = ZUIAxis::X;
         node->ContentKey   = 0;
 
-        auto* left         = AllocNode(tree);
-        auto* right        = AllocNode(tree);
         left->PctOfParent  = left_pct;
         right->PctOfParent = 1.f - left_pct;
         left->ContentKey   = left_key;
@@ -125,18 +214,32 @@ namespace ZEngine::UI
 
         AppendChild(node, left);
         AppendChild(node, right);
+        ++tree->Revision;
         return left;
     }
 
     ZUIDockNode* ZUIDockSplitV(ZUIDockTree* tree, ZUIDockNode* node, float top_pct, uint64_t top_key, uint64_t bot_key)
     {
+        if (!tree || !node)
+        {
+            return nullptr;
+        }
+        auto* top = ZUIDockAllocNode(tree);
+        if (!top)
+        {
+            return nullptr;
+        }
+        auto* bot = ZUIDockAllocNode(tree);
+        if (!bot)
+        {
+            ZUIDockReleaseNode(tree, top);
+            return nullptr;
+        }
         float avail      = node->RectMax[1] - node->RectMin[1];
 
         node->SplitAxis  = ZUIAxis::Y;
         node->ContentKey = 0;
 
-        auto* top        = AllocNode(tree);
-        auto* bot        = AllocNode(tree);
         top->PctOfParent = top_pct;
         bot->PctOfParent = 1.f - top_pct;
         top->ContentKey  = top_key;
@@ -149,7 +252,66 @@ namespace ZEngine::UI
 
         AppendChild(node, top);
         AppendChild(node, bot);
+        ++tree->Revision;
         return top;
+    }
+
+    ZUIDockNode* ZUIDockInsertSibling(ZUIDockTree* tree, ZUIDockNode* target, ZUIAxis axis, bool before, float share, uint64_t key)
+    {
+        if (!tree || !target || !key || !(share > 0.f && share < 1.f))
+        {
+            return nullptr;
+        }
+        auto* parent = ZUIDockAllocNode(tree);
+        if (!parent)
+        {
+            return nullptr;
+        }
+        auto* inserted = ZUIDockAllocNode(tree);
+        if (!inserted)
+        {
+            ZUIDockReleaseNode(tree, parent);
+            return nullptr;
+        }
+
+        parent->Parent      = target->Parent;
+        parent->Prev        = target->Prev;
+        parent->Next        = target->Next;
+        parent->PctOfParent = target->PctOfParent;
+        parent->SizePx      = target->SizePx;
+        parent->SplitAxis   = axis;
+        if (parent->Prev)
+        {
+            parent->Prev->Next = parent;
+        }
+        if (parent->Next)
+        {
+            parent->Next->Prev = parent;
+        }
+        if (parent->Parent)
+        {
+            if (parent->Parent->First == target)
+            {
+                parent->Parent->First = parent;
+            }
+            if (parent->Parent->Last == target)
+            {
+                parent->Parent->Last = parent;
+            }
+        }
+        else
+        {
+            tree->Root = parent;
+        }
+
+        target->PctOfParent   = 1.f - share;
+        target->SizePx        = 0.f;
+        inserted->PctOfParent = share;
+        inserted->ContentKey  = key;
+        AppendChild(parent, before ? inserted : target);
+        AppendChild(parent, before ? target : inserted);
+        ++tree->Revision;
+        return inserted;
     }
 
     // Runtime API
@@ -302,11 +464,9 @@ namespace ZEngine::UI
             tree->Root = sibling;
         }
 
-        // Orphan the removed nodes (arena-allocated, cannot free)
-        leaf->Parent   = nullptr;
-        parent->First  = nullptr;
-        parent->Last   = nullptr;
-        parent->Parent = nullptr;
+        ZUIDockReleaseNode(tree, leaf);
+        ZUIDockReleaseNode(tree, parent);
+        ++tree->Revision;
     }
 
     uint64_t ZUIDockHashName(const char* name)
