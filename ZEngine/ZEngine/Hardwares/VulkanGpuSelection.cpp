@@ -272,6 +272,7 @@ namespace ZEngine::Hardwares
         {
             const bool selectable = !candidate.Rejection && HasUniqueVulkanGpuId(candidates, candidate.Id);
             adapters.push_back({{"id", candidate.Id}, {"name", candidate.Name}, {"recommended", recommended && &candidate == &candidates.front()}, {"selectable", selectable},
+                                {"isSoftware", candidate.Type == VK_PHYSICAL_DEVICE_TYPE_CPU},
                                 {"reason", candidate.Rejection ? candidate.Rejection : selectable ? "" : "No unique GPU identifier; automatic selection only"}});
         }
         const nlohmann::json report = {
