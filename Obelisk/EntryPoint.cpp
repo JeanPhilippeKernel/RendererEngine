@@ -29,7 +29,7 @@ int applicationEntryPoint(int argc, char* argv[])
     const auto crash_log_directory        = executable_directory.empty() ? std::filesystem::path("CrashDumps") : executable_directory / "CrashDumps";
     const auto crash_log_directory_string = crash_log_directory.string();
 
-    CLI::App cli{"ObeliskCLI"};
+    CLI::App   cli{"ObeliskCLI"};
     argv                                      = cli.ensure_utf8(argv);
     std::string config_file                   = "";
     std::string cooked_package                = "";
@@ -320,7 +320,7 @@ int applicationEntryPoint(int argc, char* argv[])
         app = runtime;
     }
 
-    app->ConfigFile                = config_file_str;
+    app->ConfigFile               = config_file_str;
     app->WindowCfg.PreferredGpuId = preferred_gpu;
     if (cooked_fixed_window)
     {

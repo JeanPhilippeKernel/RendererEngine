@@ -330,7 +330,7 @@ namespace ZEngine::Hardwares
         ZENGINE_VALIDATE_ASSERT(Instance != VK_NULL_HANDLE, "A Vulkan Instance must be created first!")
 
         std::vector<VulkanGpuCandidate> candidates;
-        const bool enumerated = EnumerateVulkanGpus(Instance, Surface, candidates);
+        const bool                      enumerated = EnumerateVulkanGpus(Instance, Surface, candidates);
         for (const auto& candidate : candidates)
         {
             if (candidate.Rejection)
@@ -351,30 +351,30 @@ namespace ZEngine::Hardwares
         ZENGINE_CORE_INFO("[GPU] Selected '{}' ({})", selected->Name, preferred_gpu.empty() ? "Auto" : "manual override")
 
         PhysicalDeviceVulkan12Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
-        PhysicalDeviceProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-        PhysicalDeviceProperties.pNext = &PhysicalDeviceVulkan12Properties;
+        PhysicalDeviceProperties.sType         = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        PhysicalDeviceProperties.pNext         = &PhysicalDeviceVulkan12Properties;
         vkGetPhysicalDeviceProperties2(PhysicalDevice, &PhysicalDeviceProperties);
-        PhysicalDeviceProperties.pNext = nullptr;
+        PhysicalDeviceProperties.pNext                 = nullptr;
 
         VkPhysicalDeviceVulkan13Features supported_v13 = {};
-        supported_v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        supported_v13.sType                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
         VkPhysicalDeviceVulkan12Features supported_v12 = {};
-        supported_v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-        supported_v12.pNext = &supported_v13;
-        PhysicalDeviceFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-        PhysicalDeviceFeature.pNext = &supported_v12;
+        supported_v12.sType                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        supported_v12.pNext                            = &supported_v13;
+        PhysicalDeviceFeature.sType                    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        PhysicalDeviceFeature.pNext                    = &supported_v12;
         vkGetPhysicalDeviceFeatures2(PhysicalDevice, &PhysicalDeviceFeature);
         PhysicalDeviceFeature.pNext = nullptr;
         vkGetPhysicalDeviceMemoryProperties(PhysicalDevice, &PhysicalDeviceMemoryProperties);
-        PhysicalDeviceSupportSampledImageBindless = supported_v12.runtimeDescriptorArray && supported_v12.descriptorBindingSampledImageUpdateAfterBind && supported_v12.descriptorBindingPartiallyBound && supported_v12.descriptorBindingUpdateUnusedWhilePending;
+        PhysicalDeviceSupportSampledImageBindless  = supported_v12.runtimeDescriptorArray && supported_v12.descriptorBindingSampledImageUpdateAfterBind && supported_v12.descriptorBindingPartiallyBound && supported_v12.descriptorBindingUpdateUnusedWhilePending;
         PhysicalDeviceSupportStorageBufferBindless = supported_v12.runtimeDescriptorArray && supported_v12.descriptorBindingPartiallyBound;
-        PhysicalDeviceSupportTimelineSemaphore = true;
-        PhysicalDeviceSupportDynamicRendering = supported_v13.dynamicRendering == VK_TRUE;
-        PhysicalDeviceSupportHostQueryReset = supported_v12.hostQueryReset == VK_TRUE;
-        PhysicalDeviceSupportConditionalRendering = false;
+        PhysicalDeviceSupportTimelineSemaphore     = true;
+        PhysicalDeviceSupportDynamicRendering      = supported_v13.dynamicRendering == VK_TRUE;
+        PhysicalDeviceSupportHostQueryReset        = supported_v12.hostQueryReset == VK_TRUE;
+        PhysicalDeviceSupportConditionalRendering  = false;
 
-        uint32_t device_extension_count      = 0;
-        VkResult enumerate_extensions_result = vkEnumerateDeviceExtensionProperties(PhysicalDevice, nullptr, &device_extension_count, nullptr);
+        uint32_t device_extension_count            = 0;
+        VkResult enumerate_extensions_result       = vkEnumerateDeviceExtensionProperties(PhysicalDevice, nullptr, &device_extension_count, nullptr);
         ZENGINE_VALIDATE_ASSERT(enumerate_extensions_result == VK_SUCCESS, "Failed to enumerate device extension count")
 
         Array<VkExtensionProperties> supported_device_extensions = {};

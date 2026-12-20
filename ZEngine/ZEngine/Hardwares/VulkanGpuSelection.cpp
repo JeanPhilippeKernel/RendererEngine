@@ -123,10 +123,10 @@ namespace ZEngine::Hardwares
 
         struct ProbeContext
         {
-            Windows::GLFWRuntime Runtime = {};
-            GLFWwindow*  Window   = nullptr;
-            VkInstance   Instance = VK_NULL_HANDLE;
-            VkSurfaceKHR Surface  = VK_NULL_HANDLE;
+            Windows::GLFWRuntime Runtime  = {};
+            GLFWwindow*          Window   = nullptr;
+            VkInstance           Instance = VK_NULL_HANDLE;
+            VkSurfaceKHR         Surface  = VK_NULL_HANDLE;
 
             ~ProbeContext()
             {
