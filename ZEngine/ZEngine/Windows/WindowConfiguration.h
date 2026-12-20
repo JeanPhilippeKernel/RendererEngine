@@ -1,5 +1,6 @@
 #pragma once
 #include <ZEngine/Core/Containers/Strings.h>
+#include <string_view>
 
 namespace ZEngine::Windows
 {
@@ -12,6 +13,7 @@ namespace ZEngine::Windows
         bool                     Maximize                 = true;
         bool                     WaitForVisibleTestWindow = false;
         Core::Containers::String Title;
+        std::string_view         PreferredGpuId = {};
     };
     ZDEFINE_PTR(WindowConfiguration);
 

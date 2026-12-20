@@ -152,7 +152,7 @@ namespace ZEngine
         g_engine_ctx->Device                              = ZPushStructCtor<Hardwares::VulkanDevice>(&g_engine_ctx->VulkanDeviceArena);
         uint32_t worker_thread_count                      = Helpers::ThreadPoolHelper::RenderWorkerCount();
         g_engine_ctx->Device->EnableAuxiliaryPresentation = app->EnableRenderOverlay;
-        g_engine_ctx->Device->Initialize(&g_engine_ctx->VulkanDeviceArena, window, worker_thread_count);
+        g_engine_ctx->Device->Initialize(&g_engine_ctx->VulkanDeviceArena, window, worker_thread_count, window_cfg_ptr->PreferredGpuId);
 
         memory->CreateBudgetedArena(memory->Budget.VirtualFS, &g_engine_ctx->VFSArena);
         auto vfs_ctx = ZPushStructCtor<Core::VFS::VFSContext>(&g_engine_ctx->VFSArena);

@@ -2,6 +2,7 @@
 #include <ZEngine/Engine.h>
 #include <ZEngine/Hardwares/CommandBufferManager.h>
 #include <ZEngine/Hardwares/VulkanDevice.h>
+#include <ZEngine/Hardwares/VulkanGpuSelection.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Helpers/ThreadPool.h>
 #include <ZEngine/Logging/LoggerDefinition.h>
@@ -12,6 +13,7 @@
 #include <ZEngine/Rendering/Renderers/Pipelines/RendererPipeline.h>
 #include <ZEngine/Windows/CoreWindow.h>
 #include <bit>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 
@@ -45,7 +47,7 @@ namespace ZEngine::Hardwares
         RetireValues.init(device->Arena, total_buffer_count, total_buffer_count);
     }
 
-    void VulkanDevice::Initialize(ZEngine::Core::Memory::ArenaAllocator* arena, Windows::CoreWindow* const window, uint32_t worker_thread_count)
+    void VulkanDevice::Initialize(ZEngine::Core::Memory::ArenaAllocator* arena, Windows::CoreWindow* const window, uint32_t worker_thread_count, std::string_view preferred_gpu)
     {
         Arena             = arena;
         CurrentWindow     = window;
@@ -327,122 +329,49 @@ namespace ZEngine::Hardwares
         /*Create Vulkan Device*/
         ZENGINE_VALIDATE_ASSERT(Instance != VK_NULL_HANDLE, "A Vulkan Instance must be created first!")
 
-        uint32_t gpu_device_count{0};
-        vkEnumeratePhysicalDevices(Instance, &gpu_device_count, nullptr);
-
-        Array<VkPhysicalDevice> physical_device_collection;
-        physical_device_collection.init(scratch.Arena, gpu_device_count, gpu_device_count);
-        vkEnumeratePhysicalDevices(Instance, &gpu_device_count, physical_device_collection.data());
-
-        auto try_select_device = [&](VkPhysicalDeviceType preferred_type) {
-            for (VkPhysicalDevice physical_device : physical_device_collection)
-            {
-                VkPhysicalDeviceDriverProperties driver_props            = {};
-                driver_props.sType                                       = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
-
-                VkPhysicalDeviceVulkan12Properties vulkan_1_2_properties = {};
-                vulkan_1_2_properties.sType                              = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
-                vulkan_1_2_properties.pNext                              = &driver_props;
-
-                VkPhysicalDeviceProperties2 physical_device_properties   = {};
-                physical_device_properties.sType                         = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-                physical_device_properties.pNext                         = &vulkan_1_2_properties;
-
-                vkGetPhysicalDeviceProperties2(physical_device, &physical_device_properties);
-
-                // VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS: fences/semaphores signal before
-                // GPU execution completes — no reliable Vulkan workaround. Halt early.
-                if (driver_props.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS)
-                {
-                    ZENGINE_CORE_CRITICAL(
-                        "[GPU] Unsupported Vulkan driver detected: Intel HD/UHD Graphics (Windows proprietary). "
-                        "This driver has known Vulkan synchronization bugs that cause GPU device loss. "
-                        "Please update to the latest Intel graphics driver from https://www.intel.com/content/www/us/en/download-center/home.html "
-                        "or wait for the DirectX 12 backend.")
-                    ZENGINE_VALIDATE_ASSERT(false, "Intel HD/UHD Windows proprietary Vulkan driver is not supported — see engine log.")
-                }
-
-                VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
-                vulkan_1_1_features.sType                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
-
-                VkPhysicalDeviceVulkan12Features vulkan_1_2_features = {};
-                vulkan_1_2_features.sType                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-
-                VkPhysicalDeviceVulkan13Features vulkan_1_3_features = {};
-                vulkan_1_3_features.sType                            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-                vulkan_1_1_features.pNext                            = &vulkan_1_2_features;
-                vulkan_1_2_features.pNext                            = &vulkan_1_3_features;
-
-                VkPhysicalDeviceFeatures2 physical_device_feature    = {};
-                physical_device_feature.sType                        = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-                physical_device_feature.pNext                        = &vulkan_1_1_features;
-                vkGetPhysicalDeviceFeatures2(physical_device, &physical_device_feature);
-
-                if (physical_device_properties.properties.deviceType != preferred_type)
-                    continue;
-
-                // vkQueueSubmit2, deferred retirement, render-graph queue edges,
-                // asynchronous uploads, and the engine shaders all use this baseline.
-                if (physical_device_properties.properties.apiVersion < VK_API_VERSION_1_3 || vulkan_1_1_features.shaderDrawParameters != VK_TRUE || vulkan_1_2_features.timelineSemaphore != VK_TRUE || vulkan_1_3_features.synchronization2 != VK_TRUE)
-                {
-                    ZENGINE_CORE_WARN("[GPU] Skipping '{}' because Vulkan 1.3, shader draw parameters, timeline semaphores, and Synchronization2 are required", physical_device_properties.properties.deviceName)
-                    continue;
-                }
-
-                uint32_t candidate_queue_family_count = 0;
-                vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &candidate_queue_family_count, nullptr);
-                Array<VkQueueFamilyProperties> candidate_queue_families = {};
-                candidate_queue_families.init(scratch.Arena, candidate_queue_family_count, candidate_queue_family_count);
-                vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &candidate_queue_family_count, candidate_queue_families.data());
-
-                bool has_present_graphics_queue = false;
-                for (uint32_t queue_index = 0; queue_index < candidate_queue_family_count; ++queue_index)
-                {
-                    if ((candidate_queue_families[queue_index].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0)
-                        continue;
-                    VkBool32 present_support = VK_FALSE;
-                    if (vkGetPhysicalDeviceSurfaceSupportKHR(physical_device, queue_index, Surface, &present_support) == VK_SUCCESS && present_support == VK_TRUE)
-                    {
-                        has_present_graphics_queue = true;
-                        break;
-                    }
-                }
-                if (!has_present_graphics_queue)
-                {
-                    ZENGINE_CORE_WARN("[GPU] Skipping '{}' because no graphics queue supports the active presentation surface", physical_device_properties.properties.deviceName)
-                    continue;
-                }
-
-                PhysicalDevice                             = physical_device;
-                PhysicalDeviceProperties                   = physical_device_properties;
-                PhysicalDeviceProperties.pNext             = nullptr;
-                PhysicalDeviceVulkan12Properties           = vulkan_1_2_properties;
-                PhysicalDeviceVulkan12Properties.pNext     = nullptr;
-                PhysicalDeviceFeature                      = physical_device_feature;
-                PhysicalDeviceFeature.pNext                = nullptr;
-                PhysicalDeviceSupportSampledImageBindless  = (vulkan_1_2_features.runtimeDescriptorArray == VK_TRUE && vulkan_1_2_features.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE && vulkan_1_2_features.descriptorBindingPartiallyBound == VK_TRUE && vulkan_1_2_features.descriptorBindingUpdateUnusedWhilePending == VK_TRUE);
-                PhysicalDeviceSupportStorageBufferBindless = (vulkan_1_2_features.runtimeDescriptorArray == VK_TRUE && vulkan_1_2_features.descriptorBindingPartiallyBound == VK_TRUE);
-                vkGetPhysicalDeviceMemoryProperties(PhysicalDevice, &PhysicalDeviceMemoryProperties);
-                PhysicalDeviceSupportTimelineSemaphore    = true;
-                PhysicalDeviceSupportDynamicRendering     = vulkan_1_3_features.dynamicRendering == VK_TRUE;
-                PhysicalDeviceSupportHostQueryReset       = vulkan_1_2_features.hostQueryReset == VK_TRUE;
-                PhysicalDeviceSupportConditionalRendering = false;
-                return true;
-            }
-            return false;
-        };
-
-        // Prefer hardware GPUs; fall back to CPU (software renderer) if none available
-        bool selected_device = try_select_device(VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
-        if (!selected_device)
+        std::vector<VulkanGpuCandidate> candidates;
+        const bool enumerated = EnumerateVulkanGpus(Instance, Surface, candidates);
+        for (const auto& candidate : candidates)
         {
-            selected_device = try_select_device(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-            if (!selected_device)
+            if (candidate.Rejection)
             {
-                selected_device = try_select_device(VK_PHYSICAL_DEVICE_TYPE_CPU);
+                ZENGINE_CORE_WARN("[GPU] Skipping '{}': {}", candidate.Name, candidate.Rejection)
             }
         }
-        ZENGINE_VALIDATE_ASSERT(selected_device, "No Vulkan 1.3 device with shader draw parameters, timeline semaphores, and Synchronization2 is available")
+        const auto* selected = enumerated ? SelectVulkanGpu(candidates, preferred_gpu) : nullptr;
+        if (!selected)
+        {
+            const char* reason = !enumerated ? "Could not enumerate Vulkan GPUs" : preferred_gpu.empty() ? "No compatible Vulkan GPU was found" : "Requested GPU is missing, ambiguous, or incompatible. Retry with Auto";
+            std::fprintf(stderr, "[GPU] %s.\n", reason);
+            ZENGINE_CORE_CRITICAL("[GPU] {}", reason)
+            Logging::Logger::Flush();
+            std::exit(EXIT_FAILURE);
+        }
+        PhysicalDevice = selected->Device;
+        ZENGINE_CORE_INFO("[GPU] Selected '{}' ({})", selected->Name, preferred_gpu.empty() ? "Auto" : "manual override")
+
+        PhysicalDeviceVulkan12Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+        PhysicalDeviceProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        PhysicalDeviceProperties.pNext = &PhysicalDeviceVulkan12Properties;
+        vkGetPhysicalDeviceProperties2(PhysicalDevice, &PhysicalDeviceProperties);
+        PhysicalDeviceProperties.pNext = nullptr;
+
+        VkPhysicalDeviceVulkan13Features supported_v13 = {};
+        supported_v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        VkPhysicalDeviceVulkan12Features supported_v12 = {};
+        supported_v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        supported_v12.pNext = &supported_v13;
+        PhysicalDeviceFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        PhysicalDeviceFeature.pNext = &supported_v12;
+        vkGetPhysicalDeviceFeatures2(PhysicalDevice, &PhysicalDeviceFeature);
+        PhysicalDeviceFeature.pNext = nullptr;
+        vkGetPhysicalDeviceMemoryProperties(PhysicalDevice, &PhysicalDeviceMemoryProperties);
+        PhysicalDeviceSupportSampledImageBindless = supported_v12.runtimeDescriptorArray && supported_v12.descriptorBindingSampledImageUpdateAfterBind && supported_v12.descriptorBindingPartiallyBound && supported_v12.descriptorBindingUpdateUnusedWhilePending;
+        PhysicalDeviceSupportStorageBufferBindless = supported_v12.runtimeDescriptorArray && supported_v12.descriptorBindingPartiallyBound;
+        PhysicalDeviceSupportTimelineSemaphore = true;
+        PhysicalDeviceSupportDynamicRendering = supported_v13.dynamicRendering == VK_TRUE;
+        PhysicalDeviceSupportHostQueryReset = supported_v12.hostQueryReset == VK_TRUE;
+        PhysicalDeviceSupportConditionalRendering = false;
 
         uint32_t device_extension_count      = 0;
         VkResult enumerate_extensions_result = vkEnumerateDeviceExtensionProperties(PhysicalDevice, nullptr, &device_extension_count, nullptr);
