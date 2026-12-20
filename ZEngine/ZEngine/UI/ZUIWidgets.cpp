@@ -3447,7 +3447,26 @@ namespace ZEngine::UI
         ZUIEndRow(ctx);
     }
 
-    // ZUITextField
+    static ZUIBox* PushTextFieldFrame(ZUIContext* ctx, const char* key, float width_px, ZUIBoxFlags interaction_flags)
+    {
+        uint32_t key_len  = (uint32_t) ZEngine::Helpers::secure_strlen(key);
+        ZUIBox*  field    = ZUIPushBox(ctx, key, key_len, ZUI_DrawBackground | ZUI_DrawBorder | ZUI_DrawText | interaction_flags);
+        field->Size[0]    = ZPx(width_px);
+        field->Size[1]    = ZPx(ZUIGetFrameHeight(ctx));
+        field->Padding[0] = ZUIGetFramePadX(ctx);
+        field->Padding[2] = ZUIGetFramePadX(ctx);
+        StyleField(ctx, field);
+        return field;
+    }
+
+    ZUIBox* ZUITextFieldDisplay(ZUIContext* ctx, const char* key, const char* text, float width_px, bool drop_target)
+    {
+        const auto flags = ZUI_NoKeyboardFocus | (drop_target && !ctx->Disabled ? ZUI_Clickable : ZUI_None);
+        auto*      field = PushTextFieldFrame(ctx, key, width_px, flags);
+        field->Label     = ZUIPushStr(&ctx->FrameArena, text, static_cast<uint32_t>(Helpers::secure_strlen(text)));
+        ZUIPopBox(ctx);
+        return field;
+    }
 
     bool ZUITextField(ZUIContext* ctx, const char* key, char* buf, uint32_t buf_size, float width_px)
     {
@@ -3455,20 +3474,10 @@ namespace ZEngine::UI
         {
             return false;
         }
-        uint32_t key_len  = (uint32_t) ZEngine::Helpers::secure_strlen(key);
-        ZUIBox*  field    = ZUIPushBox(ctx, key, key_len, ZUI_DrawBackground | ZUI_DrawBorder | ZUI_Clickable | ZUI_DrawText);
-        field->Size[0]    = ZPx(width_px);
-        field->Size[1]    = ZPx(ZUIGetFrameHeight(ctx));
-        field->Padding[0] = ZUIGetFramePadX(ctx);
-        field->Padding[2] = ZUIGetFramePadX(ctx);
-        ZUIBoxSetCornerRadius(field, ctx->Style.FrameRounding);
-        SetBgArr(field, ctx->Theme.InputBg);
-        SetTextColor(field, ctx->Theme.TextDefault);
-        field->BorderThickness = 1.f;
-        field->EdgeSoftness    = 0.5f;
+        auto* field      = PushTextFieldFrame(ctx, key, width_px, ZUI_Clickable);
 
-        bool is_focused        = !ctx->Disabled && (ctx->FocusKey == field->Key);
-        bool changed           = false;
+        bool  is_focused = !ctx->Disabled && (ctx->FocusKey == field->Key);
+        bool  changed    = false;
 
         if (is_focused)
         {

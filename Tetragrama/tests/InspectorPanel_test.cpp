@@ -213,6 +213,36 @@ protected:
     }
 };
 
+TEST_F(InspectorPanelTest, ReferenceDisplayUsesTextFieldFrameWithoutKeyboardFocus)
+{
+    ZUIBeginFrame(&ctx, 1.f / 60.f);
+    ZUIBeginColumn(&ctx, "root", ZPx(400.f), ZPx(900.f));
+    char name[] = "Point Light";
+    EXPECT_FALSE(ZUITextField(&ctx, "name", name, sizeof(name), 200.f));
+    const auto* reference = ZUITextFieldDisplay(&ctx, "collector", "Scene Camera", 200.f, true);
+    ZUIEndColumn(&ctx);
+    ZUIEndFrame(&ctx);
+
+    const auto* input = Find(Hash("name"));
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(reference, nullptr);
+    EXPECT_EQ(Text(reference), "Scene Camera");
+    EXPECT_TRUE(reference->Flags & ZUI_Clickable);
+    EXPECT_TRUE(reference->Flags & ZUI_NoKeyboardFocus);
+    EXPECT_TRUE(reference->Flags & ZUI_DrawBorder);
+    EXPECT_FLOAT_EQ(reference->Size[0].Value, input->Size[0].Value);
+    EXPECT_FLOAT_EQ(reference->Size[1].Value, input->Size[1].Value);
+    EXPECT_FLOAT_EQ(reference->Padding[0], input->Padding[0]);
+    EXPECT_FLOAT_EQ(reference->Padding[2], input->Padding[2]);
+    EXPECT_FLOAT_EQ(reference->BorderThickness, input->BorderThickness);
+    EXPECT_FLOAT_EQ(reference->EdgeSoftness, input->EdgeSoftness);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        EXPECT_FLOAT_EQ(reference->BorderColor[i], input->BorderColor[i]);
+        EXPECT_FLOAT_EQ(reference->TextColor[i], input->TextColor[i]);
+    }
+}
+
 TEST_F(InspectorSessionTest, LightColorUsesStablePresentationStorageAndQueuesOnlySemanticRgb)
 {
     scene.AddComponent<LightComponent>(

@@ -8,10 +8,15 @@
 
 namespace ZEngine::ECS
 {
-    bool RuntimeWorldServices::Prepare(EngineContext& engine, SceneInstance& instance, uint64_t activation_generation, std::span<const SystemFn> systems, uint32_t max_commands) noexcept
+    bool RuntimeWorldServices::CanPrepareAlongside(const EngineContext& engine, const RuntimeWorldServices* predecessor) noexcept
     {
-        if (m_owner != std::this_thread::get_id() || m_instance || m_in_step || engine.RuntimeServices || !engine.App || !engine.ScenePublication.Idle() || engine.ScenePublication.Generation() == std::numeric_limits<uint64_t>::max() || activation_generation != engine.ScenePublication.Generation() + 1 || engine.Scene == &instance.World() || instance.Actors().BoundScene() != &instance.World() || instance.Actors().Count() || instance.Tick().SystemCount() || instance.Tick().Arena() != instance.Arena() || instance.Commands().Arena() != instance.Arena() ||
-            !instance.Commands().IsEmpty() || systems.size() > MaxSystems)
+        return !engine.SimulationInProgress && engine.RuntimeServices == predecessor && (!predecessor || (predecessor->m_instance && predecessor->QuiescentForStop(engine, *predecessor->m_instance)));
+    }
+
+    bool RuntimeWorldServices::Prepare(EngineContext& engine, SceneInstance& instance, uint64_t activation_generation, std::span<const SystemFn> systems, uint32_t max_commands, const RuntimeWorldServices* predecessor, RuntimeBehaviorResources resources) noexcept
+    {
+        if (m_owner != std::this_thread::get_id() || m_instance || m_in_step || !CanPrepareAlongside(engine, predecessor) || !engine.App || !engine.ScenePublication.Idle() || engine.ScenePublication.Generation() == std::numeric_limits<uint64_t>::max() || activation_generation != engine.ScenePublication.Generation() + 1 || engine.Scene == &instance.World() || instance.Actors().BoundScene() != &instance.World() || instance.Actors().Count() || instance.Tick().SystemCount() || instance.Tick().Arena() != instance.Arena() ||
+            instance.Commands().Arena() != instance.Arena() || !instance.Commands().IsEmpty() || systems.size() > MaxSystems)
         {
             return false;
         }
@@ -22,15 +27,28 @@ namespace ZEngine::ECS
                 return false;
             }
         }
+        const auto behavior = engine.RuntimeSystems.Behavior();
+        auto*      state    = behavior.Prepare ? behavior.Prepare(behavior.Context, instance.World(), resources) : nullptr;
+        if (behavior.Prepare && !state)
+        {
+            return false;
+        }
         if (!instance.Commands().ConfigureBounds(max_commands, 0))
         {
+            if (state)
+            {
+                behavior.Release(state);
+            }
             return false;
         }
         for (size_t i = 0; i < systems.size(); ++i)
         {
             m_systems[i] = systems[i];
         }
+        m_behavior       = behavior;
+        m_behavior_state = state;
         m_engine         = &engine;
+        m_predecessor    = predecessor;
         m_instance       = &instance;
         m_application    = engine.App;
         m_input_owner    = engine.InputManager;
@@ -50,8 +68,8 @@ namespace ZEngine::ECS
 
     bool RuntimeWorldServices::PreparedFor(const EngineContext& engine, const SceneInstance& instance, uint64_t activation_generation) const noexcept
     {
-        return m_owner == std::this_thread::get_id() && !m_failed && !m_in_step && m_engine == &engine && m_instance == &instance && m_application && engine.App == m_application && engine.InputManager == m_input_owner && (!m_input_owner || m_input_owner->Revision() == m_input_revision) && !engine.RuntimeServices && !engine.SimulationInProgress && engine.ScenePublication.Idle() && engine.ScenePublication.Generation() != std::numeric_limits<uint64_t>::max() && activation_generation == engine.ScenePublication.Generation() + 1 &&
-               m_generation == activation_generation && engine.Scene != &instance.World() && instance.Actors().BoundScene() == &instance.World() && !instance.Actors().Count() && instance.Tick().Arena() == instance.Arena() && !instance.Tick().SystemCount() && instance.Commands().Arena() == instance.Arena() && instance.Commands().HasBounds(m_max_commands, 0) && !instance.Commands().Failed() && instance.Commands().IsEmpty();
+        return m_owner == std::this_thread::get_id() && !m_failed && !m_in_step && m_engine == &engine && m_instance == &instance && m_application && engine.App == m_application && engine.InputManager == m_input_owner && (!m_input_owner || m_input_owner->Revision() == m_input_revision) && CanPrepareAlongside(engine, m_predecessor) && engine.ScenePublication.Idle() && engine.ScenePublication.Generation() != std::numeric_limits<uint64_t>::max() && activation_generation == engine.ScenePublication.Generation() + 1 && m_generation == activation_generation &&
+               engine.Scene != &instance.World() && instance.Actors().BoundScene() == &instance.World() && !instance.Actors().Count() && instance.Tick().Arena() == instance.Arena() && !instance.Tick().SystemCount() && instance.Commands().Arena() == instance.Arena() && instance.Commands().HasBounds(m_max_commands, 0) && !instance.Commands().Failed() && instance.Commands().IsEmpty();
     }
 
     bool RuntimeWorldServices::IsActive(const EngineContext& engine) const noexcept
@@ -61,7 +79,7 @@ namespace ZEngine::ECS
 
     bool RuntimeWorldServices::MatchesCatalog(const RuntimeSystemCatalog& catalog) const noexcept
     {
-        return m_owner == std::this_thread::get_id() && m_instance && !m_failed && catalog.Matches({m_systems.data(), m_count}, m_max_commands);
+        return m_owner == std::this_thread::get_id() && m_instance && !m_failed && m_behavior == catalog.Behavior() && catalog.Matches({m_systems.data(), m_count}, m_max_commands);
     }
 
     bool RuntimeWorldServices::InputReady(const EngineContext& engine) const noexcept
@@ -181,6 +199,15 @@ namespace ZEngine::ECS
                 return false;
             }
         }
+        if (m_behavior_state && (!m_behavior.Update(m_behavior_state, m_instance->World(), dt, commands) || !Matches(engine)))
+        {
+            // Do not flush deferred effects from a failed step. Prior native
+            // writes to the runtime world are not a rollback transaction.
+            commands.Clear();
+            m_failed  = true;
+            m_in_step = false;
+            return false;
+        }
         m_instance->Commands().Flush(m_instance->World());
         if (!Matches(engine) || !m_instance->Commands().IsEmpty())
         {
@@ -214,7 +241,14 @@ namespace ZEngine::ECS
         {
             return false;
         }
+        if (m_behavior_state)
+        {
+            m_behavior.Release(m_behavior_state);
+        }
+        m_behavior       = {};
+        m_behavior_state = nullptr;
         m_engine         = nullptr;
+        m_predecessor    = nullptr;
         m_instance       = nullptr;
         m_application    = nullptr;
         m_input_owner    = nullptr;

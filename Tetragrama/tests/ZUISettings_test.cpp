@@ -305,6 +305,28 @@ TEST(EditorConfigurationTest, RelativeWorkingSpaceUsesTheAbsoluteProjectRoot)
 
     EXPECT_EQ(std::filesystem::path(configuration.WorkingSpacePath.c_str()), std::filesystem::absolute(project.Root));
     EXPECT_STREQ(configuration.ScenePath.c_str(), "Scenes");
+    EXPECT_FALSE(configuration.EnableLuaGameplay);
+    memory.Shutdown();
+}
+
+TEST(EditorConfigurationTest, LuaGameplayRequiresExplicitBooleanOptIn)
+{
+    TemporaryProjectConfiguration project = {};
+    ASSERT_TRUE(std::filesystem::create_directories(project.Root));
+    const auto                           config_path = project.Root / "project.json";
+    ZEngine::Core::Memory::MemoryManager memory      = {};
+    memory.Initialize(ZMega(4), {});
+    for (const auto* setting : {"true", "false", "\"true\""})
+    {
+        {
+            std::ofstream config(config_path);
+            ASSERT_TRUE(config.is_open());
+            config << R"({"projectName":"Gameplay","workingSpace":".","sceneDir":"Scenes","sceneList":[],"enableLuaGameplay":)" << setting << '}';
+        }
+        Tetragrama::EditorConfiguration configuration = {};
+        configuration.ReadConfig(&memory.MainArena, config_path.string().c_str());
+        EXPECT_EQ(configuration.EnableLuaGameplay, std::string_view(setting) == "true");
+    }
     memory.Shutdown();
 }
 

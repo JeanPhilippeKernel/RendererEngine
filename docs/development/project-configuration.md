@@ -17,6 +17,40 @@ Do not hand-edit a Hub-generated `project.json` merely to change an engine
 default. Changes to generated schema, defaults, or persistence belong to the
 Hub. This keeps project creation and installed-engine selection consistent.
 
+For a Lua project, enable Lua gameplay in the Hub when creating the project or
+in **Project Info → Gameplay** before reopening it. The Hub persists the optional
+top-level `"enableLuaGameplay": true` flag without changing the launch arguments.
+Projects without the flag do not install the Lua backend. Select an entity with
+a Transform, open **Details → Add Component**, and either choose a script by
+its component name or create one with **Create & Attach Lua Script**. You can
+also drag a script from `Assets/Gameplay` to the drop target in Details. Save
+the scene to persist the attachment and its per-entity values.
+
+For a script written outside the editor, start the `.lua` file with a component
+declaration. The `name` is a stable ID; renaming the file does not change it.
+Plain Lua files without the header are not attachable components.
+
+```lua
+--[[zengine-component
+{
+  "name": "pickup",
+  "entity_refs": ["collector"],
+  "number_params": { "points": { "default": 10, "min": 0, "max": 100 } }
+}
+]]
+local function update(dt, self, actions, tracked, bindings, settings)
+end
+return { update }
+```
+
+The editor preserves the script's UUID sidecar and synchronizes
+`Assets/Gameplay/gameplay.zegameplay` on editor focus, opening the component
+picker, saving the scene, and entering Play. Keep the catalog and both UUID
+sidecars with the project: standalone cooking reads the saved catalog snapshot.
+Existing manifest-authored components continue to load; their existing fields
+and project input actions are preserved. The current runtime supports one
+script component per entity.
+
 ## Integration requirements
 
 When another launcher or a local IDE starts the engine:

@@ -1,4 +1,5 @@
 #include <Tetragrama/Editor.h>
+#include <Tetragrama/EditorLuaAuthoring.h>
 #include <Tetragrama/EditorScene.h>
 #include <Tetragrama/Panels/InspectorPanel.h>
 #include <Tetragrama/Panels/PanelHelpers.h>
@@ -30,19 +31,140 @@ namespace Tetragrama::Panels
 {
     static constexpr float kLabelW       = 96.f;
     static constexpr float kPropertyRowH = 29.f;
-
-    // Figma "Transform property": 27 px row, 10 px lead, 96 px label, three 22 px axis boxes with a
-    // 2 x 15 colored indicator, 6 px gaps, then a 11 px reset icon.
     static constexpr float kRowLead      = 10.f;
     static constexpr float kRowGap       = 6.f;
     static constexpr float kResetSize    = 11.f;
 
-    static float           AxisWidth(float pw)
+    static void            RowLabel(ZUIContext* ctx, const char* label, ZUISize width = ZPx(kLabelW));
+
+    static float           PropertyInputWidth(float panel_width)
+    {
+        return fmaxf(panel_width - kLabelW - 2.f * kRowLead - 2.f * kRowGap - kResetSize, 36.f);
+    }
+
+    static bool InspectorIconAction(ZUIContext* ctx, cstring key, ZUIIcon icon, float size, cstring tooltip, bool enabled)
+    {
+        auto* box    = ZUIPushBox(ctx, key, static_cast<uint32_t>(secure_strlen(key)), ZUI_DrawIcon | (enabled ? ZUI_Clickable | ZUI_KeyboardActivate : ZUI_None));
+        box->Size[0] = box->Size[1] = ZPx(size);
+        box->IconId                 = static_cast<uint16_t>(icon);
+        for (size_t i = 0; i < 4; ++i)
+        {
+            box->TextColor[i] = ctx->Theme.TextDim[i];
+        }
+        const auto signal = ZUISignalFromBox(ctx, box);
+        ZUIPopBox(ctx);
+        if (enabled)
+        {
+            ZUISetTooltip(ctx, signal, tooltip);
+        }
+        return enabled && (signal.Flags & ZUI_SignalClicked);
+    }
+
+    static void FormatScriptLabel(cstring name, char (&label)[Gameplay::MaxBehaviorNameBytes + 1])
+    {
+        bool capitalize = true;
+        for (size_t i = 0; name[i] && i < sizeof(label) - 1; ++i)
+        {
+            const char c = name[i];
+            label[i]     = c == '_' ? ' ' : capitalize && c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+            capitalize   = c == '_' || c == '.';
+        }
+    }
+
+    static void BeginScriptPropertyRow(ZUIContext* ctx, cstring key, cstring field)
+    {
+        auto* row       = ZUIBeginRow(ctx, key, ZFill(), ZPx(kPropertyRowH));
+        row->Padding[0] = row->Padding[2]              = kRowLead;
+        row->Gap                                       = kRowGap;
+        row->CrossAlign                                = ZUIAlign::Center;
+        char label[Gameplay::MaxBehaviorNameBytes + 1] = {};
+        FormatScriptLabel(field, label);
+        RowLabel(ctx, label);
+    }
+
+    static void DrawLuaReference(ZUIContext* ctx, EditorSession& session, const Scene& world, EntityID entity, cstring field, const uuids::uuid& uuid, bool declared, float width)
+    {
+        char row_key[Gameplay::MaxBehaviorNameBytes + sizeof("##script_ref_")] = {};
+        std::snprintf(row_key, sizeof(row_key), "##script_ref_%s", field);
+        BeginScriptPropertyRow(ctx, row_key, field);
+        const auto    target                                                                   = uuid.is_nil() ? EntityID{} : session.Resolve(uuid);
+        const auto*   name                                                                     = world.GetComponent<NameComponent>(target);
+        const cstring label                                                                    = !declared ? "No longer declared" : uuid.is_nil() ? "Drop entity from Outliner" : !target.IsValid() ? "Missing entity" : !world.HasComponent<TransformComponent>(target) ? "Target has no Transform" : name && name->Value[0] ? name->Value : "Unnamed entity";
+        const bool    editable                                                                 = !ctx->Disabled;
+        char          target_key[Gameplay::MaxBehaviorNameBytes + sizeof("##lua_ref_target_")] = {};
+        std::snprintf(target_key, sizeof(target_key), "##lua_ref_target_%s", field);
+        const auto*        box                           = ZUITextFieldDisplay(ctx, target_key, label, PropertyInputWidth(width), editable && declared);
+        char               payload[sizeof(EntityTarget)] = {};
+        ZUIDragPayloadKind kind                          = {};
+        if (editable && declared && ctx->DragPayloadLen == sizeof(payload) && ZUIAcceptDrop(ctx, box, payload, sizeof(payload), &kind) && kind == ZUIDragPayloadKind::Opaque)
+        {
+            EntityTarget dropped = {};
+            if (secure_memcpy(&dropped, sizeof(dropped), payload, sizeof(payload)) == MEMORY_OP_SUCCESS && (dropped.UUID.is_nil() || !session.RequestLuaEntityReference(entity, field, dropped)))
+            {
+                ZENGINE_CORE_WARN("[Inspector] Drop an entity with a Transform from the current scene.")
+            }
+        }
+        char clear_key[Gameplay::MaxBehaviorNameBytes + sizeof("##lua_ref_clear_")] = {};
+        std::snprintf(clear_key, sizeof(clear_key), "##lua_ref_clear_%s", field);
+        if (InspectorIconAction(ctx, clear_key, ZUIIcon::RotateCcw, kResetSize, "Clear entity reference", editable && !uuid.is_nil()) && !session.RequestLuaEntityReference(entity, field))
+        {
+            ZENGINE_CORE_WARN("[Inspector] The Lua reference removal could not be queued.")
+        }
+        ZUIEndRow(ctx);
+    }
+
+    static void DrawLuaNumbers(ZUIContext* ctx, EditorSession& session, EntityID entity, const LuaBehaviorComponent& binding, const Gameplay::LuaNumberSchema& schema, float width)
+    {
+        const auto* schema_end = schema.Entries.begin() + schema.Count;
+        for (const auto& parameter : std::span(schema.Entries.data(), schema.Count))
+        {
+            const auto* end                                          = binding.Numbers.end();
+            const auto* saved                                        = std::find_if(binding.Numbers.begin(), end, [&](const auto& value) { return value.Name == parameter.Name; });
+            const bool  overridden                                   = saved != end;
+            float       value                                        = overridden ? saved->Value : parameter.Default;
+            char        key[2 * Gameplay::MaxBehaviorNameBytes + 64] = {};
+            std::snprintf(key, sizeof(key), "lua_number_%llu_%u_%u_%s_%s", static_cast<unsigned long long>(session.SceneEpoch()), entity.Index, entity.Generation, binding.Behavior.data(), parameter.Name.data());
+            char row_key[Gameplay::MaxBehaviorNameBytes + sizeof("##script_number_")] = {};
+            std::snprintf(row_key, sizeof(row_key), "##script_number_%s", parameter.Name.data());
+            BeginScriptPropertyRow(ctx, row_key, parameter.Name.data());
+            const bool flat = ctx->FlatInputs;
+            ctx->FlatInputs = true;
+            if (ZUIInputFloat(ctx, key, &value, PropertyInputWidth(width)) && !session.RequestLuaNumber(entity, parameter, value))
+            {
+                ZENGINE_CORE_WARN("[Inspector] Lua numeric value must be in the declared range.")
+            }
+            ctx->FlatInputs                                                                = flat;
+            char reset_key[Gameplay::MaxBehaviorNameBytes + sizeof("##lua_number_reset_")] = {};
+            std::snprintf(reset_key, sizeof(reset_key), "##lua_number_reset_%s", parameter.Name.data());
+            if (InspectorIconAction(ctx, reset_key, ZUIIcon::RotateCcw, kResetSize, "Reset to script default", overridden && !ctx->Disabled) && !session.RequestLuaNumber(entity, parameter, {}))
+            {
+                ZENGINE_CORE_WARN("[Inspector] The Lua number reset could not be queued.")
+            }
+            ZUIEndRow(ctx);
+        }
+        for (const auto& saved : binding.Numbers)
+        {
+            if (!saved.Name[0] || std::find_if(schema.Entries.begin(), schema_end, [&](const auto& entry) { return entry.Name == saved.Name; }) != schema_end)
+            {
+                continue;
+            }
+            char key[96] = {};
+            std::snprintf(key, sizeof(key), "Reset removed %s##lua_number_stale", saved.Name.data());
+            if ((ZUIButton(ctx, key).Flags & ZUI_SignalClicked) && !session.RequestLuaNumber(entity, {.Name = saved.Name}, {}))
+            {
+                ZENGINE_CORE_WARN("[Inspector] The obsolete Lua number could not be cleared.")
+            }
+        }
+    }
+
+    // Figma "Transform property": 27 px row, 10 px lead, 96 px label, three 22 px axis boxes with a
+    // 2 x 15 colored indicator, 6 px gaps, then a 11 px reset icon.
+    static float AxisWidth(float pw)
     {
         return fmaxf((pw - kRowLead - kLabelW - kRowGap - kRowGap * 2.f - kRowGap - kResetSize - kRowLead) / 3.f, 32.f);
     }
 
-    static void RowLabel(ZUIContext* ctx, const char* label, ZUISize width = ZPx(kLabelW))
+    static void RowLabel(ZUIContext* ctx, const char* label, ZUISize width)
     {
         ZUIBox* lbl     = ZUIPushBox(ctx, "##lbl", 5, ZUI_DrawText);
         lbl->Size[0]    = width;
@@ -178,9 +300,9 @@ namespace Tetragrama::Panels
     }
 
     // Figma "Property section heading": 28 px band, chevron, semibold title, ellipsis.
-    static void SectionHeading(ZUIContext* ctx, const char* type_name, bool* open)
+    static bool SectionHeading(ZUIContext* ctx, const char* type_name, bool* open, cstring custom_title = nullptr, bool removable = false)
     {
-        const char* title   = DisplayName(ctx, type_name);
+        const char* title   = custom_title ? custom_title : DisplayName(ctx, type_name);
         char        key[96] = {};
         snprintf(key, sizeof(key), "##sec_%s", type_name);
         ZUIBox* row     = ZUIBeginRow(ctx, key, ZFill(), ZPx(28.f));
@@ -203,13 +325,102 @@ namespace Tetragrama::Panels
             fill->Size[1] = ZPx(1.f);
             ZUIPopBox(ctx);
         }
-        ZUIIconBox(ctx, ZUIIcon::Ellipsis, 13.f, ctx->Theme.TextDim);
+        if (removable)
+        {
+            char menu_key[96] = {};
+            std::snprintf(menu_key, sizeof(menu_key), "##options_%s", type_name);
+            if (InspectorIconAction(ctx, menu_key, ZUIIcon::Ellipsis, 13.f, "Component options", true))
+            {
+                ZUIOpenPopup(ctx, "##script_component_menu");
+            }
+        }
+        else
+        {
+            ZUIIconBox(ctx, ZUIIcon::Ellipsis, 13.f, ctx->Theme.TextDim);
+        }
         ZUISignal sig = ZUISignalFromBox(ctx, row);
         ZUIEndRow(ctx);
         if (sig.Flags & ZUI_SignalClicked)
         {
             *open = !*open;
         }
+        bool remove = false;
+        if (removable && ZUIBeginPopup(ctx, "##script_component_menu"))
+        {
+            remove = ZUIMenuItemEx(ctx, "Remove Component", nullptr);
+            ZUIEndPopup(ctx);
+        }
+        return remove;
+    }
+
+    void InspectorPanel::DrawScriptComponent(ZUIContext* ctx, Editor& editor, EditorSession& session, const Scene& world, EntityID entity, float width)
+    {
+        const auto* binding = world.GetComponent<LuaBehaviorComponent>(entity);
+        const auto* catalog = editor.LuaAuthoringCatalog();
+        if (!binding || (secure_strcmp(m_category, "All") != 0 && secure_strcmp(m_category, "Scripts") != 0))
+        {
+            return;
+        }
+        const auto* name                                      = binding->Behavior.data();
+        const auto* declaration                               = catalog && binding->ManifestUUID == catalog->ManifestUUID ? catalog->Manifest.Find(name) : nullptr;
+        char        title[Gameplay::MaxBehaviorNameBytes + 1] = {};
+        FormatScriptLabel(name, title);
+        bool matches = !m_search[0] || std::strstr(title, m_search) || std::strstr(name, m_search);
+        if (declaration && !matches)
+        {
+            for (size_t i = 0; i < declaration->Numbers.Count; ++i)
+            {
+                matches |= std::strstr(declaration->Numbers.Entries[i].Name.data(), m_search) != nullptr;
+            }
+            for (size_t i = 0; i < declaration->References.Count; ++i)
+            {
+                matches |= std::strstr(declaration->References.Names[i].data(), m_search) != nullptr;
+            }
+        }
+        if (!matches)
+        {
+            return;
+        }
+        char key[96] = {};
+        std::snprintf(key, sizeof(key), "script_%llu_%u_%u", static_cast<unsigned long long>(session.SceneEpoch()), entity.Index, entity.Generation);
+        ZUIBeginColumn(ctx, key, ZFill(), ZFit());
+        const bool disabled  = ctx->Disabled;
+        ctx->Disabled       |= !session.Editable();
+        if (SectionHeading(ctx, key, &m_script_open, title, !ctx->Disabled) && !session.RequestLuaBehavior(entity, {}, {}))
+        {
+            ZENGINE_CORE_WARN("[Inspector] The script component removal could not be queued.")
+        }
+        if (m_script_open)
+        {
+            if (const auto* sync_error = editor.ScriptAuthoringError())
+            {
+                ZUILabelTight(ctx, sync_error, ctx->Theme.TextDim);
+            }
+            const auto* error = catalog ? catalog->BindingError(binding->ManifestUUID, name) : "Enable scripting in the project settings to edit this component.";
+            if (error)
+            {
+                ZUILabelTight(ctx, error, ctx->Theme.TextDim);
+            }
+            if (!error && declaration)
+            {
+                const auto& refs = declaration->References;
+                const auto* end  = refs.Names.begin() + refs.Count;
+                for (auto it = refs.Names.begin(); it != end; ++it)
+                {
+                    DrawLuaReference(ctx, session, world, entity, it->data(), binding->Reference(it->data()), true, width);
+                }
+                for (const auto& assignment : binding->References)
+                {
+                    if (!assignment.Target.is_nil() && std::find(refs.Names.begin(), end, assignment.Name) == end)
+                    {
+                        DrawLuaReference(ctx, session, world, entity, assignment.Name.data(), assignment.Target, false, width);
+                    }
+                }
+                DrawLuaNumbers(ctx, session, entity, *binding, declaration->Numbers, width);
+            }
+        }
+        ctx->Disabled = disabled;
+        ZUIEndColumn(ctx);
     }
 
     // DrawField
@@ -1126,7 +1337,27 @@ namespace Tetragrama::Panels
             ZUIEndRow(ctx);
         }
 
-        // Figma "Component actions": Add Component (primary) and Blueprint / Add Script.
+        const auto* script_catalog    = app->LuaAuthoringCatalog();
+        const auto* script_binding    = eng->Scene->GetComponent<LuaBehaviorComponent>(entity);
+        const bool  can_attach_script = script_catalog && scene->Session && !script_binding && eng->Scene->HasComponent<TransformComponent>(entity) && !ctx->Disabled && scene->Session->Editable();
+        const auto  attach_script     = [&](std::string_view name, const LuaAuthoringEdit* edit = nullptr) {
+            m_script_notice = edit ? app->EditLuaGameplay(*edit) : nullptr;
+            if (!m_script_notice)
+            {
+                m_script_notice = script_catalog->BindingError(script_catalog->ManifestUUID, name);
+            }
+            if (!m_script_notice && !scene->Session->RequestLuaBehavior(entity, script_catalog->ManifestUUID, name))
+            {
+                m_script_notice = "Could not attach this script to the selected entity.";
+            }
+            if (!m_script_notice)
+            {
+                m_script_open = true;
+            }
+        };
+        const auto discover_scripts = [&]() { return app->WorkingSpacePath ? DiscoverLuaComponents(std::filesystem::u8path(app->WorkingSpacePath)) : LuaComponentSources{}; };
+
+        // Native and script components share the same picker.
         {
             const bool disabled = ctx->Disabled;
             ctx->Disabled       = disabled || (scene->Session && !scene->Session->Editable());
@@ -1134,11 +1365,49 @@ namespace Tetragrama::Panels
             ca->Padding[0] = ca->Padding[2] = 10.f;
             ca->Gap                         = 7.f;
             ca->CrossAlign                  = ZUIAlign::Center;
-            ZUISignal add                   = ZUIEditorControl(ctx, "##insp_add", ZUIIcon::Plus, "Add Component", false, true, nullptr, false, true);
-            ZUIEditorControl(ctx, "##insp_script", ZUIIcon::Code, "Blueprint / Add Script", false);
+            ZUISignal              add      = ZUIEditorControl(ctx, "##insp_add", ZUIIcon::Plus, "Add Component", false, true, nullptr, false, true);
+            const std::string_view drag_path(ctx->DragPayload, ctx->DragPayloadLen <= sizeof(ctx->DragPayload) ? ctx->DragPayloadLen : 0u);
+            if (can_attach_script && ctx->DragPayloadKind == ZUIDragPayloadKind::VFSPath && drag_path.ends_with(".lua"))
+            {
+                constexpr char drop_key[] = "##attach_script_drop";
+                auto*          target     = ZUIPushBox(ctx, drop_key, sizeof(drop_key) - 1, ZUI_Clickable | ZUI_DrawText | ZUI_DrawBackground);
+                constexpr char hint[]     = "Drop script to attach";
+                target->Label             = ZUIPushStr(&ctx->FrameArena, hint, sizeof(hint) - 1);
+                target->Size[0]           = ZFill();
+                target->Size[1]           = ZPx(UI::Metrics::HeightControl);
+                target->TextAlign         = ZUITextAlign::Center;
+                ZUIBoxSetColorArr(target, ctx->Theme.InputBg);
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    target->TextColor[i] = ctx->Theme.TextDefault[i];
+                }
+                char path[Core::VFS::VFS_MAX_PATH] = {};
+                if (ZUIAcceptDrop(ctx, target, path, sizeof(path)))
+                {
+                    const auto sources = discover_scripts();
+                    const auto script  = std::find_if(sources.begin(), sources.end(), [&](const auto& entry) { return std::string_view(entry.Path.CStr()) == path; });
+                    if (script != sources.end())
+                    {
+                        const LuaAuthoringEdit edit{.Behavior = script->Name.data(), .Operation = LuaAuthoringOperation::RegisterScript, .ScriptPath = script->Path.CStr()};
+                        attach_script(script->Name.data(), &edit);
+                    }
+                    else
+                    {
+                        m_script_notice = "Use a component script from Assets/Gameplay.";
+                    }
+                }
+                ZUIPopBox(ctx);
+            }
             ZUIEndRow(ctx);
             if (!runtime_inspection && (add.Flags & ZUI_SignalClicked))
             {
+                m_script_notice = nullptr;
+                m_script_target = scene->Session ? scene->Session->TargetFor(entity) : EntityTarget{};
+                if (can_attach_script)
+                {
+                    app->RefreshLuaAuthoringCatalog();
+                    m_script_sources = discover_scripts();
+                }
                 uint64_t            btn_key = ZUIHashStr("##insp_add", 10);
                 ZUIPersistentState* ps      = ZUIStateGetOrInsert(&ctx->StateStore, btn_key);
                 float               py      = (ps && ps->ScreenMaxY > 0.f) ? ps->ScreenMaxY : ctx->MousePos[1];
@@ -1150,7 +1419,7 @@ namespace Tetragrama::Panels
             {
                 bool any = false;
                 registry.ForEach([&](const ComponentMeta& meta) {
-                    if (MaskHas(mask, meta.TypeID))
+                    if (MaskHas(mask, meta.TypeID) || meta.TypeID == ComponentTypeOf<LuaBehaviorComponent>())
                     {
                         return; // already on the actor
                     }
@@ -1181,6 +1450,60 @@ namespace Tetragrama::Panels
                     }
                 });
 
+                if (can_attach_script && scene->Session->Resolve(m_script_target) == entity)
+                {
+                    any = true;
+                    for (size_t i = 0; i < script_catalog->Manifest.Count; ++i)
+                    {
+                        const auto* name                                      = script_catalog->Manifest.Behaviors[i].Name.data();
+                        char        title[Gameplay::MaxBehaviorNameBytes + 1] = {};
+                        FormatScriptLabel(name, title);
+                        char label[sizeof(title) + sizeof("##script_registered_00")] = {};
+                        std::snprintf(label, sizeof(label), "%s##script_registered_%zu", title, i);
+                        if (script_catalog->BindingError(script_catalog->ManifestUUID, name))
+                        {
+                            ZUIMenuItem(ctx, label, false);
+                        }
+                        else if (ZUIMenuItemEx(ctx, label, nullptr))
+                        {
+                            attach_script(name);
+                        }
+                    }
+                    for (size_t i = 0; i < m_script_sources.size(); ++i)
+                    {
+                        const auto& script = m_script_sources[i];
+                        if (script_catalog->Manifest.Find(script.Name.data()))
+                        {
+                            continue;
+                        }
+                        char title[Gameplay::MaxBehaviorNameBytes + 1] = {};
+                        FormatScriptLabel(script.Name.data(), title);
+                        char label[sizeof(title) + sizeof("##script_discovered_00")] = {};
+                        std::snprintf(label, sizeof(label), "%s##script_discovered_%zu", title, i);
+                        if (ZUIMenuItemEx(ctx, label, nullptr))
+                        {
+                            const LuaAuthoringEdit edit{.Behavior = script.Name.data(), .Operation = LuaAuthoringOperation::RegisterScript, .ScriptPath = script.Path.CStr()};
+                            attach_script(script.Name.data(), &edit);
+                        }
+                    }
+                    ZUILabelTight(ctx, "New script name (e.g. pickup)", ctx->Theme.TextDim);
+                    ZUITextField(ctx, "##new_script_name", m_script_name, sizeof(m_script_name), kLabelW * 2.f);
+                    if (ZUIButton(ctx, "Create & Attach Lua Script").Flags & ZUI_SignalClicked)
+                    {
+                        const LuaAuthoringEdit edit{.Behavior = m_script_name};
+                        attach_script(m_script_name, &edit);
+                        if (!m_script_notice)
+                        {
+                            m_script_name[0] = '\0';
+                            ZUIClosePopup(ctx);
+                        }
+                    }
+                    if (m_script_notice)
+                    {
+                        ZUILabelTight(ctx, m_script_notice, ctx->Theme.TextDim);
+                    }
+                }
+
                 if (!any)
                 {
                     ZUIMenuItem(ctx, "No components left to add", false);
@@ -1189,6 +1512,11 @@ namespace Tetragrama::Panels
                 ZUIEndPopup(ctx);
             }
             ctx->Disabled = disabled;
+        }
+
+        if (m_script_notice && !runtime_inspection)
+        {
+            ZUILabelTight(ctx, m_script_notice, ctx->Theme.TextDim);
         }
 
         // Figma "Actor component tree": the actor and the components attached to it.
@@ -1262,6 +1590,10 @@ namespace Tetragrama::Panels
                 static constexpr int kMaxCats       = 16;
                 const char*          cats[kMaxCats] = {};
                 int                  cat_n          = 0;
+                if (script_binding)
+                {
+                    cats[cat_n++] = "Scripts";
+                }
                 registry.ForEach([&](const ComponentMeta& m) {
                     if (!MaskHas(mask, m.TypeID) || !m.Category)
                     {
@@ -1299,7 +1631,7 @@ namespace Tetragrama::Panels
 
         // HOT PATH — runs every frame, no heap allocation allowed.
         registry.ForEach([&](const ComponentMeta& meta) {
-            if (!MaskHas(mask, meta.TypeID))
+            if (!MaskHas(mask, meta.TypeID) || meta.TypeID == ComponentTypeOf<LuaBehaviorComponent>())
             {
                 return;
             }
@@ -1370,7 +1702,7 @@ namespace Tetragrama::Panels
                         const bool flat_inputs = ctx->FlatInputs;
                         ctx->Disabled          = disabled || meta.Fields[fi].ReadOnly;
                         ctx->FlatInputs        = true;
-                        DrawNameEdit(ctx, *scene->Session, entity, key, fmaxf(pw - kLabelW - 2.f * kRowLead - 2.f * kRowGap - kResetSize, 36.f));
+                        DrawNameEdit(ctx, *scene->Session, entity, key, PropertyInputWidth(pw));
                         ctx->Disabled   = disabled;
                         ctx->FlatInputs = flat_inputs;
                         if (!meta.Fields[fi].ReadOnly)
@@ -1402,6 +1734,11 @@ namespace Tetragrama::Panels
 
             ++comp_idx;
         });
+
+        if (scene->Session && script_binding)
+        {
+            DrawScriptComponent(ctx, *app, *scene->Session, *eng->Scene, entity, pw);
+        }
 
         ZUIEndScrollRegion(ctx);
         if (scene->Session && m_name_key && m_name_drawn_frame != ctx->FrameIndex)

@@ -1,5 +1,6 @@
 #pragma once
 #include <ZEngine/Core/Containers/Array.h>
+#include <ZEngine/Core/Containers/Strings.h>
 #include <ZEngine/Core/Memory/Allocator.h>
 #include <ZEngine/ECS/ComponentTypeID.h>
 #include <ZEngine/ECS/EntityID.h>
@@ -43,12 +44,14 @@ namespace ZEngine::ECS
 
     struct SceneReference
     {
-        SceneReferenceKind Kind         = SceneReferenceKind::Entity;
-        uuids::uuid        UUID         = {};
+        SceneReferenceKind           Kind                   = SceneReferenceKind::Entity;
+        uuids::uuid                  UUID                   = {};
         // Schema-owned descriptors, borrowed for the reference visitor call.
         // Legacy consumers may omit them; typed asset consumers validate both.
-        cstring            FieldKey     = nullptr;
-        cstring            AssetKindKey = nullptr;
+        cstring                      FieldKey               = nullptr;
+        cstring                      AssetKindKey           = nullptr;
+        // Optional named dependency of the referenced asset, borrowed during the visitor.
+        Core::Containers::StringView RequiredDependencySlot = {};
     };
 
     struct SceneReferenceOccurrence

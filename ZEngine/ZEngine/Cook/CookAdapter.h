@@ -121,7 +121,7 @@ namespace ZEngine::Cook
         Core::VFS::VFSResult<void> (*Encode)(const void*, const CookAssetInput&, Core::Containers::ArrayView<const CookResolvedDependency>, CookTarget, ICookByteSink&, ICookAllocator&, CookDiagnostics*) = nullptr;
     };
 
-    // All four kinds required; checked once before any capture. Immutable after
+    // The four rendering kinds are required; Lua source support is opt-in. Immutable after
     // initialization, constant-time lookup, no heap or static registration.
     class CookAdapterRegistry
     {
@@ -130,7 +130,7 @@ namespace ZEngine::Cook
         [[nodiscard]] const CookAdapterFns*                             Find(CookAssetKind) const noexcept;
         [[nodiscard]] Core::Containers::ArrayView<const CookAdapterFns> Entries() const noexcept
         {
-            return m_initialized ? Core::Containers::ArrayView<const CookAdapterFns>(m_entries.data(), m_entries.size()) : Core::Containers::ArrayView<const CookAdapterFns>{};
+            return {m_entries.data(), m_count};
         }
         [[nodiscard]] bool IsInitialized() const noexcept
         {
@@ -138,7 +138,8 @@ namespace ZEngine::Cook
         }
 
     private:
-        Core::Containers::FixedArray<CookAdapterFns, 4> m_entries     = {};
+        Core::Containers::FixedArray<CookAdapterFns, 6> m_entries     = {};
+        size_t                                          m_count       = 0;
         bool                                            m_initialized = false;
     };
 
@@ -150,5 +151,7 @@ namespace ZEngine::Cook
     [[nodiscard]] CookAdapterFns             CookMaterialAdapter() noexcept;
     [[nodiscard]] CookAdapterFns             CookMeshAdapter() noexcept;
     [[nodiscard]] CookAdapterFns             CookTextureAdapter() noexcept;
+    [[nodiscard]] CookAdapterFns             CookLuaScriptAdapter() noexcept;
+    [[nodiscard]] CookAdapterFns             CookLuaGameplayManifestAdapter() noexcept;
     [[nodiscard]] CookAdapterFns             CookEnvironmentAdapter() noexcept;
 } // namespace ZEngine::Cook

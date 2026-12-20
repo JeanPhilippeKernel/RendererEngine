@@ -3551,6 +3551,71 @@ TEST_F(EditorSceneIOTest, MaterialAndRigidBodySaveAndReopenThroughTheDocumentPat
     EXPECT_FALSE(Diagnostics.HasErrors());
 }
 
+TEST_F(EditorSceneIOTest, LuaInspectorBindingSavesAndReopensByManifestAndName)
+{
+    ASSERT_TRUE(RegisterLuaBehaviorSceneSchema(Schemas, &Diagnostics));
+    const auto manifest = *uuids::uuid::from_string("e0000000-0000-0000-0000-00000000000e");
+    ASSERT_TRUE(App->Session.RequestLuaBehavior(Entity, manifest, "sample.move"));
+    EXPECT_FALSE(ECS.HasComponent<LuaBehaviorComponent>(Entity));
+    ASSERT_TRUE(App->Session.BeginMutationPhase());
+    ASSERT_TRUE(App->Session.ProcessRequests());
+    EXPECT_TRUE(Owner.IsDirty());
+    App->Session.EndMutationPhase();
+
+    ASSERT_TRUE(Save(Path));
+    EXPECT_FALSE(Owner.IsDirty());
+    const auto target_uuid = ECS.GetComponent<UUIDComponent>(Entity)->Value;
+    ASSERT_TRUE(App->Session.RequestLuaEntityReference(Entity, "player", App->Session.TargetFor(Entity)));
+    ASSERT_TRUE(App->Session.BeginMutationPhase());
+    ASSERT_TRUE(App->Session.ProcessRequests());
+    EXPECT_TRUE(Owner.IsDirty());
+    ASSERT_TRUE(App->Session.Undo());
+    EXPECT_FALSE(Owner.IsDirty());
+    EXPECT_TRUE(ECS.GetComponent<LuaBehaviorComponent>(Entity)->Reference("player").is_nil());
+    ASSERT_TRUE(App->Session.Redo());
+    EXPECT_TRUE(Owner.IsDirty());
+    const ZEngine::Gameplay::LuaNumberParameter radius = {.Name = {{"pickup_radius"}}, .Default = 0.13f, .Min = 0.01f, .Max = 5.f};
+    EXPECT_FALSE(App->Session.RequestLuaNumber(Entity, radius, 6.f));
+    ASSERT_TRUE(App->Session.RequestLuaNumber(Entity, radius, 0.8f));
+    ASSERT_TRUE(App->Session.ProcessRequests());
+    EXPECT_FLOAT_EQ(ECS.GetComponent<LuaBehaviorComponent>(Entity)->Numbers[0].Value, 0.8f);
+    ASSERT_TRUE(App->Session.Undo());
+    EXPECT_FALSE(ECS.GetComponent<LuaBehaviorComponent>(Entity)->Numbers[0].Name[0]);
+    ASSERT_TRUE(App->Session.Redo());
+    App->Session.EndMutationPhase();
+    ASSERT_TRUE(Save(Path));
+    EXPECT_FALSE(Owner.IsDirty());
+    SceneDocument document = {};
+    ASSERT_TRUE(SceneDocument::Read(VFS, Path, Schemas, &document, &Diagnostics));
+    LoadSlots();
+    ZEngine::Helpers::Scope<EditorSceneCandidate> loaded = {};
+    ASSERT_TRUE(EditorSceneCandidate::Prepare(*Engine, std::move(document), Schemas, Path, {}, &loaded, &Diagnostics));
+    size_t matches = 0;
+    loaded->World().ForEach<LuaBehaviorComponent>([&](EntityID, const auto& binding) {
+        EXPECT_EQ(binding.ManifestUUID, manifest);
+        EXPECT_STREQ(binding.Behavior.data(), "sample.move");
+        EXPECT_EQ(binding.Reference("player"), target_uuid);
+        EXPECT_STREQ(binding.Numbers[0].Name.data(), "pickup_radius");
+        EXPECT_FLOAT_EQ(binding.Numbers[0].Value, 0.8f);
+        ++matches;
+    });
+    EXPECT_EQ(matches, 1u);
+
+    ASSERT_TRUE(App->Session.RequestLuaBehavior(Entity, {}, {}));
+    ASSERT_TRUE(App->Session.BeginMutationPhase());
+    ASSERT_TRUE(App->Session.ProcessRequests());
+    EXPECT_TRUE(Owner.IsDirty());
+    EXPECT_FALSE(ECS.HasComponent<LuaBehaviorComponent>(Entity));
+    ASSERT_TRUE(App->Session.Undo());
+    EXPECT_FALSE(Owner.IsDirty());
+    ASSERT_TRUE(App->Session.Redo());
+    EXPECT_TRUE(Owner.IsDirty());
+    EXPECT_FALSE(ECS.HasComponent<LuaBehaviorComponent>(Entity));
+    App->Session.EndMutationPhase();
+    ASSERT_TRUE(Save(Path));
+    EXPECT_EQ(SavedSource(Path).find("LuaBehaviorComponent"), std::string::npos);
+}
+
 TEST_F(EditorSceneIOTest, ActivePreviewCannotBeSavedOrCommittedImplicitly)
 {
     ASSERT_TRUE(App->Session.BeginMutationPhase());

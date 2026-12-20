@@ -40,11 +40,12 @@ namespace ZEngine::Cook
     // a node. No schema callback/string view survives its enumeration call.
     struct CookGraphOccurrence
     {
-        uint32_t    Scene          = CookGraphInvalidIndex;
-        uint32_t    Node           = CookGraphInvalidIndex;
-        uuids::uuid EntityUUID     = {};
-        char        SchemaKey[128] = {};
-        char        FieldKey[128]  = {};
+        uint32_t    Scene            = CookGraphInvalidIndex;
+        uint32_t    Node             = CookGraphInvalidIndex;
+        uuids::uuid EntityUUID       = {};
+        char        SchemaKey[128]   = {};
+        char        FieldKey[128]    = {};
+        char        RequiredSlot[64] = {};
     };
 
     // Run-owned forward graph. One checked, geometrically grown block contains
@@ -72,7 +73,7 @@ namespace ZEngine::Cook
         // Non-nil, typed asset references only. Scene enumeration must enforce
         // its complete occurrence cap before filtering format-defined nils or
         // entity references; entity references remain scene validation's job.
-        [[nodiscard]] Core::VFS::VFSResult<void>     AddRoot(uint32_t scene, const CookAssetIdentity&, const uuids::uuid& entity, Core::Containers::StringView schema, Core::Containers::StringView field);
+        [[nodiscard]] Core::VFS::VFSResult<void>     AddRoot(uint32_t scene, const CookAssetIdentity&, const uuids::uuid& entity, Core::Containers::StringView schema, Core::Containers::StringView field, Core::Containers::StringView required_slot = {});
         [[nodiscard]] Core::VFS::VFSResult<void>     BeginDiscovery();
         // Caller resolves UUID/path pairs against the active frozen catalog
         // BEFORE committing inspection. Every node is inspected exactly once.

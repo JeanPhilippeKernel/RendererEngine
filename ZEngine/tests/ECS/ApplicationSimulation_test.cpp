@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <new>
 
 using namespace ZEngine;
 using namespace ZEngine::ECS;
@@ -238,6 +239,78 @@ TEST_F(ApplicationSimulationTest, PreparedRuntimeServicesExecuteOnlyOnThePublish
     EXPECT_FALSE(Services.Release());
 }
 
+TEST_F(ApplicationSimulationTest, ReplacementGameplayStaysDormantUntilItsWorldIsPublished)
+{
+    ASSERT_TRUE(CreateRuntime());
+    const auto first_entity = Runtime->World().CreateEntity();
+    Runtime->World().AddComponent<SimulationMarker>(first_entity, {});
+    const std::array systems{
+        Gameplay::FixedSystemDefinition{"game.count", +[](Scene& world, float dt, WorldCommands&) {
+                                            world.ForEach<SimulationMarker>([dt](EntityID, SimulationMarker& marker) {
+                                                ++marker.Steps;
+                                                marker.LastDt = dt;
+                                            });
+                                        }}
+    };
+    const std::array phases{
+        Gameplay::FixedPhaseDefinition{systems, "game.simulate"}
+    };
+    auto& catalog = Context->RuntimeSystems;
+    ASSERT_EQ(Gameplay::InstallFixedSchedule(catalog, phases, 0), Gameplay::ScheduleInstallResult::Installed);
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, catalog.Systems(), catalog.MaxCommands()));
+    ASSERT_TRUE(ActivateRuntime());
+
+    Core::Memory::ArenaAllocator   next_arena    = {};
+    PaddedAtomic<bool>             occupied      = {};
+    SceneStorageSlot               slot          = {};
+    SceneStorageLease              lease         = {};
+    SceneDiagnostics               diagnostics   = {};
+    std::unique_ptr<SceneInstance> next          = {};
+    RuntimeWorldServices           next_services = {};
+    Memory.MainArena.CreateSubArena(ZMega(16), &next_arena, "ReplacementGameplayTest");
+    slot = {&next_arena, &occupied};
+    ASSERT_TRUE(SceneStorageLease::Acquire({&slot, 1}, &lease));
+    ASSERT_TRUE(SceneInstance::Create(std::move(lease), &next, &diagnostics));
+    const auto next_entity = next->World().CreateEntity();
+    next->World().AddComponent<SimulationMarker>(next_entity, {});
+
+    const auto generation = Context->ScenePublication.Generation();
+    EXPECT_FALSE(next_services.Prepare(*Context, *next, generation + 1, catalog.Systems(), catalog.MaxCommands()));
+    ASSERT_TRUE(next_services.Prepare(*Context, *next, generation + 1, catalog.Systems(), catalog.MaxCommands(), &Services));
+    Context->RuntimeServices = nullptr;
+    EXPECT_FALSE(next_services.PreparedFor(*Context, *next, generation + 1));
+    Context->RuntimeServices = &Services;
+    EXPECT_TRUE(next_services.PreparedFor(*Context, *next, generation + 1));
+    (void) Advance(Accumulator.FixedDt());
+    EXPECT_EQ(Runtime->World().GetComponent<SimulationMarker>(first_entity)->Steps, 1u);
+    EXPECT_EQ(next->World().GetComponent<SimulationMarker>(next_entity)->Steps, 0u);
+
+    {
+        ScenePublication::Transition transition = {};
+        ASSERT_TRUE(Context->ScenePublication.TryBegin(generation, &transition));
+        Context->Scene           = &next->World();
+        Context->WorldTick       = &next->Tick();
+        Context->WorldCommands   = &next->Commands();
+        Context->ActorManager    = &next->Actors();
+        Context->RuntimeServices = &next_services;
+        transition.Publish();
+    }
+    EXPECT_TRUE(Services.Release());
+    (void) Advance(Accumulator.FixedDt());
+    EXPECT_EQ(next->World().GetComponent<SimulationMarker>(next_entity)->Steps, 1u);
+    EXPECT_FLOAT_EQ(next->World().GetComponent<SimulationMarker>(next_entity)->LastDt, Accumulator.FixedDt());
+    EXPECT_EQ(Runtime->World().GetComponent<SimulationMarker>(first_entity)->Steps, 1u);
+    EXPECT_EQ(World.GetComponent<SimulationMarker>(Entity)->Steps, 0u);
+
+    EXPECT_TRUE(next_services.QuiescentForStop(*Context, *next));
+    Context->RuntimeServices = nullptr;
+    EXPECT_TRUE(next_services.Release());
+    Context->Scene         = &World;
+    Context->WorldTick     = &Tick;
+    Context->WorldCommands = &Commands;
+    Context->ActorManager  = &Actors;
+}
+
 TEST_F(ApplicationSimulationTest, RuntimeCommandSaturationNeverFlushesAPartialBatch)
 {
     ASSERT_TRUE(CreateRuntime());
@@ -271,6 +344,66 @@ TEST_F(ApplicationSimulationTest, RuntimeCommandSaturationNeverFlushesAPartialBa
     EXPECT_TRUE(Runtime->Commands().IsEmpty());
     EXPECT_FALSE(Runtime->Commands().IsBounded());
     EXPECT_EQ(Runtime->World().AliveCount(), 1u);
+}
+
+TEST_F(ApplicationSimulationTest, FailedWorldBehaviorDiscardsCommandsAndReleasesItsState)
+{
+    static uint32_t releases           = 0;
+    releases                           = 0;
+    uint32_t                   initial = 41;
+    const RuntimeWorldBehavior behavior{
+        .Prepare = +[](void* context, Scene&, RuntimeBehaviorResources) noexcept -> void* { return new (std::nothrow) uint32_t{*static_cast<const uint32_t*>(context)}; },
+        .Update =
+            +[](void* state, Scene&, float, WorldCommands& commands) noexcept {
+                ++*static_cast<uint32_t*>(state);
+                EXPECT_TRUE(commands.TrySpawnEntity());
+                return false;
+            },
+        .Release =
+            +[](void* state) noexcept {
+                EXPECT_EQ(*static_cast<uint32_t*>(state), 42u);
+                delete static_cast<uint32_t*>(state);
+                ++releases;
+            },
+        .StatusText = +[](const void* state) noexcept -> std::string_view { return *static_cast<const uint32_t*>(state) == 41u ? "ready" : "updated"; },
+        .Context    = &initial,
+    };
+    ASSERT_TRUE(CreateRuntime());
+    ASSERT_TRUE(Context->RuntimeSystems.Seal({}, 1, behavior));
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, {}, 1));
+    EXPECT_EQ(Services.SystemCount(), 1u);
+    EXPECT_TRUE(Services.StatusText(*Context).empty());
+    ASSERT_TRUE(ActivateRuntime());
+    EXPECT_EQ(Services.StatusText(*Context), "ready");
+    App.Enabled       = false;
+    App.StepRequested = true;
+    (void) Advance(0.f);
+    (void) Advance(0.f);
+    EXPECT_TRUE(Services.Failed());
+    EXPECT_EQ(App.CompletedSteps, 0u);
+    EXPECT_EQ(Runtime->World().AliveCount(), 0u);
+    EXPECT_TRUE(Runtime->Commands().IsEmpty());
+    EXPECT_TRUE(Services.QuiescentForStop(*Context, *Runtime));
+    Context->RuntimeServices = nullptr;
+    EXPECT_TRUE(Services.StatusText(*Context).empty());
+    ASSERT_TRUE(Services.Release());
+    EXPECT_FALSE(Services.Release());
+    EXPECT_EQ(releases, 1u);
+}
+
+TEST_F(ApplicationSimulationTest, RejectedWorldBehaviorDoesNotBindTheCandidate)
+{
+    const RuntimeWorldBehavior behavior{
+        .Prepare = +[](void*, Scene&, RuntimeBehaviorResources) noexcept -> void* { return nullptr; },
+        .Update  = +[](void*, Scene&, float, WorldCommands&) noexcept { return true; },
+        .Release = +[](void*) noexcept {},
+    };
+    ASSERT_TRUE(CreateRuntime());
+    ASSERT_TRUE(Context->RuntimeSystems.Seal({}, 1, behavior));
+    EXPECT_FALSE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, {}, 1));
+    EXPECT_FALSE(Runtime->Commands().IsBounded());
+    EXPECT_EQ(Context->Scene, &World);
+    EXPECT_FALSE(Services.Release());
 }
 
 TEST_F(ApplicationSimulationTest, RuntimeServiceRejectsInvalidPreparationWithoutRunningCallbacks)

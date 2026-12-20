@@ -1,13 +1,16 @@
 #pragma once
+#include <Tetragrama/EditorLuaAuthoring.h>
 #include <Tetragrama/EditorTarget.h>
 #include <Tetragrama/Layers/ZUILayer.h>
 #include <ZEngine/ECS/Reflection/ComponentMeta.h>
+#include <ZEngine/Gameplay/LuaActionMap.h>
 #include <ZEngine/UI/ZUIIcons.h>
 #include <ZEngine/UI/ZUIPanel.h>
 #include <array>
 
 namespace Tetragrama
 {
+    struct Editor;
     class EditorSession;
     struct EditorControlDrag;
 } // namespace Tetragrama
@@ -47,6 +50,7 @@ namespace Tetragrama::Panels
 
     private:
         friend struct InspectorPanelTestAccess;
+        void                 DrawScriptComponent(ZEngine::UI::ZUIContext*, Editor&, EditorSession&, const ZEngine::ECS::Scene&, ZEngine::ECS::EntityID, float width);
         void                 BeginNameEdit(ZEngine::UI::ZUIContext* ctx, EditorSession& session, ZEngine::ECS::EntityID entity, uint64_t key);
         void                 FinishNameEdit(ZEngine::UI::ZUIContext* ctx, EditorSession& session, bool commit);
         void                 DrawNameEdit(ZEngine::UI::ZUIContext* ctx, EditorSession& session, ZEngine::ECS::EntityID entity, const char* key, float width);
@@ -70,6 +74,12 @@ namespace Tetragrama::Panels
             uint64_t     ControlKey = 0;
             uint64_t     PopupKey   = 0;
         };
-        std::array<PropertyBinding, 2> m_property_bindings = {};
+        std::array<PropertyBinding, 2> m_property_bindings                                        = {};
+
+        LuaComponentSources            m_script_sources                                           = {};
+        EntityTarget                   m_script_target                                            = {};
+        char                           m_script_name[ZEngine::Gameplay::MaxBehaviorNameBytes + 1] = {};
+        cstring                        m_script_notice                                            = nullptr;
+        bool                           m_script_open                                              = true;
     };
 } // namespace Tetragrama::Panels

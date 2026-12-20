@@ -1,9 +1,11 @@
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/Panels/ViewportPanel.h>
 #include <ZEngine/Applications/AppRenderPipeline.h>
+#include <ZEngine/ECS/RuntimeWorldServices.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Rendering/Renderers/GraphicRenderer.h>
+#include <ZEngine/UI/GameplayStatusOverlay.h>
 #include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <cstdio>
@@ -347,6 +349,15 @@ namespace Tetragrama::Panels
 
         ZUIEndColumn(ctx);
         app->GizmoViewport.BuildPill(app->Session, ctx);
+        if (app->PlayMode() != EditorPlayCoordinator::Mode::Edit)
+        {
+            const auto* engine = ZEngine::Engine::GetContext();
+            if (engine && engine->RuntimeServices)
+            {
+                constexpr float ToolbarClearance = 36.f;
+                DrawGameplayStatus(*ctx, engine->RuntimeServices->StatusText(*engine), rect[0], rect[1] + ToolbarClearance * ctx->UIScale, sw);
+            }
+        }
     }
 
 } // namespace Tetragrama::Panels

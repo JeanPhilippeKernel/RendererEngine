@@ -21,14 +21,20 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include "../../tests/scene/GameplayMovementFixture.h"
 #include "SceneLifecycleInputPolicy.h"
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+#include "../../tests/scene/GameplayStatusOverlay.h"
+#endif
 
 using Clock = std::chrono::steady_clock;
 using ZEngine::ECS::Components::TransformComponent;
 using ZEngine::ECS::Components::UUIDComponent;
-using Mode            = Tetragrama::EditorPlayCoordinator::Mode;
-using PlayState       = Tetragrama::EditorPlayCaptureHost::State;
-using ResourceManager = ZEngine::Rendering::RenderResourceManager;
+using Mode                = Tetragrama::EditorPlayCoordinator::Mode;
+using PlayState           = Tetragrama::EditorPlayCaptureHost::State;
+using ResourceManager     = ZEngine::Rendering::RenderResourceManager;
+namespace MovementFixture = ZEngine::Tests::GameplayMovementFixture;
+using MovementFixture::FindPosition;
 
 namespace Tetragrama
 {
@@ -71,24 +77,6 @@ namespace Tetragrama
 
 namespace
 {
-    void MoveRuntime(ZEngine::ECS::Scene& world, float, ZEngine::ECS::WorldCommands&)
-    {
-        world.ForEach<TransformComponent>([](ZEngine::ECS::EntityID, TransformComponent& value) { value.Position.x += 1.f; });
-    }
-
-    bool FindPosition(ZEngine::ECS::Scene& scene, const uuids::uuid& uuid, float* position)
-    {
-        bool found = false;
-        scene.ForEach<UUIDComponent, TransformComponent>([&](ZEngine::ECS::EntityID, UUIDComponent& identity, TransformComponent& value) {
-            if (identity.Value == uuid)
-            {
-                *position = value.Position.x;
-                found     = true;
-            }
-        });
-        return found;
-    }
-
     struct LifecycleEditor final : Tetragrama::Editor
     {
         enum class Phase : uint8_t
@@ -110,42 +98,48 @@ namespace
             VisualAfter
         };
 
-        std::ofstream                                                       Samples                = {};
-        uint32_t                                                            Cycles                 = 0;
-        uint32_t                                                            Warmup                 = 0;
-        uint32_t                                                            Completed              = 0;
-        uint32_t                                                            ExpectedDraws          = 0;
-        uint32_t                                                            ExpectedMaterials      = 0;
-        uint32_t                                                            PausedUpdates          = 0;
-        uint32_t                                                            HeldUpdates            = 0;
-        Phase                                                               Current                = Phase::Initial;
-        Clock::time_point                                                   Started                = Clock::now();
-        Clock::time_point                                                   ReadySince             = {};
-        Clock::time_point                                                   BaselineStarted        = {};
-        Clock::time_point                                                   CycleStarted           = {};
-        Clock::time_point                                                   FinalSteadyStarted     = {};
-        ZEngine::ECS::Scene*                                                AuthoringWorld         = nullptr;
-        Tetragrama::EditorScene*                                            AuthoringOwner         = nullptr;
-        uuids::uuid                                                         Entity                 = {};
-        ZEngine::ECS::EntityID                                              AuthoringEntity        = {};
-        ZEngine::ECS::SceneGridSettings                                     Grid                   = {};
-        ZEngine::ECS::SceneGridSettings                                     OriginalGrid           = {};
-        uint64_t                                                            Epoch                  = 0;
-        uint64_t                                                            Revision               = 0;
-        uint64_t                                                            Generation             = 0;
-        uint64_t                                                            RuntimeFirstSubmission = 0;
-        uint64_t                                                            RuntimeFirstTimeline   = 0;
-        uint64_t                                                            RuntimeGpuCompletion   = 0;
-        uint64_t                                                            InitialResizeSequence  = 0;
-        uint32_t                                                            InitialFramebufferW    = 0;
-        uint32_t                                                            InitialFramebufferH    = 0;
-        uint32_t                                                            InitialViewportW       = 0;
-        uint32_t                                                            InitialViewportH       = 0;
-        uint32_t                                                            UndoCount              = 0;
-        uint32_t                                                            RedoCount              = 0;
-        float                                                               AuthoringPosition      = 0.f;
-        float                                                               OriginalPosition       = 0.f;
-        float                                                               PausedPosition         = 0.f;
+        std::ofstream                   Samples                = {};
+        uint32_t                        Cycles                 = 0;
+        uint32_t                        Warmup                 = 0;
+        uint32_t                        Completed              = 0;
+        uint32_t                        ExpectedDraws          = 0;
+        uint32_t                        ExpectedMaterials      = 0;
+        uint32_t                        PausedUpdates          = 0;
+        uint32_t                        HeldUpdates            = 0;
+        Phase                           Current                = Phase::Initial;
+        Clock::time_point               Started                = Clock::now();
+        Clock::time_point               ReadySince             = {};
+        Clock::time_point               BaselineStarted        = {};
+        Clock::time_point               CycleStarted           = {};
+        Clock::time_point               FinalSteadyStarted     = {};
+        ZEngine::ECS::Scene*            AuthoringWorld         = nullptr;
+        Tetragrama::EditorScene*        AuthoringOwner         = nullptr;
+        uuids::uuid                     Entity                 = {};
+        ZEngine::ECS::EntityID          AuthoringEntity        = {};
+        ZEngine::ECS::SceneGridSettings Grid                   = {};
+        ZEngine::ECS::SceneGridSettings OriginalGrid           = {};
+        uint64_t                        Epoch                  = 0;
+        uint64_t                        Revision               = 0;
+        uint64_t                        Generation             = 0;
+        uint64_t                        RuntimeFirstSubmission = 0;
+        uint64_t                        RuntimeFirstTimeline   = 0;
+        uint64_t                        RuntimeGpuCompletion   = 0;
+        uint64_t                        InitialResizeSequence  = 0;
+        uint32_t                        InitialFramebufferW    = 0;
+        uint32_t                        InitialFramebufferH    = 0;
+        uint32_t                        InitialViewportW       = 0;
+        uint32_t                        InitialViewportH       = 0;
+        uint32_t                        UndoCount              = 0;
+        uint32_t                        RedoCount              = 0;
+        float                           AuthoringPosition      = 0.f;
+        float                           OriginalPosition       = 0.f;
+        float                           PausedPosition         = 0.f;
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+        uint32_t PausedLuaUpdates      = 0;
+        uint32_t LuaStartsAtCycleStart = 0;
+        float    PausedDriftPosition   = 0.f;
+        bool     FaultLastLuaStep      = false;
+#endif
         ResourceManager::SceneResourcePreparationId                         RuntimeId              = {};
         ResourceManager::SceneResourceLease                                 Reader                 = {};
         std::array<uint64_t, 8>                                             Baseline               = {};
@@ -429,6 +423,9 @@ namespace
             }
             CancelWorkerReady      = false;
             RuntimeIdentityChecked = false;
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+            LuaStartsAtCycleStart = MovementFixture::Observations.Started;
+#endif
             if (Completed % 4 == 1)
             {
                 if (!RequestStop())
@@ -450,6 +447,15 @@ namespace
 
         void FinishCycle(ZEngine::EngineContext& engine, bool cancelled)
         {
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+            const auto& lifecycle       = MovementFixture::Observations;
+            const auto  expected_starts = LuaStartsAtCycleStart + (cancelled ? 0u : 1u);
+            if (lifecycle.Prepared != lifecycle.Released || lifecycle.Started != expected_starts)
+            {
+                Fail("expected one fresh Lua VM per Play and no retained VM after Stop");
+                return;
+            }
+#endif
             const auto expected = Generation + (cancelled ? 0 : 2);
             if (engine.ScenePublication.Generation() != expected || engine.Scene != AuthoringWorld || Session.AuthoringSuspended() || !AuthoringIntact())
             {
@@ -568,6 +574,57 @@ namespace
             StartCycle(engine);
         }
 
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+        bool AuthorLuaBindings(ZEngine::EngineContext& engine)
+        {
+            const auto* catalog = LuaAuthoringCatalog();
+            if (!catalog || catalog->CatalogError())
+            {
+                return false;
+            }
+            ZEngine::ECS::EntityID primary = {}, drift = {};
+            AuthoringWorld->ForEach<UUIDComponent, TransformComponent>([&](ZEngine::ECS::EntityID id, const auto& uuid, const auto&) {
+                if (uuid.Value == MovementFixture::DriftEntity)
+                {
+                    drift = id;
+                }
+                else if (!primary.IsValid())
+                {
+                    primary = id;
+                }
+            });
+            if (!primary.IsValid() || !drift.IsValid())
+            {
+                return false;
+            }
+            const auto manifest = catalog->ManifestUUID;
+            const auto apply    = [&]() {
+                if (!Session.BeginMutationPhase())
+                {
+                    return false;
+                }
+                const bool applied = Session.ProcessRequests();
+                Session.EndMutationPhase();
+                return applied;
+            };
+            if (!Session.RequestLuaBehavior(primary, manifest, "sample.undeclared") || !apply())
+            {
+                return false;
+            }
+            ZEngine::ECS::SceneDiagnostics diagnostics = {};
+            if (BeginPlayCapture(engine, &diagnostics) || PlayMode() != Mode::Edit || !diagnostics.HasErrors() || std::string_view(diagnostics.Entries[0].Message).find("Behavior is not declared") == std::string_view::npos)
+            {
+                return false;
+            }
+            if (!Session.RequestLuaBehavior(primary, manifest, "sample.move") || !Session.RequestLuaBehavior(drift, manifest, "sample.drift") || !apply() || !Session.Dirty())
+            {
+                return false;
+            }
+            std::fprintf(stderr, "gameplay authoring: rejected invalid binding before Play and applied two named bindings\n");
+            return true;
+        }
+#endif
+
         void OnUpdate(float dt) override
         {
             Editor::OnUpdate(dt);
@@ -639,7 +696,20 @@ namespace
                     Fail("configured source scene was not published");
                     return;
                 }
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                if (!AuthorLuaBindings(engine))
+                {
+                    Fail("could not validate and attach named Lua behaviors through the editor mutation path");
+                    return;
+                }
+#endif
                 AuthoringWorld->ForEach<UUIDComponent, TransformComponent>([&](ZEngine::ECS::EntityID id, UUIDComponent& identity, TransformComponent& value) {
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                    if (identity.Value == MovementFixture::DriftEntity || !AuthoringWorld->GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(id))
+                    {
+                        return;
+                    }
+#endif
                     if (Entity.is_nil() && !identity.Value.is_nil())
                     {
                         Entity           = identity.Value;
@@ -864,11 +934,32 @@ namespace
                     return;
                 }
                 PausedUpdates = 0;
-                Current       = Phase::Pause;
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                PausedLuaUpdates = MovementFixture::Observations.Updates;
+                if (!FindPosition(*engine.Scene, MovementFixture::DriftEntity, &PausedDriftPosition) || PausedDriftPosition <= 4.f)
+                {
+                    Fail("second Lua behavior did not run before Pause");
+                    return;
+                }
+#endif
+                Current = Phase::Pause;
                 return;
             }
             if (Current == Phase::Pause)
             {
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                if (MovementFixture::Observations.Updates != PausedLuaUpdates)
+                {
+                    Fail("Lua ran while paused");
+                    return;
+                }
+                float drift = 0.f;
+                if (!FindPosition(*engine.Scene, MovementFixture::DriftEntity, &drift) || drift != PausedDriftPosition)
+                {
+                    Fail("second Lua behavior ran while paused");
+                    return;
+                }
+#endif
                 float position = 0.f;
                 if (PlayMode() != Mode::Paused || !FindPosition(*engine.Scene, Entity, &position) || position != PausedPosition)
                 {
@@ -877,6 +968,9 @@ namespace
                 }
                 if (++PausedUpdates >= 3 && (!Visual || CaptureVisual("runtime-paused.ppm", Generation + 1)))
                 {
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                    MovementFixture::FaultOnNextUpdate = FaultLastLuaStep && Completed + 1 == Cycles + Warmup;
+#endif
                     if (!RequestStep())
                     {
                         Fail("single step rejected");
@@ -889,10 +983,45 @@ namespace
             if (Current == Phase::Step)
             {
                 float position = 0.f;
-                if (PlayMode() != Mode::Paused || !FindPosition(*engine.Scene, Entity, &position) || position != PausedPosition + 1.f)
+                float expected = PausedPosition + MovementFixture::StepDelta;
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                if (MovementFixture::Observations.Updates != PausedLuaUpdates + 1)
+                {
+                    Fail("Lua did not run exactly once on Step");
+                    return;
+                }
+                const bool expected_fault = FaultLastLuaStep && Completed + 1 == Cycles + Warmup;
+                if (!engine.RuntimeServices || engine.RuntimeServices->Failed() != expected_fault)
+                {
+                    Fail("unexpected Lua step failure state");
+                    return;
+                }
+                if (expected_fault)
+                {
+                    expected = PausedPosition;
+                }
+                float      drift          = 0.f;
+                const auto expected_drift = PausedDriftPosition + (expected_fault ? 0.f : MovementFixture::DriftDelta);
+                if (!FindPosition(*engine.Scene, MovementFixture::DriftEntity, &drift) || drift != expected_drift)
+                {
+                    Fail("second Lua behavior applied an unexpected displacement");
+                    return;
+                }
+#endif
+                if (PlayMode() != Mode::Paused || !FindPosition(*engine.Scene, Entity, &position) || position != expected)
                 {
                     Fail("single step did not run exactly once");
                     return;
+                }
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+                if (expected_fault)
+                {
+                    std::fprintf(stderr, "gameplay parity: editor Lua fault paused without movement\n");
+                }
+                else
+#endif
+                {
+                    MovementFixture::PrintObservation("editor", PausedPosition, position);
                 }
                 if (!RequestStop())
                 {
@@ -945,6 +1074,29 @@ namespace
         }
     };
 
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+    struct LuaAuthoringEditor final : Tetragrama::Editor
+    {
+        void OnInitialized() override
+        {
+            Editor::OnInitialized();
+            (void) MovementFixture::Keyboard.Bind(*ZEngine::Engine::GetContext()->InputManager);
+        }
+
+        void OnRenderUI() override
+        {
+            Editor::OnRenderUI();
+            auto*                                    ctx    = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+            ZEngine::Core::Maths::Geometry::Viewport bounds = {};
+            if (PlayMode() != Mode::Edit && GizmoViewport.ReadBounds(ctx, bounds))
+            {
+                constexpr float ToolbarClearance = 36.f;
+                ZEngine::Tests::GameplayStatusOverlay::Draw(*ctx, bounds.Origin.x, bounds.Origin.y + ToolbarClearance * ctx->UIScale, bounds.Size.x);
+            }
+        }
+    };
+#endif
+
     bool ParseCount(const char* text, uint32_t* output)
     {
         const std::string_view value(text);
@@ -955,13 +1107,21 @@ namespace
 
 int main(int argc, char** argv)
 {
-    if (argc < 5 || argc > 8)
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+    const bool author = argc == 4 && std::string_view(argv[1]) == "--author";
+#else
+    constexpr bool author = false;
+#endif
+    if (!author && (argc < 5 || argc > 8))
     {
         std::fprintf(
             stderr,
             "usage: PlayLifecycleProcess project.json evidence-directory measured-cycles warmup-cycles [trace|trace-visible|zero-retention|resources|resources-visible|immediate|shutdown-preparing|shutdown-playing|visual [expected-draws [expected-materials]]]\nRequires desktop Vulkan and ZENGINE_ASSET_ROOT; never saves the project. Trace is intended for short runs and fails if the bounded capture is incomplete. trace-visible and resources-visible wait for a visible window on macOS. Zero-retention requires at least eight warmup cycles and checks warmed "
             "allocation/pin baselines. Resources records "
             "process-lifetime allocator peaks and configured ceilings. Immediate starts as soon as the first scene is rendered. Shutdown modes terminate with submitted preparation work or an active runtime frame. Visual requires one measured cycle and no warmup.\n");
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+        std::fprintf(stderr, "Interactive prototype: GameplayParityEditor --author project.json log-directory\n");
+#endif
         return 2;
     }
     const bool trace_visible      = argc >= 6 && std::string_view(argv[5]) == "trace-visible";
@@ -973,7 +1133,12 @@ int main(int argc, char** argv)
     const bool shutdown_preparing = argc >= 6 && std::string_view(argv[5]) == "shutdown-preparing";
     const bool shutdown_playing   = argc >= 6 && std::string_view(argv[5]) == "shutdown-playing";
     const bool visual             = argc >= 6 && std::string_view(argv[5]) == "visual";
-    if (argc >= 6 && !trace && !zero_retention && !resources && !immediate && !shutdown_preparing && !shutdown_playing && !visual)
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+    const bool lua_fault = argc >= 6 && std::string_view(argv[5]) == "lua-last-step-fault";
+#else
+    constexpr bool lua_fault = false;
+#endif
+    if (argc >= 6 && !trace && !zero_retention && !resources && !immediate && !shutdown_preparing && !shutdown_playing && !visual && !lua_fault)
     {
         return 2;
     }
@@ -999,19 +1164,24 @@ int main(int argc, char** argv)
     }
 #endif
     uint32_t cycles = 0, warmup = 0, expected_draws = 0, expected_materials = 0;
-    if (!ParseCount(argv[3], &cycles) || !cycles || !ParseCount(argv[4], &warmup) || (zero_retention && warmup < 8) || (visual && (cycles != 1 || warmup != 0)) || (argc >= 7 && (!ParseCount(argv[6], &expected_draws) || !expected_draws || expected_draws > ResourceManager::SceneDrawCapacity)) || (argc == 8 && (!ParseCount(argv[7], &expected_materials) || !expected_materials || expected_materials > ResourceManager::FrameMaterialCapacity || expected_materials > expected_draws)))
+    if (!author && (!ParseCount(argv[3], &cycles) || !cycles || !ParseCount(argv[4], &warmup) || (zero_retention && warmup < 8) || (visual && (cycles != 1 || warmup != 0)) || (argc >= 7 && (!ParseCount(argv[6], &expected_draws) || !expected_draws || expected_draws > ResourceManager::SceneDrawCapacity)) || (argc == 8 && (!ParseCount(argv[7], &expected_materials) || !expected_materials || expected_materials > ResourceManager::FrameMaterialCapacity || expected_materials > expected_draws))))
     {
         return 2;
     }
-    std::error_code             error = {};
-    const std::filesystem::path evidence(argv[2]);
+    std::error_code             error   = {};
+    const char*                 project = argv[author ? 2 : 1];
+    const std::filesystem::path evidence(argv[author ? 3 : 2]);
     std::filesystem::create_directories(evidence, error);
-    if (error || std::filesystem::exists(evidence / "play-cycles.csv") || (resources && std::filesystem::exists(evidence / "play-resources.csv")))
+    if (error || (!author && (std::filesystem::exists(evidence / "play-cycles.csv") || (resources && std::filesystem::exists(evidence / "play-resources.csv")))))
     {
         return 2;
     }
-    std::ofstream samples(evidence / "play-cycles.csv");
-    if (!samples)
+    std::ofstream samples = {};
+    if (!author)
+    {
+        samples.open(evidence / "play-cycles.csv");
+    }
+    if (!author && !samples)
     {
         return 2;
     }
@@ -1026,27 +1196,54 @@ int main(int argc, char** argv)
     ZEngine::Logging::LoggerConfiguration configuration = {};
     configuration.OutputDirectory                       = evidence.string();
     ZEngine::Logging::Logger::Initialize(&logging, configuration);
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+    MovementFixture::AuthoringManifestPath = std::filesystem::absolute(project).parent_path() / "Assets" / "Gameplay" / "gameplay.zegameplay";
+    if (author)
+    {
+        auto* editor                = ZPushStructCtor<LuaAuthoringEditor>(&memory.BootstrapArena);
+        editor->ConfigFile          = project;
+        editor->EnableRenderOverlay = true;
+        const bool configured       = editor->ConfigureLuaAuthoring(MovementFixture::AuthoringManifestPath) && MovementFixture::ConfigurePlayable(*editor);
+        if (configured)
+        {
+            editor->Initialize(&memory);
+            editor->Run();
+            editor->Shutdown();
+            editor->OnClosed();
+        }
+        editor->~LuaAuthoringEditor();
+        ZEngine::Logging::Logger::Dispose();
+        memory.Shutdown();
+        return configured ? 0 : 2;
+    }
+#endif
     auto* app                               = ZPushStructCtor<LifecycleEditor>(&memory.BootstrapArena);
-    app->ConfigFile                         = argv[1];
+    app->ConfigFile                         = project;
     app->WindowCfg.WaitForVisibleTestWindow = trace_visible || resources_visible;
     app->FixedWindow                        = trace_visible || resources_visible;
     app->EnableRenderOverlay                = true;
     app->Cycles                             = cycles;
-    app->Warmup                             = warmup;
-    app->ExpectedDraws                      = expected_draws;
-    app->ExpectedMaterials                  = expected_materials;
-    app->Trace                              = trace;
-    app->ResourceEvidence                   = resources;
-    app->ZeroRetention                      = zero_retention;
-    app->Immediate                          = immediate;
-    app->ShutdownPreparing                  = shutdown_preparing;
-    app->ShutdownPlaying                    = shutdown_playing;
-    app->Visual                             = visual;
-    app->EvidenceDirectory                  = evidence;
-    app->Samples                            = std::move(samples);
+#if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+    app->FaultLastLuaStep = lua_fault;
+    if (!app->ConfigureLuaAuthoring(MovementFixture::AuthoringManifestPath))
+    {
+        return 2;
+    }
+#endif
+    app->Warmup            = warmup;
+    app->ExpectedDraws     = expected_draws;
+    app->ExpectedMaterials = expected_materials;
+    app->Trace             = trace;
+    app->ResourceEvidence  = resources;
+    app->ZeroRetention     = zero_retention;
+    app->Immediate         = immediate;
+    app->ShutdownPreparing = shutdown_preparing;
+    app->ShutdownPlaying   = shutdown_playing;
+    app->Visual            = visual;
+    app->EvidenceDirectory = evidence;
+    app->Samples           = std::move(samples);
     app->Samples << "cycle,phase,operation,elapsed_ms,generation_before,generation_after,start_ns,end_ns,cancel_worker_ready,first_submission_ns,first_gpu_completion_observed_ns\n";
-    const std::array<ZEngine::ECS::SystemFn, 1> systems = {MoveRuntime};
-    if (!app->ConfigurePlaySystems(systems))
+    if (!MovementFixture::Configure(*app))
     {
         std::fprintf(stderr, "could not configure trusted runtime system\n");
         return 2;

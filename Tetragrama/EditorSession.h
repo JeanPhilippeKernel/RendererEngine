@@ -11,8 +11,10 @@
 #include <Tetragrama/SelectedRootCache.h>
 #include <Tetragrama/SelectionModel.h>
 #include <ZEngine/ECS/AuthoredComponentValues.h>
+#include <ZEngine/ECS/Components/LuaBehaviorComponent.h>
 #include <ZEngine/ECS/SceneGridSettings.h>
 #include <array>
+#include <optional>
 #include <string_view>
 #include <thread>
 
@@ -166,6 +168,10 @@ namespace Tetragrama
         [[nodiscard]] bool     RequestRename(const EntityTarget& target, std::string_view expected, std::string_view name);
         /// @brief Untracked structural edit, identified by registry name rather than a retained callback/type pointer.
         [[nodiscard]] bool     RequestAddComponent(ZEngine::ECS::EntityID entity, std::string_view component);
+        /// A nil manifest and empty name remove the authored binding.
+        [[nodiscard]] bool     RequestLuaBehavior(ZEngine::ECS::EntityID entity, const uuids::uuid& manifest, std::string_view behavior);
+        [[nodiscard]] bool     RequestLuaEntityReference(ZEngine::ECS::EntityID entity, std::string_view name, EntityTarget target = {});
+        [[nodiscard]] bool     RequestLuaNumber(ZEngine::ECS::EntityID entity, const ZEngine::Gameplay::LuaNumberParameter& parameter, std::optional<float> value);
         /// @brief Validate the original semantic property, then invalidate history before writing only that property.
         [[nodiscard]] bool     RequestUntrackedProperty(ZEngine::ECS::EntityID entity, EditorUntrackedProperty property, const EditorUntrackedValue& value);
         [[nodiscard]] bool     RequestDelete(ZEngine::ECS::EntityID entity);
@@ -459,6 +465,16 @@ namespace Tetragrama
         };
         static_assert(sizeof(GridChange) <= 320);
 
+        struct LuaBindingChange
+        {
+            uuids::uuid                                    UUID      = {};
+            uint64_t                                       Epoch     = 0;
+            ZEngine::ECS::Components::LuaBehaviorComponent Before    = {};
+            ZEngine::ECS::Components::LuaBehaviorComponent After     = {};
+            bool                                           HadBefore = false;
+            bool                                           HasAfter  = false;
+        };
+
         enum class RequestKind : uint8_t
         {
             Command,
@@ -471,10 +487,19 @@ namespace Tetragrama
             Reparent,
             Rename,
             AddComponent,
+            LuaBehavior,
             UntrackedProperty,
             DeleteEntity,
             CreateCollection,
             GizmoSettings,
+        };
+
+        struct PendingLuaRequest
+        {
+            ZEngine::ECS::Components::LuaBehaviorComponent Binding         = {};
+            ZEngine::ECS::Components::LuaBehaviorComponent ExpectedBinding = {};
+            EntityTarget                                   ReferenceTarget = {};
+            uint64_t                                       BindingLifetime = 0;
         };
 
         struct PendingRequest
@@ -504,12 +529,14 @@ namespace Tetragrama
             EditorUntrackedProperty           Property            = EditorUntrackedProperty::LightColor;
             EditorUntrackedValue              PropertyValue       = {};
             EditorUntrackedValue              ExpectedProperty    = {};
+            uint32_t                          LuaPayload          = 0;
             Gizmo::Change                     GizmoChange         = {};
             std::array<char, 128>             Name                = {};
             std::array<char, 128>             ExpectedName        = {};
         };
 
         bool                                                                                    Enqueue(const PendingRequest& request);
+        bool                                                                                    EnqueueLua(PendingRequest& request, const PendingLuaRequest& payload);
         bool                                                                                    ApplyGizmoChange(const Gizmo::Change& change);
         bool                                                                                    ApplySelectionSet(std::span<const EntityTarget> targets, const uuids::uuid& active, bool additive);
         bool                                                                                    CaptureEditRequest(PendingRequest& request, ZEngine::ECS::EntityID entity, bool transform, ZEngine::ECS::AuthoredFloatField field);
@@ -549,10 +576,15 @@ namespace Tetragrama
         static void                                                                             ApplyTransformOperation(void* context, std::span<const std::byte> payload, bool undo);
         static bool                                                                             ValidateFieldOperation(void* context, std::span<const std::byte> payload, bool undo);
         static void                                                                             ApplyFieldOperation(void* context, std::span<const std::byte> payload, bool undo);
+        bool                                                                                    ApplyLuaBindingRequest(const PendingRequest& request);
+        static EditorOperation                                                                  LuaBindingOperation();
+        static bool                                                                             ValidateLuaBindingOperation(void* context, std::span<const std::byte> payload, bool undo);
+        static void                                                                             ApplyLuaBindingOperation(void* context, std::span<const std::byte> payload, bool undo);
 
         SelectionModel                                                                          m_selection                 = {};
         SelectedRootCache                                                                       m_selected_roots            = {};
         ZEngine::Core::Containers::Array<EntityTarget>                                          m_selection_requests        = {};
+        ZEngine::Core::Containers::Array<PendingLuaRequest>                                     m_lua_requests              = {};
         Gizmo::State                                                                            m_gizmo                     = {};
         EntityTargetResolver                                                                    m_targets                   = {};
         EditorHistory                                                                           m_history                   = {};

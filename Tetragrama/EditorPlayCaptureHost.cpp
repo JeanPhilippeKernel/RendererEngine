@@ -853,6 +853,11 @@ namespace Tetragrama
             SceneDiagnosticError(diagnostics, "This scene contains components without an approved Play service contract.", SceneDiagnosticCode::UnsupportedCapability);
             return EntryResult::Rejected;
         }
+        if (report->UnsupportedServices & PlayBit(PlayService::LuaBehavior))
+        {
+            SceneDiagnosticError(diagnostics, "This scene declares Lua gameplay but no Play behavior backend is installed.", SceneDiagnosticCode::UnsupportedCapability);
+            return EntryResult::Rejected;
+        }
         if (report->UnsupportedServices & ~PlayBit(PlayService::Gameplay))
         {
             SceneDiagnosticError(diagnostics, "This scene requires an unsupported Play service.", SceneDiagnosticCode::UnsupportedCapability);
@@ -1126,7 +1131,12 @@ namespace Tetragrama
 
     bool EditorPlayCaptureHost::PauseRuntime()
     {
-        if (m_state != State::Playing || !m_preparation.PauseRuntime())
+        if (m_state != State::Playing)
+        {
+            return false;
+        }
+        const bool failed_step = m_services.Failed() && m_preparation.Mode() == EditorPlayCoordinator::Mode::Stepping;
+        if (failed_step ? !m_preparation.FinishRuntimeStep() : !m_preparation.PauseRuntime())
         {
             return false;
         }
@@ -1283,6 +1293,10 @@ namespace Tetragrama
             return true;
         }
         result = InspectPlayServices(m_capabilities, *m_engine->ActorManager, *m_engine->WorldTick, *m_engine->WorldCommands);
+        if (m_engine->RuntimeSystems.Behavior().Prepare)
+        {
+            result.UnsupportedServices &= ~PlayBit(PlayService::LuaBehavior);
+        }
         InspectCpuOverlap(*m_engine, *m_authoring, *m_assets, candidate, result);
         if (m_engine->Device)
         {

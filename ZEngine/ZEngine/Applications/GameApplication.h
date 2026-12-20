@@ -6,6 +6,7 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/TimeStep.h>
 #include <ZEngine/Core/VFS/IVFSBackend.h>
+#include <ZEngine/Gameplay/GameplaySchedule.h>
 #include <ZEngine/Rendering/Scenes/RenderScene.h>
 #include <ZEngine/Windows/CoreWindow.h>
 #include <ZEngine/Windows/WindowConfiguration.h>
@@ -15,6 +16,12 @@ namespace ZEngine
 {
     struct EngineContext;
 }
+
+namespace ZEngine::ECS
+{
+    class SceneComponentSchemaRegistry;
+    struct SceneDiagnostics;
+} // namespace ZEngine::ECS
 
 namespace ZEngine::Applications
 {
@@ -33,6 +40,12 @@ namespace ZEngine::Applications
 
     struct GameApplication
     {
+        using GameplaySchemaRegistrar = bool (*)(ECS::SceneComponentSchemaRegistry&, ECS::SceneDiagnostics*);
+
+        /// Copy the project's fixed-step dispatch list before or during OnInitializing.
+        /// The optional registrar installs project schemas before either host opens a scene.
+        [[nodiscard]] Gameplay::ScheduleInstallResult ConfigureGameplay(std::span<const Gameplay::FixedPhaseDefinition>, uint32_t max_commands = ECS::WorldCommands::DEFAULT_COMMAND_CAPACITY, ECS::RuntimeWorldBehavior behavior = {}, GameplaySchemaRegistrar schemas = nullptr) noexcept;
+
         virtual ~GameApplication()                                     = default;
 
         bool                                       EnableRenderOverlay = false;
@@ -125,10 +138,13 @@ namespace ZEngine::Applications
         [[nodiscard]] virtual bool ShutdownAuxiliaryWindows();
 
     private:
-        uint32_t m_render_target_width           = 0;
-        uint32_t m_render_target_height          = 0;
-        uint64_t m_render_target_resize_sequence = 0;
-        bool     m_input_polled                  = false;
+        uint32_t                  m_render_target_width           = 0;
+        uint32_t                  m_render_target_height          = 0;
+        uint64_t                  m_render_target_resize_sequence = 0;
+        bool                      m_input_polled                  = false;
+        bool                      m_gameplay_configuration_closed = false;
+        ECS::RuntimeSystemCatalog m_gameplay_systems              = {};
+        GameplaySchemaRegistrar   m_gameplay_schemas              = nullptr;
     };
     ZDEFINE_PTR(GameApplication);
 

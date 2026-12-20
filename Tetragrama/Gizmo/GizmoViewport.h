@@ -12,6 +12,15 @@ namespace Tetragrama::Gizmo
     public:
         void               Bind(const ZEngine::UI::ZUIContext* ctx, const float rect[4], uint64_t viewport_key, uint64_t hit_key);
         [[nodiscard]] bool Bound(const ZEngine::UI::ZUIContext* ctx) const;
+        [[nodiscard]] bool ReadBounds(const ZEngine::UI::ZUIContext* ctx, ZEngine::Core::Maths::Geometry::Viewport& bounds) const
+        {
+            if (!Bound(ctx))
+            {
+                return false;
+            }
+            bounds = m_bounds;
+            return true;
+        }
         /// Exact physical owner only; an arbitrary active session is not a viewport drag.
         [[nodiscard]] bool OwnsPointerCapture(const EditorSession& session, const ZEngine::UI::ZUIContext* ctx) const;
         /// Retire the physical owner after its authoring transaction was cancelled.

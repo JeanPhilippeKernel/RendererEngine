@@ -11,12 +11,14 @@ namespace ZEngine::Cook
             CookAssetKind Kind = CookAssetKind::Unknown;
             cstring       Key  = nullptr;
         };
-        constexpr Core::Containers::FixedArray<KindDescriptor, 4> Kinds = {
+        constexpr Core::Containers::FixedArray<KindDescriptor, 6> Kinds = {
             {
              {CookAssetKind::EnvironmentMap, "environment-map"},
              {CookAssetKind::Material, "material"},
              {CookAssetKind::Mesh, "mesh"},
              {CookAssetKind::Texture, "texture"},
+             {CookAssetKind::LuaScript, "lua-script"},
+             {CookAssetKind::GameplayManifest, "gameplay-manifest"},
              }
         };
     } // namespace

@@ -1,3 +1,5 @@
+#include <ZEngine/Gameplay/LuaBehaviorManifest.h>
+#include <ZEngine/Gameplay/LuaSource.h>
 #include <ZEngine/Managers/CookedCpuAssetPool.h>
 #include <ZEngine/Managers/CookedCpuAssetSet.h>
 #include <rapidhash.h>
@@ -45,6 +47,24 @@ namespace ZEngine::Managers
             return cancelled && cancelled->load(std::memory_order_acquire);
         }
 
+        bool MatchesBehaviorDependencies(const CookedPackageSnapshot& package, const Cook::CookAssetIdentity& identity, const Gameplay::LuaBehaviorManifest& manifest)
+        {
+            const auto deps = package.Dependencies(identity);
+            if (deps.size() != manifest.Count)
+            {
+                return false;
+            }
+            for (size_t i = 0; i < manifest.Count; ++i)
+            {
+                const auto& behavior = manifest.Behaviors[i];
+                if (deps[i].Slot != behavior.Name.data() || deps[i].Identity != Cook::CookAssetIdentity{Cook::CookAssetKind::LuaScript, behavior.Script})
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         template <typename T>
         T* AllocatePayload(Core::Memory::IAllocationRoute& route)
         {
@@ -80,6 +100,12 @@ namespace ZEngine::Managers
                     break;
                 case Cook::CookAssetKind::EnvironmentMap:
                     static_cast<EnvironmentPayload*>(payload)->~EnvironmentPayload();
+                    break;
+                case Cook::CookAssetKind::LuaScript:
+                    static_cast<CookedObjectSnapshot*>(payload)->~CookedObjectSnapshot();
+                    break;
+                case Cook::CookAssetKind::GameplayManifest:
+                    std::destroy_at(static_cast<Gameplay::LuaBehaviorManifest*>(payload));
                     break;
                 default:
                     ZENGINE_VALIDATE_ASSERT(false, "Invalid cooked CPU payload kind")
@@ -369,7 +395,11 @@ namespace ZEngine::Managers
                     }
                     case Cook::CookAssetKind::Texture:
                     case Cook::CookAssetKind::EnvironmentMap:
+                    case Cook::CookAssetKind::LuaScript:
                         matches = build.Package->Dependencies(asset.Identity).empty();
+                        break;
+                    case Cook::CookAssetKind::GameplayManifest:
+                        matches = MatchesBehaviorDependencies(*build.Package, asset.Identity, *static_cast<const Gameplay::LuaBehaviorManifest*>(payload));
                         break;
                     default:
                         break;
@@ -391,8 +421,17 @@ namespace ZEngine::Managers
                 return VFS::VFSResult<void>::Fail(VFS::VFSError::SizeLimitExceeded);
             }
         }
+        auto max_object_bytes = build.Limits->MaxObjectBytes;
+        if (asset.Identity.Kind == Cook::CookAssetKind::LuaScript)
+        {
+            max_object_bytes = std::min(max_object_bytes, Gameplay::MaxLuaSourceBytes);
+        }
+        else if (asset.Identity.Kind == Cook::CookAssetKind::GameplayManifest)
+        {
+            max_object_bytes = std::min(max_object_bytes, Gameplay::MaxLuaManifestBytes);
+        }
         CookedObjectSnapshot object   = {};
-        const auto           captured = build.Package->CaptureAsset(asset.Identity, route, build.Limits->MaxObjectBytes, &object, build.Cancelled);
+        const auto           captured = build.Package->CaptureAsset(asset.Identity, route, max_object_bytes, &object, build.Cancelled);
         if (captured.Failed())
         {
             return captured;
@@ -486,6 +525,44 @@ namespace ZEngine::Managers
                 {
                     environment->Object = std::move(object);
                 }
+                break;
+            }
+            case Cook::CookAssetKind::LuaScript:
+            {
+                const auto bytes = object.Bytes();
+                if (!build.Package->Dependencies(asset.Identity).empty() || bytes.empty() || !Gameplay::IsLuaSourceText({reinterpret_cast<const char*>(bytes.data()), bytes.size()}))
+                {
+                    return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
+                }
+                auto* script = AllocatePayload<CookedObjectSnapshot>(route);
+                if (!script)
+                {
+                    return VFS::VFSResult<void>::Fail(VFS::VFSError::OutOfMemory);
+                }
+                *script        = std::move(object);
+                record.Payload = script;
+                result         = VFS::VFSResult<void>::Ok();
+                break;
+            }
+            case Cook::CookAssetKind::GameplayManifest:
+            {
+                auto* manifest = AllocatePayload<Gameplay::LuaBehaviorManifest>(route);
+                if (!manifest)
+                {
+                    return VFS::VFSResult<void>::Fail(VFS::VFSError::OutOfMemory);
+                }
+                record.Payload                          = manifest;
+                Core::Memory::WorkingMemoryCharge fixed = {};
+                if (!fixed.TryAcquire(route.WorkingMemoryBudget(), sizeof(Gameplay::LuaBehaviorManifest) + sizeof(Core::Serialization::JSONReader) + Gameplay::MaxBehaviorNameBytes + 1 + sizeof(fixed)))
+                {
+                    return VFS::VFSResult<void>::Fail(VFS::VFSError::SizeLimitExceeded);
+                }
+                const auto bytes = object.Bytes();
+                if (!Gameplay::ParseLuaBehaviorManifest({bytes.data(), bytes.size()}, *manifest) || !MatchesBehaviorDependencies(*build.Package, asset.Identity, *manifest))
+                {
+                    return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
+                }
+                result = VFS::VFSResult<void>::Ok();
                 break;
             }
             default:
@@ -636,5 +713,29 @@ namespace ZEngine::Managers
     {
         const auto* record = identity.Kind == Cook::CookAssetKind::EnvironmentMap ? Find(identity) : nullptr;
         return record ? static_cast<const EnvironmentPayload*>(record->Payload)->Object.Bytes() : std::span<const uint8_t>{};
+    }
+
+    std::string_view CookedCpuAssetSet::LuaSource(const uuids::uuid& uuid) const noexcept
+    {
+        const auto* record = Find({Cook::CookAssetKind::LuaScript, uuid});
+        if (!record)
+        {
+            return {};
+        }
+        const auto bytes = static_cast<const CookedObjectSnapshot*>(record->Payload)->Bytes();
+        return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+    }
+
+    std::string_view CookedCpuAssetSet::LuaBehaviorSource(const uuids::uuid& manifest, std::string_view behavior) const noexcept
+    {
+        const auto* catalog = FindLuaManifest(manifest);
+        const auto* entry   = catalog ? catalog->Find(behavior) : nullptr;
+        return entry ? LuaSource(entry->Script) : std::string_view{};
+    }
+
+    const Gameplay::LuaBehaviorManifest* CookedCpuAssetSet::FindLuaManifest(const uuids::uuid& uuid) const noexcept
+    {
+        const auto* record = Find({Cook::CookAssetKind::GameplayManifest, uuid});
+        return record ? static_cast<const Gameplay::LuaBehaviorManifest*>(record->Payload) : nullptr;
     }
 } // namespace ZEngine::Managers

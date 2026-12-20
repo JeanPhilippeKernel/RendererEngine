@@ -698,6 +698,9 @@ namespace ZEngine::UI
     /// @return true if @p buf changed this frame.
     bool                   ZUITextField(ZUIContext* ctx, const char* key, char* buf, uint32_t buf_size, float width_px = 160.f);
 
+    /// @brief Non-editable text using the same frame as ZUITextField. The returned box can optionally accept drops, without taking keyboard focus.
+    ZUIBox*                ZUITextFieldDisplay(ZUIContext* ctx, const char* key, const char* text, float width_px, bool drop_target = false);
+
     /// @brief Search box — ZUITextField with a dim icon and placeholder text.
     /// @param ctx Active ZUI context.
     /// @param key Widget key string.

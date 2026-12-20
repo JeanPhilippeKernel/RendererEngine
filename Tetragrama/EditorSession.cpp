@@ -1,7 +1,9 @@
 #include <Tetragrama/EditorSession.h>
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/ECS/Components/NameComponent.h>
 #include <ZEngine/ECS/Components/ParentComponent.h>
 #include <ZEngine/ECS/Reflection/ComponentReflectionRegistry.h>
+#include <ZEngine/Gameplay/LuaWorldBindings.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <algorithm>
 #include <bit>
@@ -10,6 +12,7 @@
 #include <memory>
 #include <type_traits>
 
+using ZEngine::Core::Containers::FixedArray;
 using namespace ZEngine::ECS;
 using namespace ZEngine::ECS::Components;
 
@@ -196,6 +199,46 @@ namespace Tetragrama
             return digest.Value;
         }
 
+        bool SameLuaBinding(const LuaBehaviorComponent* current, const LuaBehaviorComponent* expected)
+        {
+            return current == expected || (current && expected && current->ManifestUUID == expected->ManifestUUID && current->Behavior == expected->Behavior && current->References == expected->References && current->Numbers == expected->Numbers);
+        }
+
+        FixedArray<uint64_t, 2> LuaBindingDigest(const uuids::uuid& identity, const LuaBehaviorComponent* binding)
+        {
+            if (!binding)
+            {
+                return {};
+            }
+            SemanticDigest digest = {};
+            digest.Key("LuaBehaviorComponent");
+            digest.Identity(identity);
+            digest.Identity(binding->ManifestUUID);
+            for (const char byte : binding->Behavior)
+            {
+                digest.Add(static_cast<unsigned char>(byte));
+            }
+            for (const auto& reference : binding->References)
+            {
+                if (!reference.Target.is_nil())
+                {
+                    digest.Key(reference.Name.data());
+                    digest.Identity(reference.Target);
+                }
+            }
+            for (const auto& number : binding->Numbers)
+            {
+                if (number.Name[0])
+                {
+                    digest.Key(number.Name.data());
+                    digest.Float(number.Value);
+                }
+            }
+            return {
+                {digest.Value[0], digest.Value[1]}
+            };
+        }
+
         auto GridDigest(const uuids::uuid& identity, const SceneGridBinary& value)
         {
             static const auto seed = [] {
@@ -276,6 +319,7 @@ namespace Tetragrama
             return false;
         }
         m_selection_requests.init(arena, 0);
+        m_lua_requests.init(arena, 0);
         if (!m_selection_requests.try_reserve(config.MaxTargets))
         {
             return false;
@@ -338,6 +382,34 @@ namespace Tetragrama
         }
         m_requests[(m_request_first + m_request_count) % MaxPendingRequests] = request;
         ++m_request_count;
+        return true;
+    }
+
+    bool EditorSession::EnqueueLua(PendingRequest& request, const PendingLuaRequest& payload)
+    {
+        if (!m_initialized || m_owner != std::this_thread::get_id() || m_replacing || m_authoring_suspended)
+        {
+            return false;
+        }
+        if (!m_scene || m_request_count == MaxPendingRequests || m_lua_requests.size() == MaxPendingRequests)
+        {
+            return Reject("The editor request queue is unavailable or full; no command was applied.");
+        }
+        // Allocate the bounded payload store only if a script is edited.
+        if (!m_lua_requests.try_reserve(MaxPendingRequests))
+        {
+            return Reject("Could not reserve editor script request storage.");
+        }
+        request.LuaPayload = static_cast<uint32_t>(m_lua_requests.size());
+        if (!m_lua_requests.try_push(payload))
+        {
+            return Reject("Could not store editor script request.");
+        }
+        if (!Enqueue(request))
+        {
+            m_lua_requests.pop();
+            return false;
+        }
         return true;
     }
 
@@ -599,6 +671,137 @@ namespace Tetragrama
             return false;
         }
         return Enqueue(request);
+    }
+
+    bool EditorSession::RequestLuaBehavior(EntityID entity, const uuids::uuid& manifest, std::string_view behavior)
+    {
+        PendingRequest    request = {};
+        PendingLuaRequest lua     = {};
+        request.Target            = TargetFor(entity);
+        if (request.Target.UUID.is_nil() || (manifest.is_nil() ? !behavior.empty() : (!ZEngine::Gameplay::IsBehaviorName(behavior) || !m_scene->HasComponent<TransformComponent>(entity))))
+        {
+            return false;
+        }
+        if (const auto* current = m_scene->GetComponent<LuaBehaviorComponent>(entity))
+        {
+            lua.ExpectedBinding = *current;
+            lua.BindingLifetime = m_scene->ComponentLifetime<LuaBehaviorComponent>(entity);
+        }
+        else if (manifest.is_nil())
+        {
+            return false;
+        }
+        lua.Binding.ManifestUUID = manifest;
+        if (!behavior.empty() && ZEngine::Helpers::secure_memcpy(lua.Binding.Behavior.data(), lua.Binding.Behavior.size(), behavior.data(), behavior.size()) != 0)
+        {
+            return false;
+        }
+        if (lua.ExpectedBinding.ManifestUUID == manifest && lua.ExpectedBinding.Behavior == lua.Binding.Behavior)
+        {
+            lua.Binding.References = lua.ExpectedBinding.References;
+            lua.Binding.Numbers    = lua.ExpectedBinding.Numbers;
+        }
+        request.Kind  = RequestKind::LuaBehavior;
+        request.Epoch = m_epoch;
+        return EnqueueLua(request, lua);
+    }
+
+    bool EditorSession::RequestLuaEntityReference(EntityID entity, std::string_view name, EntityTarget target)
+    {
+        PendingRequest    request = {};
+        PendingLuaRequest lua     = {};
+        request.Target            = TargetFor(entity);
+        if (request.Target.UUID.is_nil() || !ZEngine::Gameplay::IsBehaviorName(name))
+        {
+            return false;
+        }
+        const auto* current = m_scene->GetComponent<LuaBehaviorComponent>(entity);
+        if (!current)
+        {
+            return false;
+        }
+        if (!target.UUID.is_nil())
+        {
+            const auto resolved = Resolve(target);
+            if (!resolved.IsValid() || resolved != target.CachedEntity || !m_scene->HasComponent<TransformComponent>(resolved))
+            {
+                return false;
+            }
+        }
+        lua.ExpectedBinding = *current;
+        lua.Binding         = *current;
+        auto& refs          = lua.Binding.References;
+        auto* slot          = std::find_if(refs.begin(), refs.end(), [&](const auto& ref) { return name == ref.Name.data(); });
+        if (target.UUID.is_nil())
+        {
+            if (slot == refs.end())
+            {
+                return false;
+            }
+            *slot = {};
+        }
+        else
+        {
+            if (slot == refs.end())
+            {
+                slot = std::find_if(refs.begin(), refs.end(), [](const auto& ref) { return ref.Target.is_nil(); });
+            }
+            if (slot == refs.end() || ZEngine::Helpers::secure_memcpy(slot->Name.data(), slot->Name.size(), name.data(), name.size()) != ZEngine::Helpers::MEMORY_OP_SUCCESS)
+            {
+                return false;
+            }
+            slot->Target = target.UUID;
+        }
+        std::sort(refs.begin(), refs.end(), [](const auto& a, const auto& b) { return !a.Target.is_nil() && (b.Target.is_nil() || std::string_view(a.Name.data()) < b.Name.data()); });
+        lua.ReferenceTarget = target;
+        lua.BindingLifetime = m_scene->ComponentLifetime<LuaBehaviorComponent>(entity);
+        request.Kind        = RequestKind::LuaBehavior;
+        request.Epoch       = m_epoch;
+        return EnqueueLua(request, lua);
+    }
+
+    bool EditorSession::RequestLuaNumber(EntityID entity, const ZEngine::Gameplay::LuaNumberParameter& parameter, std::optional<float> value)
+    {
+        PendingRequest    request  = {};
+        PendingLuaRequest lua      = {};
+        request.Target             = TargetFor(entity);
+        const auto             end = std::find(parameter.Name.begin(), parameter.Name.end(), '\0');
+        const std::string_view name(parameter.Name.data(), static_cast<size_t>(end - parameter.Name.begin()));
+        if (request.Target.UUID.is_nil() || !ZEngine::Gameplay::IsBehaviorName(name) || (value && (!std::isfinite(*value) || !parameter.Accepts(*value))))
+        {
+            return false;
+        }
+        const auto* current = m_scene->GetComponent<LuaBehaviorComponent>(entity);
+        if (!current)
+        {
+            return false;
+        }
+        lua.ExpectedBinding = *current;
+        lua.Binding         = *current;
+        auto& numbers       = lua.Binding.Numbers;
+        auto* slot          = std::find_if(numbers.begin(), numbers.end(), [&](const auto& number) { return name == number.Name.data(); });
+        if (value && slot == numbers.end())
+        {
+            slot = std::find_if(numbers.begin(), numbers.end(), [](const auto& number) { return !number.Name[0]; });
+        }
+        if (slot == numbers.end())
+        {
+            return false;
+        }
+        *slot = {};
+        if (value)
+        {
+            if (ZEngine::Helpers::secure_memcpy(slot->Name.data(), slot->Name.size(), name.data(), name.size()) != ZEngine::Helpers::MEMORY_OP_SUCCESS)
+            {
+                return false;
+            }
+            slot->Value = *value == 0.f ? 0.f : *value;
+        }
+        std::sort(numbers.begin(), numbers.end(), [](const auto& a, const auto& b) { return a.Name[0] && (!b.Name[0] || std::string_view(a.Name.data()) < b.Name.data()); });
+        lua.BindingLifetime = m_scene->ComponentLifetime<LuaBehaviorComponent>(entity);
+        request.Kind        = RequestKind::LuaBehavior;
+        request.Epoch       = m_epoch;
+        return EnqueueLua(request, lua);
     }
 
     bool EditorSession::RequestUntrackedProperty(EntityID entity, EditorUntrackedProperty property, const EditorUntrackedValue& value)
@@ -912,6 +1115,10 @@ namespace Tetragrama
                         applied = MaskHas(m_scene->GetMask(entity), meta->TypeID);
                     }
                 }
+                else if (request.Kind == RequestKind::LuaBehavior && Editable())
+                {
+                    applied = ApplyLuaBindingRequest(request);
+                }
                 else if (request.Kind == RequestKind::UntrackedProperty && Editable())
                 {
                     const auto           entity  = m_targets.Resolve(request.Target);
@@ -974,6 +1181,7 @@ namespace Tetragrama
             }
         }
         m_selection_requests.clear();
+        m_lua_requests.clear();
         return succeeded;
     }
 
@@ -983,6 +1191,7 @@ namespace Tetragrama
         {
             m_request_first = m_request_count = 0;
             m_selection_requests.clear();
+            m_lua_requests.clear();
         }
     }
 
@@ -1002,7 +1211,7 @@ namespace Tetragrama
         for (uint32_t i = 0; i < count; ++i)
         {
             const auto& request = m_requests[(m_request_first + i) % MaxPendingRequests];
-            if (request.Kind == RequestKind::TransformValue || request.Kind == RequestKind::FieldValue || request.Kind == RequestKind::ControlDrag || (include_untracked && request.Kind == RequestKind::UntrackedProperty))
+            if (request.Kind == RequestKind::TransformValue || request.Kind == RequestKind::FieldValue || request.Kind == RequestKind::ControlDrag || request.Kind == RequestKind::LuaBehavior || (include_untracked && request.Kind == RequestKind::UntrackedProperty))
             {
                 continue;
             }
@@ -1013,6 +1222,7 @@ namespace Tetragrama
             ++kept;
         }
         m_request_count = kept;
+        m_lua_requests.clear();
         return kept != count;
     }
 
@@ -1033,6 +1243,7 @@ namespace Tetragrama
         m_targets.Bind(nullptr, 0);
         m_selected_roots.Invalidate();
         m_selection_requests.clear();
+        m_lua_requests.clear();
         m_scene_mutations   = {};
         m_scene_settings    = {};
         m_grid              = {};
@@ -1170,6 +1381,7 @@ namespace Tetragrama
         m_request_first = m_request_count = 0;
         m_selected_roots.Invalidate();
         m_selection_requests.clear();
+        m_lua_requests.clear();
         m_scene             = scene;
         m_scene_mutations   = {};
         m_scene_settings    = {};
@@ -1850,6 +2062,128 @@ namespace Tetragrama
             ApplyLocalTransform(*session.m_scene->GetComponent<TransformComponent>(session.m_targets.Resolve(changes[i].UUID)), undo ? changes[i].Before : changes[i].After);
         }
         session.m_hierarchy_pending = true;
+        ++session.m_document_revision;
+    }
+
+    bool EditorSession::ApplyLuaBindingRequest(const PendingRequest& request)
+    {
+        if (request.LuaPayload >= m_lua_requests.size())
+        {
+            return false;
+        }
+        const auto& lua    = m_lua_requests[request.LuaPayload];
+        const auto  entity = m_targets.Resolve(request.Target);
+        if (!entity.IsValid() || entity != request.Target.CachedEntity || m_scene->ComponentLifetime<LuaBehaviorComponent>(entity) != lua.BindingLifetime)
+        {
+            return false;
+        }
+        if (!lua.ReferenceTarget.UUID.is_nil())
+        {
+            const auto target = Resolve(lua.ReferenceTarget);
+            if (!target.IsValid() || target != lua.ReferenceTarget.CachedEntity || !m_scene->HasComponent<TransformComponent>(target))
+            {
+                return false;
+            }
+        }
+
+        static_assert(std::is_trivially_copyable_v<LuaBindingChange>);
+        const LuaBindingChange change = {
+            .UUID      = request.Target.UUID,
+            .Epoch     = request.Epoch,
+            .Before    = lua.ExpectedBinding,
+            .After     = lua.Binding,
+            .HadBefore = lua.BindingLifetime != 0,
+            .HasAfter  = !lua.Binding.ManifestUUID.is_nil(),
+        };
+        const auto payload = std::as_bytes(std::span(&change, 1));
+        if (change.HadBefore && change.HasAfter && SameLuaBinding(&change.Before, &change.After))
+        {
+            return ValidateLuaBindingOperation(this, payload, false);
+        }
+        if (Active())
+        {
+            if (!m_history.CanStore(payload.size()) || !ValidateLuaBindingOperation(this, payload, false))
+            {
+                return false;
+            }
+            Cancel();
+        }
+        return m_history.ExecuteAndPush(this, LuaBindingOperation(), payload);
+    }
+
+    EditorOperation EditorSession::LuaBindingOperation()
+    {
+        return {
+            .Validate = ValidateLuaBindingOperation,
+            .Apply    = [](void* context, std::span<const std::byte> payload) { ApplyLuaBindingOperation(context, payload, false); },
+            .Revert   = [](void* context, std::span<const std::byte> payload) { ApplyLuaBindingOperation(context, payload, true); },
+            .Destroy  = [](std::span<std::byte>) {},
+            .Name     = [](std::span<const std::byte>) -> cstring { return "Lua behavior binding"; },
+        };
+    }
+
+    bool EditorSession::ValidateLuaBindingOperation(void* context, std::span<const std::byte> payload, bool undo)
+    {
+        auto& session = *static_cast<EditorSession*>(context);
+        if (!session.Allowed() || !session.m_editable || !session.m_scene || payload.size() != sizeof(LuaBindingChange))
+        {
+            return false;
+        }
+        const auto& change = *reinterpret_cast<const LuaBindingChange*>(payload.data());
+        if (change.Epoch != session.m_epoch)
+        {
+            return false;
+        }
+        const auto entity = session.m_targets.Resolve(change.UUID);
+        if (!entity.IsValid())
+        {
+            return false;
+        }
+        const auto* expected     = undo ? (change.HasAfter ? &change.After : nullptr) : (change.HadBefore ? &change.Before : nullptr);
+        const auto* next         = undo ? (change.HadBefore ? &change.Before : nullptr) : (change.HasAfter ? &change.After : nullptr);
+        const auto* current      = session.m_scene->GetComponent<LuaBehaviorComponent>(entity);
+        // Undoing a removal can restore an orphaned binding exactly as it was.
+        const bool  undo_removal = undo && !change.HasAfter;
+        if (!SameLuaBinding(current, expected) || (next && !undo_removal && !session.m_scene->HasComponent<TransformComponent>(entity)))
+        {
+            return false;
+        }
+        if (next && !current)
+        {
+            size_t count = 0;
+            session.m_scene->ForEach<LuaBehaviorComponent>([&](EntityID, const auto&) { ++count; });
+            return count < ZEngine::Gameplay::MaxLuaInstances;
+        }
+        return true;
+    }
+
+    void EditorSession::ApplyLuaBindingOperation(void* context, std::span<const std::byte> payload, bool undo)
+    {
+        auto&       session = *static_cast<EditorSession*>(context);
+        const auto& change  = *reinterpret_cast<const LuaBindingChange*>(payload.data());
+        const auto  entity  = session.m_targets.Resolve(change.UUID);
+        auto*       current = session.m_scene->GetComponent<LuaBehaviorComponent>(entity);
+        const auto* next    = undo ? (change.HadBefore ? &change.Before : nullptr) : (change.HasAfter ? &change.After : nullptr);
+        const auto  before  = LuaBindingDigest(change.UUID, current);
+        const auto  after   = LuaBindingDigest(change.UUID, next);
+        for (size_t i = 0; i < session.m_content_digest.size(); ++i)
+        {
+            session.m_content_digest[i] ^= before[i] ^ after[i];
+        }
+        if (!next)
+        {
+            session.m_scene->RemoveComponent<LuaBehaviorComponent>(entity);
+            session.m_hierarchy_pending = true;
+        }
+        else if (current)
+        {
+            *current = *next;
+        }
+        else
+        {
+            session.m_scene->AddComponent<LuaBehaviorComponent>(entity, *next);
+            session.m_hierarchy_pending = true;
+        }
         ++session.m_document_revision;
     }
 

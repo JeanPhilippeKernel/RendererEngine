@@ -38,6 +38,11 @@ target_compile_definitions(Tetragrama
 
 target_link_libraries(Tetragrama PUBLIC zEngineLib)
 
+if(ZENGINE_ENABLE_EDITOR_LUA)
+    target_compile_definitions(Tetragrama PRIVATE ZENGINE_EDITOR_LUA=1)
+    target_link_libraries(Tetragrama PRIVATE ze_gameplay_lua)
+endif()
+
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

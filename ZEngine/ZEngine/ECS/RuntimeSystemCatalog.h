@@ -1,12 +1,34 @@
 #pragma once
+#include <ZEngine/Core/Containers/FixedArray.h>
+#include <ZEngine/ECS/RuntimeBehaviorResources.h>
 #include <ZEngine/ECS/WorldTick.h>
-#include <array>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <thread>
 
 namespace ZEngine::ECS
 {
+    /// Optional owner-thread behavior phase, after the native fixed systems and
+    /// before the command flush. Prepare builds private state without running
+    /// gameplay. Each successful Prepare transfers one state to the world;
+    /// Release must accept both unactivated and previously active state.
+    struct RuntimeWorldBehavior
+    {
+        void* (*Prepare)(void* context, Scene&, RuntimeBehaviorResources resources) noexcept = nullptr;
+        bool (*Update)(void*, Scene&, float, WorldCommands&) noexcept                        = nullptr;
+        void (*Release)(void*) noexcept                                                      = nullptr;
+        std::string_view (*StatusText)(const void*) noexcept                                 = nullptr;
+        void*              Context                                                           = nullptr;
+
+        [[nodiscard]] bool Valid() const noexcept
+        {
+            return (!Prepare && !Update && !Release && !StatusText && !Context) || (Prepare && Update && Release);
+        }
+
+        bool operator==(const RuntimeWorldBehavior&) const noexcept = default;
+    };
+
     /// Application-owned declaration of the complete trusted ECS gameplay
     /// system list. Registration is ordered, bounded and immutable after Seal.
     /// The application must keep callback code loaded through engine shutdown;
@@ -42,6 +64,29 @@ namespace ZEngine::ECS
             return true;
         }
 
+        /// Publish a complete schedule without leaving a partial catalog on failure.
+        /// Cannot be mixed with the incremental registration path.
+        [[nodiscard]] bool Seal(std::span<const SystemFn> systems, uint32_t max_commands, RuntimeWorldBehavior behavior = {}) noexcept
+        {
+            if (m_owner != std::this_thread::get_id() || m_sealed || m_count != 0 || systems.size() > MaxSystems || !behavior.Valid())
+            {
+                return false;
+            }
+            for (const auto system : systems)
+            {
+                if (!system)
+                {
+                    return false;
+                }
+            }
+            for (const auto system : systems)
+            {
+                m_systems[m_count++] = system;
+            }
+            m_behavior = behavior;
+            return Seal(max_commands);
+        }
+
         [[nodiscard]] bool Sealed() const noexcept
         {
             return m_owner == std::this_thread::get_id() && m_sealed;
@@ -55,6 +100,11 @@ namespace ZEngine::ECS
         [[nodiscard]] uint32_t MaxCommands() const noexcept
         {
             return Sealed() ? m_max_commands : 0;
+        }
+
+        [[nodiscard]] RuntimeWorldBehavior Behavior() const noexcept
+        {
+            return Sealed() ? m_behavior : RuntimeWorldBehavior{};
         }
 
         [[nodiscard]] bool Matches(std::span<const SystemFn> systems, uint32_t max_commands) const noexcept
@@ -74,10 +124,11 @@ namespace ZEngine::ECS
         }
 
     private:
-        const std::thread::id            m_owner        = std::this_thread::get_id();
-        std::array<SystemFn, MaxSystems> m_systems      = {};
-        uint32_t                         m_count        = 0;
-        uint32_t                         m_max_commands = 0;
-        bool                             m_sealed       = false;
+        const std::thread::id                              m_owner        = std::this_thread::get_id();
+        Core::Containers::FixedArray<SystemFn, MaxSystems> m_systems      = {};
+        RuntimeWorldBehavior                               m_behavior     = {};
+        uint32_t                                           m_count        = 0;
+        uint32_t                                           m_max_commands = 0;
+        bool                                               m_sealed       = false;
     };
 } // namespace ZEngine::ECS

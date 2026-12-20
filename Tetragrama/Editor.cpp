@@ -4,6 +4,7 @@
 #include <Tetragrama/Components/ZUI/ZUIStatusBarComponent.h>
 #include <Tetragrama/Controllers/EditorCameraController.h>
 #include <Tetragrama/Editor.h>
+#include <Tetragrama/EditorLuaAuthoring.h>
 #include <Tetragrama/EditorSceneIO.h>
 #include <Tetragrama/Gizmo/GizmoDebugFrame.h>
 #include <Tetragrama/Layers/ZUIWindowHost.h>
@@ -16,6 +17,10 @@
 #include <ZEngine/ECS/Systems/LightSyncSystem.h>
 #include <ZEngine/ECS/Systems/TransformSyncSystem.h>
 #include <ZEngine/Engine.h>
+#include <ZEngine/Gameplay/LuaWorldBindings.h>
+#if defined(ZENGINE_EDITOR_LUA)
+#include <ZEngine/Gameplay/LuaWorldBehavior.h>
+#endif
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Importers/ImportCoordinator.h>
 #include <ZEngine/Input/InputManager.h>
@@ -33,6 +38,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -944,6 +950,10 @@ namespace Tetragrama
     {
         auto& window = *static_cast<EditorFloatingDockHost*>(context);
         auto& editor = *window.Owner;
+        if (event.GetType() == Core::EventType::WindowFocusGained && editor.m_project_lua_installed)
+        {
+            editor.m_script_refresh_pending = true;
+        }
         if (!editor.SceneChangePromptState().Visible())
         {
             editor.ProcessEditorKeyEvent(event, &window.Context);
@@ -1785,6 +1795,47 @@ namespace Tetragrama
             Configuration->ActiveSceneName.init(&EditorArena, active_scene);
         }
         WorkingSpacePath = Configuration->WorkingSpacePath.c_str();
+        if (Configuration->EnableLuaGameplay && m_lua_authoring_path.empty())
+        {
+#if defined(ZENGINE_EDITOR_LUA)
+            if (WorkingSpacePath && WorkingSpacePath[0])
+            {
+                m_lua_authoring_path                = std::filesystem::u8path(WorkingSpacePath) / "Assets" / "Gameplay" / "gameplay.zegameplay";
+                const ECS::RuntimeWorldBehavior lua = {
+                    .Prepare = +[](void* context, ECS::Scene& world, ECS::RuntimeBehaviorResources resources) noexcept -> void* {
+                        const auto&                               editor = *static_cast<const Editor*>(context);
+                        std::span<const Gameplay::LuaWorldSource> cooked = {};
+                        if (!editor.m_lua_keyboard.Ready() || !resources.Read(Gameplay::LuaWorldSourceType, cooked))
+                        {
+                            return nullptr;
+                        }
+                        auto* state = Gameplay::PrepareLuaWorld(world, cooked, editor.m_lua_authoring_path);
+                        if (state)
+                        {
+                            state->Keyboard = &editor.m_lua_keyboard;
+                        }
+                        return state;
+                    },
+                    .Update =
+                        +[](void* opaque, ECS::Scene& world, float dt, ECS::WorldCommands& commands) noexcept {
+                            auto& state = *static_cast<Gameplay::LuaWorldState*>(opaque);
+                            return !state.Count || (Gameplay::StartLuaWorld(state, world) && Gameplay::StepLuaWorld(state, world, dt, [&](Gameplay::LuaKey key) { return state.Keyboard->Read(key, commands.RuntimeInput()); }));
+                        },
+                    .Release    = +[](void* opaque) noexcept { delete static_cast<Gameplay::LuaWorldState*>(opaque); },
+                    .StatusText = +[](const void* opaque) noexcept -> std::string_view { return static_cast<const Gameplay::LuaWorldState*>(opaque)->Text.data(); },
+                    .Context    = this,
+                };
+                m_project_lua_installed = ConfigureGameplay({}, 0, lua, ECS::RegisterLuaBehaviorSceneSchema) == Gameplay::ScheduleInstallResult::Installed;
+            }
+            if (!m_project_lua_installed)
+            {
+                m_lua_authoring_path.clear();
+                ZENGINE_CORE_ERROR("[Editor] Could not configure Lua gameplay for this project")
+            }
+#else
+            ZENGINE_CORE_ERROR("[Editor] This project opts into Lua gameplay, but this editor was built without it")
+#endif
+        }
         if (WorkingSpacePath && WorkingSpacePath[0] != '\0')
         {
             WorkingSpaceBackend.Initialize(WorkingSpacePath, ZEngine::Core::VFS::VFSBackendCaps::Read | ZEngine::Core::VFS::VFSBackendCaps::Write | ZEngine::Core::VFS::VFSBackendCaps::List, &EditorArena);
@@ -1859,6 +1910,121 @@ namespace Tetragrama
         WindowCfg.Title.init(&EditorArena, title.c_str());
     }
 
+    bool Editor::ConfigureLuaAuthoring(std::filesystem::path manifest)
+    {
+        if (Memory || manifest.empty() || manifest.extension() != ".zegameplay")
+        {
+            return false;
+        }
+        m_lua_authoring_path = std::move(manifest);
+        return true;
+    }
+
+    const Gameplay::LuaProjectCatalog* Editor::LuaAuthoringCatalog() const noexcept
+    {
+        return m_lua_authoring_enabled ? &m_lua_authoring_catalog : nullptr;
+    }
+
+    void Editor::RefreshLuaAuthoringCatalog()
+    {
+        if (m_lua_authoring_enabled && m_play_capture.Status() == EditorPlayCaptureHost::State::Idle)
+        {
+            auto* engine = Engine::GetContext();
+            if (m_project_lua_installed && engine && engine->VFS && WorkingSpacePath && Session.Editable())
+            {
+                m_script_sync_error = ApplyLuaAuthoringEdit(*engine->VFS, std::filesystem::u8path(WorkingSpacePath), {.Operation = LuaAuthoringOperation::SyncScripts});
+            }
+            m_lua_authoring_catalog = Gameplay::ReadLuaProjectSources(m_lua_authoring_path).Catalog;
+        }
+    }
+
+    cstring Editor::EditLuaGameplay(const LuaAuthoringEdit& edit)
+    {
+        auto* engine = ZEngine::Engine::GetContext();
+        if (!m_project_lua_installed || !m_lua_authoring_enabled || !Session.Editable() || m_play_capture.Status() != EditorPlayCaptureHost::State::Idle || !engine || !engine->VFS || !WorkingSpacePath)
+        {
+            return "Gameplay assets can only be edited in an opted-in project while Play is stopped.";
+        }
+        const auto workspace = std::string_view(WorkingSpacePath);
+        if (const auto* error = ApplyLuaAuthoringEdit(*engine->VFS, std::filesystem::path(std::u8string(workspace.begin(), workspace.end())), edit))
+        {
+            return error;
+        }
+        RefreshLuaAuthoringCatalog();
+        return m_lua_authoring_catalog.CatalogError();
+    }
+
+    bool Editor::ValidateLuaAuthoringForPlay(ECS::Scene& scene, ECS::SceneDiagnostics* diagnostics)
+    {
+        if (!m_lua_authoring_enabled)
+        {
+            if (Configuration && Configuration->EnableLuaGameplay)
+            {
+                ECS::SceneDiagnosticError(diagnostics, "This project requires Lua gameplay, but no Lua authoring backend is available.");
+                return false;
+            }
+            return true;
+        }
+        Gameplay::LuaWorldBindings bindings = {};
+        if (!Gameplay::CollectLuaWorldBindings(scene, bindings))
+        {
+            ECS::SceneDiagnosticError(diagnostics, "Lua bindings require unique entities, one manifest, and at most 16 instances.");
+            return false;
+        }
+        if (!bindings.Count)
+        {
+            return true;
+        }
+        RefreshLuaAuthoringCatalog();
+        if (m_script_sync_error)
+        {
+            ECS::SceneDiagnosticError(diagnostics, m_script_sync_error);
+            return false;
+        }
+        for (size_t i = 0; i < bindings.Count; ++i)
+        {
+            const auto& entry = bindings.Entries[i];
+            const auto* error = m_lua_authoring_catalog.BindingError(entry.Component->ManifestUUID, entry.Component->Behavior.data());
+            if (!error && !scene.HasComponent<ECS::Components::TransformComponent>(entry.Target))
+            {
+                error = "This prototype behavior requires a Transform component.";
+            }
+            if (error)
+            {
+                char message[ECS::SceneDiagnostics::MAX_MESSAGE_LEN] = {};
+                std::snprintf(message, sizeof(message), "%s: %s", entry.Component->Behavior.data(), error);
+                ECS::SceneDiagnosticError(diagnostics, message);
+                return false;
+            }
+            const auto* declaration      = m_lua_authoring_catalog.Manifest.Find(entry.Component->Behavior.data());
+            cstring     field            = nullptr;
+            const auto  validate_targets = [&](const Gameplay::LuaReferenceUUIDs& identities, const Gameplay::LuaEntityReferenceSchema& schema, cstring& invalid_field) {
+                Gameplay::LuaReferenceTargets targets = {};
+                return Gameplay::ResolveLuaReferenceTargets(scene, identities, schema, targets, invalid_field);
+            };
+            if (const auto* parameter_error = Gameplay::ValidateLuaBindingParameters(*entry.Component, *declaration, validate_targets, Gameplay::LuaTargetValidationOrder::BeforeNumbers, field))
+            {
+                char message[ECS::SceneDiagnostics::MAX_MESSAGE_LEN] = {};
+                std::snprintf(message, sizeof(message), "%s.%s: %s", entry.Component->Behavior.data(), field, parameter_error);
+                ECS::SceneDiagnosticError(diagnostics, message);
+                return false;
+            }
+        }
+        // The cooker follows all declarations, not only those attached in this scene.
+        for (size_t i = 0; i < m_lua_authoring_catalog.Manifest.Count; ++i)
+        {
+            const auto* name = m_lua_authoring_catalog.Manifest.Behaviors[i].Name.data();
+            if (const auto* error = m_lua_authoring_catalog.BindingError(m_lua_authoring_catalog.ManifestUUID, name))
+            {
+                char message[ECS::SceneDiagnostics::MAX_MESSAGE_LEN] = {};
+                std::snprintf(message, sizeof(message), "%s: %s", name, error);
+                ECS::SceneDiagnosticError(diagnostics, message);
+                return false;
+            }
+        }
+        return true;
+    }
+
     void Editor::OnInitialized()
     {
         auto* engine             = ZEngine::Engine::GetContext();
@@ -1884,6 +2050,12 @@ namespace Tetragrama
                 ZENGINE_CORE_ERROR("[Editor] The sealed Play catalog does not match the configured game systems")
             }
         }
+        if (m_project_lua_installed && (!engine || !engine->InputManager || !m_lua_keyboard.Bind(*engine->InputManager)))
+        {
+            ZENGINE_CORE_ERROR("[Editor] Could not reserve input actions for Lua gameplay")
+        }
+        m_lua_authoring_enabled = engine && engine->RuntimeSystems.Behavior().Prepare && engine->SceneSchemas && engine->SceneSchemas->FindByKey("LuaBehaviorComponent") && !m_lua_authoring_path.empty();
+        RefreshLuaAuthoringCatalog();
         if (!engine || !MeshDrop.Initialize(engine->ImportPipelineArena))
         {
             ZENGINE_CORE_ERROR("[Editor] Could not initialize the bounded mesh-drop workspace")
@@ -2103,6 +2275,10 @@ namespace Tetragrama
                 ZEngine::UI::ZUIFeedFocusLost(RenderPipeline ? RenderPipeline->ZUICtx : nullptr);
             }
         }
+        if (e.GetType() == Core::EventType::WindowFocusGained && m_project_lua_installed)
+        {
+            m_script_refresh_pending = true;
+        }
 
         if (!m_viewport_window && (e.GetType() == Core::EventType::WindowResized || e.GetType() == Core::EventType::WindowMinimized))
         {
@@ -2179,7 +2355,7 @@ namespace Tetragrama
         {
             return false;
         }
-        if (!engine.SceneSchemas->FreezeForWorker(diagnostics))
+        if (!engine.Scene || !ValidateLuaAuthoringForPlay(*engine.Scene, diagnostics) || !engine.SceneSchemas->FreezeForWorker(diagnostics))
         {
             return false;
         }
@@ -2897,7 +3073,14 @@ namespace Tetragrama
             ZENGINE_PROFILE_SCOPE("SceneLoad.Main.ImportPanelPoll");
             AssetImporter->Poll(eng);
         }
-        UpdateSessionInput(auxiliary_context ? auxiliary_context : ctx, main_focused || auxiliary_context, eng);
+        const bool editor_focused = main_focused || auxiliary_context;
+        UpdateSessionInput(auxiliary_context ? auxiliary_context : ctx, editor_focused, eng);
+
+        if (m_script_refresh_pending && editor_focused && Session.Editable() && m_play_capture.Status() == EditorPlayCaptureHost::State::Idle)
+        {
+            m_script_refresh_pending = false;
+            RefreshLuaAuthoringCatalog();
+        }
 
         if (ZUIUILayer)
         {
@@ -2941,6 +3124,12 @@ namespace Tetragrama
         uint32_t    x = 0, y = 0;
         const bool  viewport = ctx && ctx->ViewportInputKey && ctx->HotKey == ctx->ViewportInputKey && GizmoViewport.ToRenderPixel(ctx->MousePos, 1, 1, x, y) && !capture.Pointer && !capture.Keyboard && !ctx->TextInputActive && !ctx->DragSourceKey;
         m_play_capture.RouteRuntimeInput(engine.InputManager->GetCurrentFrame(), viewport && engine.InputManager->IsWindowFocused() && !m_focus_lost_pending);
+        if (Session.AuthoringSuspended())
+        {
+            // Play has consumed the focus-loss edge by revoking runtime input.
+            // No authoring mutation phase can consume it until the world stops.
+            m_focus_lost_pending = false;
+        }
     }
 
     void Editor::UpdateSessionInput(ZEngine::UI::ZUIContext* ctx, bool focused, ZEngine::EngineContext* engine)
@@ -3685,6 +3874,11 @@ namespace Tetragrama
         {
             return complete(false);
         }
+        RefreshLuaAuthoringCatalog();
+        if (m_script_sync_error)
+        {
+            ZENGINE_CORE_WARN("[Editor] Could not update script component fields: {}", m_script_sync_error)
+        }
         char native_path[ZEngine::Core::VFS::VFS_MAX_PATH] = {};
         m_scene_save.Path.ResolveNative(WorkingSpacePath, native_path, sizeof(native_path));
         const auto resolved = SceneSourcePathFromNative(WorkingSpacePath, native_path);
@@ -3797,8 +3991,10 @@ namespace Tetragrama
 
     void EditorConfiguration::ReadConfig(ZEngine::Core::Memory::ArenaAllocator* arena, const char* file)
     {
-        std::ifstream   f(file);
-        nlohmann::json  config              = nlohmann::json::parse(f);
+        std::ifstream  f(file);
+        nlohmann::json config               = nlohmann::json::parse(f);
+        const auto     lua                  = config.find("enableLuaGameplay");
+        EnableLuaGameplay                   = lua != config.end() && lua->is_boolean() && lua->get<bool>();
         std::error_code path_error          = {};
         const auto      config_path         = std::filesystem::absolute(std::filesystem::path(file), path_error);
         std::string     root_project_dir    = path_error ? std::filesystem::path(file).parent_path().string() : config_path.parent_path().string();

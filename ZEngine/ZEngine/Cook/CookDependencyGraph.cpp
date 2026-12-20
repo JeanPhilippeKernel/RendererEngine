@@ -249,7 +249,7 @@ namespace ZEngine::Cook
         return VFS::VFSResult<uint32_t>::Ok(m_scene_count++);
     }
 
-    VFS::VFSResult<void> CookDependencyGraph::AddRoot(uint32_t scene, const CookAssetIdentity& identity, const uuids::uuid& entity, Core::Containers::StringView schema, Core::Containers::StringView field)
+    VFS::VFSResult<void> CookDependencyGraph::AddRoot(uint32_t scene, const CookAssetIdentity& identity, const uuids::uuid& entity, Core::Containers::StringView schema, Core::Containers::StringView field, Core::Containers::StringView required_slot)
     {
         if (m_state != State::Roots || scene >= m_scene_count || !identity.IsValid() || !ValidProvenance(schema, field))
         {
@@ -259,7 +259,15 @@ namespace ZEngine::Cook
         {
             return VFS::VFSResult<void>::Fail(VFS::VFSError::SizeLimitExceeded);
         }
-        CookGraphOccurrence     occurrence    = {.Scene = scene, .EntityUUID = entity};
+        CookGraphOccurrence occurrence = {.Scene = scene, .EntityUUID = entity};
+        if (required_slot.size() && (required_slot.size() >= sizeof(occurrence.RequiredSlot) || !Helpers::IsValidUTF8(required_slot.data(), required_slot.size(), false)))
+        {
+            return VFS::VFSResult<void>::Fail(VFS::VFSError::InvalidPath);
+        }
+        if (required_slot.size())
+        {
+            Helpers::secure_memcpy(occurrence.RequiredSlot, sizeof(occurrence.RequiredSlot), required_slot.data(), required_slot.size());
+        }
         const CookAssetIdentity identity_copy = identity;
         Helpers::secure_memcpy(occurrence.SchemaKey, sizeof(occurrence.SchemaKey), schema.data(), schema.size());
         Helpers::secure_memcpy(occurrence.FieldKey, sizeof(occurrence.FieldKey), field.data(), field.size());
@@ -329,7 +337,7 @@ namespace ZEngine::Cook
                 }
                 else
                 {
-                    const auto root = graph.AddRoot(state.Scene, {ParseCookAssetKind(ref.AssetKindKey), ref.UUID}, occurrence.EntityUUID, schema, field);
+                    const auto root = graph.AddRoot(state.Scene, {ParseCookAssetKind(ref.AssetKindKey), ref.UUID}, occurrence.EntityUUID, schema, field, ref.RequiredDependencySlot);
                     if (root.Succeeded())
                     {
                         return true;
@@ -498,6 +506,30 @@ namespace ZEngine::Cook
         {
             m_state = State::Finalized;
             return VFS::VFSResult<void>::Ok();
+        }
+        for (uint32_t i = 0; i < m_occurrence_count; ++i)
+        {
+            const auto& occurrence = m_storage.Occurrences[i];
+            if (!occurrence.RequiredSlot[0])
+            {
+                continue;
+            }
+            const auto deps = Dependencies(occurrence.Node);
+            if (!deps.empty() && std::any_of(deps.begin(), deps.end(), [&](const auto& dep) { return Slot(dep) == occurrence.RequiredSlot; }))
+            {
+                continue;
+            }
+            if (auto* entry = diagnostics ? diagnostics->Emplace(CookStage::Discover, CookDiagnosticCode::MissingDependency, VFS::VFSError::NotFound) : nullptr)
+            {
+                const auto& scene = m_storage.Scenes[occurrence.Scene];
+                entry->Source     = scene.Source;
+                entry->SceneUUID  = scene.UUID;
+                entry->EntityUUID = occurrence.EntityUUID;
+                entry->Asset      = m_storage.Nodes[occurrence.Node].Identity;
+                (void) entry->SetKeys(occurrence.SchemaKey, occurrence.FieldKey);
+                (void) entry->SetMessage("Scene binding names a dependency the referenced asset does not declare.");
+            }
+            return VFS::VFSResult<void>::Fail(VFS::VFSError::NotFound);
         }
         // One shared principal sort/queue state, reserved before mutating any
         // finalization workspace. Refusal leaves discovery retryable.
