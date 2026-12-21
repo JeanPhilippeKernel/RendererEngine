@@ -9,10 +9,11 @@
 
 namespace ZEngine::Gameplay
 {
-    inline constexpr size_t   MaxLuaBehaviors     = 16;
-    inline constexpr size_t   MaxLuaManifestBytes = 16 * 1024;
-    inline constexpr cstring  LuaManifestImporter = "LuaGameplayManifestImporter";
-    inline constexpr cstring  LuaScriptImporter   = "LuaScriptImporter";
+    inline constexpr uint64_t LuaManifestStructuredVersion = 3;
+    inline constexpr size_t   MaxLuaBehaviors              = 16;
+    inline constexpr size_t   MaxLuaManifestBytes          = 16 * 1024;
+    inline constexpr cstring  LuaManifestImporter          = "LuaGameplayManifestImporter";
+    inline constexpr cstring  LuaScriptImporter            = "LuaScriptImporter";
 
     [[nodiscard]] inline bool IsBehaviorName(std::string_view name) noexcept
     {
@@ -174,7 +175,7 @@ namespace ZEngine::Gameplay
         {
             if (key == "version" && !version)
             {
-                if (!reader.UInt64(&version) || version < 1 || version > 3)
+                if (!reader.UInt64(&version) || version < 1 || version > LuaManifestStructuredVersion)
                 {
                     return false;
                 }
@@ -299,8 +300,8 @@ namespace ZEngine::Gameplay
                 return false;
             }
         }
-        const bool valid_actions = version == 1 ? !seen_actions : seen_actions && (version == 3 || pending.Actions.Count != 0);
-        if (!version || !seen_behaviors || !pending.Count || !valid_actions || (version == 3 ? legacy : structured) || !reader.Finish())
+        const bool valid_actions = version == 1 ? !seen_actions : seen_actions && (version == LuaManifestStructuredVersion || pending.Actions.Count != 0);
+        if (!version || !seen_behaviors || !pending.Count || !valid_actions || (version == LuaManifestStructuredVersion ? legacy : structured) || !reader.Finish())
         {
             return false;
         }

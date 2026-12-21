@@ -118,8 +118,9 @@ TEST_F(EditorSessionTest, LuaBindingRejectsInvalidAndReplacedTargetsAndNoOpStays
 
 TEST_F(EditorSessionTest, DiscardedLuaRequestsReleaseTheirSlotsWithoutDroppingSelection)
 {
-    const auto entity = Entity(1);
-    for (uint32_t i = 0; i < 3; ++i)
+    constexpr uint32_t DiscardAttempts = 3;
+    const auto         entity          = Entity(1);
+    for (uint32_t i = 0; i < DiscardAttempts; ++i)
     {
         ASSERT_TRUE(session.RequestLuaBehavior(entity, Identity(2), "sample.move"));
         ASSERT_TRUE(session.RequestSelection(entity));
@@ -145,11 +146,12 @@ TEST_F(EditorSessionTest, DiscardedLuaRequestsReleaseTheirSlotsWithoutDroppingSe
 
 TEST_F(EditorSessionTest, LuaBindingUndoRedoPreservesEarlierEditsAndSavedCheckpoint)
 {
-    const auto entity          = Entity(1);
-    const auto first_manifest  = Identity(2);
-    const auto second_manifest = Identity(3);
-    auto       value           = Value(entity);
-    value.Position.x           = 5.f;
+    const auto      entity          = Entity(1);
+    const auto      first_manifest  = Identity(2);
+    const auto      second_manifest = Identity(3);
+    auto            value           = Value(entity);
+    constexpr float EditedPositionX = 5.f;
+    value.Position.x                = EditedPositionX;
     ASSERT_TRUE(session.RequestTransformValue(entity, value));
     ASSERT_TRUE(session.ProcessRequests());
     ASSERT_TRUE(session.RequestLuaBehavior(entity, first_manifest, "sample.move"));
@@ -201,10 +203,11 @@ TEST_F(EditorSessionTest, LuaBindingUndoDoesNotOverwriteUnexpectedBinding)
     ASSERT_TRUE(session.ProcessRequests());
     auto* binding = scene.GetComponent<LuaBehaviorComponent>(entity);
     ASSERT_NE(binding, nullptr);
-    binding->ManifestUUID = Identity(3);
-    const auto revision   = session.DocumentRevision();
+    constexpr uint8_t ReplacementManifestIdentity = 3;
+    binding->ManifestUUID                         = Identity(ReplacementManifestIdentity);
+    const auto revision                           = session.DocumentRevision();
     EXPECT_FALSE(session.Undo());
-    EXPECT_EQ(binding->ManifestUUID, Identity(3));
+    EXPECT_EQ(binding->ManifestUUID, Identity(ReplacementManifestIdentity));
     EXPECT_EQ(session.History().UndoCount(), 1u);
     EXPECT_EQ(session.DocumentRevision(), revision);
 }

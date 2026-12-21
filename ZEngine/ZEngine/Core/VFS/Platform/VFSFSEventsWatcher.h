@@ -7,10 +7,9 @@
 #include <ZEngine/Core/VFS/IVFSPlatformWatcher.h>
 #include <ZEngine/Core/VFS/VFSWatchEventQueue.h>
 #include <ZEngine/ZEngineDef.h>
+#include <dispatch/dispatch.h>
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
-#include <thread>
 
 namespace ZEngine::Core::VFS
 {
@@ -58,24 +57,18 @@ namespace ZEngine::Core::VFS
         static VFSWatchEvent                                  MakeEvent(const char* path, WatchEventKind kind, bool is_directory);
         static size_t                                         ClampedLength(const char* text);
 
-        Memory::ArenaAllocator*                               m_arena = nullptr;
-
-        mutable std::mutex                                    m_watch_mutex;
-        Containers::UnorderedHashMap<WatchHandle, WatchEntry> m_watches;
-        WatchHandle                                           m_next_handle            = 1;
-
+        Memory::ArenaAllocator*                               m_arena                  = nullptr;
         FSEventStreamRef                                      m_stream                 = nullptr;
+        dispatch_queue_t                                      m_dispatch_queue         = nullptr;
+        Containers::UnorderedHashMap<WatchHandle, WatchEntry> m_watches                = {};
+        VFSWatchEventQueue                                    m_queue                  = {};
+        mutable std::mutex                                    m_watch_mutex            = {};
+        std::mutex                                            m_lifecycle_mutex        = {};
+        WatchHandle                                           m_next_handle            = 1;
+        std::atomic<bool>                                     m_stream_failure_pending = false;
         bool                                                  m_stream_scheduled       = false;
         bool                                                  m_stream_started         = false;
-        std::atomic<bool>                                     m_stream_failure_pending = false;
-        CFRunLoopRef                                          m_run_loop               = nullptr;
-        std::thread                                           m_thread;
-        PaddedAtomic<bool>                                    m_running = {};
-        std::condition_variable                               m_ready_cv;
-        std::mutex                                            m_ready_mutex;
-        bool                                                  m_thread_ready = false;
-
-        VFSWatchEventQueue                                    m_queue;
+        PaddedAtomic<bool>                                    m_running                = {};
     };
 
 } // namespace ZEngine::Core::VFS

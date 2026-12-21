@@ -173,8 +173,8 @@ namespace ZEngine::Input
             return;
         }
 
-        const uint64_t frame_number = m_current.FrameNumber;
-        m_window_focused            = focused;
+        const auto frame_number = m_current.FrameNumber;
+        m_window_focused        = focused;
         m_current.Reset();
         m_prev.Reset();
         m_current.FrameNumber = frame_number;

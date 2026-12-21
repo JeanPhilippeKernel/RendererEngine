@@ -93,6 +93,7 @@
             "generator": "Xcode",
             "cacheVariables": {
                 "BUILD_FRAMEWORK": "ON",
+                "USE_GAS": "ON",
                 "CMAKE_INSTALL_PREFIX": "Result.Darwin.x64.Debug",
                 "CMAKE_CONFIGURATION_TYPES": "Debug"
             }
@@ -137,6 +138,7 @@
             "generator": "Ninja",
             "cacheVariables": {
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "USE_GAS": "ON",
                 "CMAKE_INSTALL_PREFIX": "Result.Linux.x64.Debug"
             }
         },

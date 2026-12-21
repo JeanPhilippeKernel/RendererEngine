@@ -784,15 +784,15 @@ namespace ZEngine::UI
         // Row box — the entire row is the clickable hit target
         char row_key[256] = {};
         snprintf(row_key, sizeof(row_key), "##tn_%s", label);
-        uint32_t row_key_len = (uint32_t) ZEngine::Helpers::secure_strlen(row_key);
+        uint32_t row_key_len                                   = (uint32_t) ZEngine::Helpers::secure_strlen(row_key);
 
-        ZUIBox*  row         = ZUIPushBox(ctx, row_key, row_key_len, ZUI_Clickable);
-        row->Size[0]         = ZFill();
-        row->Size[1]         = ZPx(ZUIGetFrameHeight(ctx));
-        row->LayoutAxis      = ZUIAxis::X;
+        ZUIBox*  row                                           = ZUIPushBox(ctx, row_key, row_key_len, ZUI_Clickable);
+        row->Size[0]                                           = ZFill();
+        row->Size[1]                                           = ZPx(ZUIGetFrameHeight(ctx));
+        row->LayoutAxis                                        = ZUIAxis::X;
 
         // Disclosure indicator drawn via ZUI_DrawTriArrow (same as tree view)
-        char ind_key[160]    = {};
+        char ind_key[sizeof(row_key) + sizeof("##tnarr_") - 1] = {};
         snprintf(ind_key, sizeof(ind_key), "##tnarr_%s", row_key);
         ZUIBox* ind      = ZUIPushBox(ctx, ind_key, (uint32_t) ZEngine::Helpers::secure_strlen(ind_key), ZUI_DrawTriArrow);
         ind->Size[0]     = ZPx(ctx->Style.FontSize + 1.f);
@@ -3449,12 +3449,13 @@ namespace ZEngine::UI
 
     static ZUIBox* PushTextFieldFrame(ZUIContext* ctx, const char* key, float width_px, ZUIBoxFlags interaction_flags)
     {
-        uint32_t key_len  = (uint32_t) ZEngine::Helpers::secure_strlen(key);
-        ZUIBox*  field    = ZUIPushBox(ctx, key, key_len, ZUI_DrawBackground | ZUI_DrawBorder | ZUI_DrawText | interaction_flags);
-        field->Size[0]    = ZPx(width_px);
-        field->Size[1]    = ZPx(ZUIGetFrameHeight(ctx));
-        field->Padding[0] = ZUIGetFramePadX(ctx);
-        field->Padding[2] = ZUIGetFramePadX(ctx);
+        constexpr size_t RightPaddingIndex = 2;
+        uint32_t         key_len           = (uint32_t) ZEngine::Helpers::secure_strlen(key);
+        ZUIBox*          field             = ZUIPushBox(ctx, key, key_len, ZUI_DrawBackground | ZUI_DrawBorder | ZUI_DrawText | interaction_flags);
+        field->Size[0]                     = ZPx(width_px);
+        field->Size[1]                     = ZPx(ZUIGetFrameHeight(ctx));
+        field->Padding[0]                  = ZUIGetFramePadX(ctx);
+        field->Padding[RightPaddingIndex]  = ZUIGetFramePadX(ctx);
         StyleField(ctx, field);
         return field;
     }

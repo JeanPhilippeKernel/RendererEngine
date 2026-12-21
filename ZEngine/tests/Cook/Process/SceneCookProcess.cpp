@@ -386,13 +386,14 @@ namespace ZEngine::Cook::Tests
             scene.AddComponent<ECS::Components::MaterialComponent>(entity, {MaterialUUID});
             if (Options.Mode == "write-gameplay")
             {
-                const auto manifest = Identity("e0000000-0000-0000-0000-00000000000e");
-                const auto drift    = scene.CreateEntity();
+                const auto      manifest    = Identity("e0000000-0000-0000-0000-00000000000e");
+                const auto      drift       = scene.CreateEntity();
+                constexpr float DriftStartX = 4.f;
                 scene.AddComponent<ECS::Components::UUIDComponent>(drift, {Identity("ffffffff-ffff-ffff-ffff-fffffffffff0")});
                 scene.AddComponent<ECS::Components::TransformComponent>(
                     drift,
                     {
-                    .Position = {4, 0, 0}
+                    .Position = {DriftStartX, 0, 0}
                 });
                 scene.AddComponent<ECS::Components::LuaBehaviorComponent>(entity, {manifest, {"sample.move"}});
                 scene.AddComponent<ECS::Components::LuaBehaviorComponent>(drift, {manifest, {"sample.drift"}});
@@ -1651,8 +1652,11 @@ namespace ZEngine::Cook::Tests
             {
                 return 2;
             }
-            const bool startup_only = project_mode == "cook-startup-gameplay";
-            return RunProjectSmoke(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]), budget, project_mode == "smoke-stress" ? 65536u : UINT32_MAX, startup_only || project_mode == "smoke-gameplay", startup_only);
+            constexpr int      ProjectArgumentIndex = 2;
+            constexpr int      OutputArgumentIndex  = 3;
+            constexpr uint32_t StressAssetLimit     = 65536u;
+            const bool         startup_only         = project_mode == "cook-startup-gameplay";
+            return RunProjectSmoke(std::filesystem::path(argv[ProjectArgumentIndex]), std::filesystem::path(argv[OutputArgumentIndex]), budget, project_mode == "smoke-stress" ? StressAssetLimit : UINT32_MAX, startup_only || project_mode == "smoke-gameplay", startup_only);
         }
         const bool custom        = argc == 4 && std::filesystem::path(argv[1]) == "custom";
         const bool cross_version = argc == 4 && std::filesystem::path(argv[1]) == "cross-version";

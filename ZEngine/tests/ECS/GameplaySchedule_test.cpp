@@ -46,7 +46,8 @@ TEST(GameplayScheduleTest, SharedBindingValidationPreservesHostDiagnosticOrder)
 {
     ZEngine::ECS::Components::LuaBehaviorComponent binding = {};
     binding.Numbers[0].Name[0]                             = 'p';
-    binding.Numbers[0].Value                               = 2.f;
+    constexpr float OutOfRangeValue                        = 2.f;
+    binding.Numbers[0].Value                               = OutOfRangeValue;
     ZEngine::Gameplay::LuaBehaviorDeclaration declaration  = {};
     declaration.Numbers.Count                              = 1;
     declaration.Numbers.Entries[0].Name[0]                 = 'p';

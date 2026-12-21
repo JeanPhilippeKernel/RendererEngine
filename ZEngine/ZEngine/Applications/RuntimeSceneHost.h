@@ -36,14 +36,15 @@ namespace ZEngine::Applications
         [[nodiscard]] Rendering::Scenes::RuntimeScene* Active() const noexcept;
 
     private:
-        Helpers::Scope<Rendering::Scenes::RuntimeScene>            m_active            = {};
-        ECS::Scene*                                                m_original_world    = nullptr;
-        ECS::ActorManager*                                         m_original_actors   = nullptr;
-        ECS::WorldCommands*                                        m_original_commands = nullptr;
-        ECS::WorldTick*                                            m_original_tick     = nullptr;
-        Rendering::Scenes::RenderScene*                            m_original_render   = nullptr;
-        // Prepare a candidate without tearing down the currently bound services.
-        Core::Containers::FixedArray<ECS::RuntimeWorldServices, 2> m_gameplay_services = {};
-        ECS::RuntimeWorldServices*                                 m_active_gameplay   = nullptr;
+        Helpers::Scope<Rendering::Scenes::RuntimeScene>                               m_active             = {};
+        ECS::Scene*                                                                   m_original_world     = nullptr;
+        ECS::ActorManager*                                                            m_original_actors    = nullptr;
+        ECS::WorldCommands*                                                           m_original_commands  = nullptr;
+        ECS::WorldTick*                                                               m_original_tick      = nullptr;
+        Rendering::Scenes::RenderScene*                                               m_original_render    = nullptr;
+        // One service for the active scene and one for a prepared candidate.
+        static constexpr size_t                                                       GameplayServiceSlots = 2;
+        Core::Containers::FixedArray<ECS::RuntimeWorldServices, GameplayServiceSlots> m_gameplay_services  = {};
+        ECS::RuntimeWorldServices*                                                    m_active_gameplay    = nullptr;
     };
 } // namespace ZEngine::Applications

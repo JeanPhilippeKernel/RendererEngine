@@ -8,11 +8,14 @@ namespace ZEngine::ECS
 {
     namespace
     {
-        using Component                                                                                                             = Components::LuaBehaviorComponent;
-        constexpr cstring                                                                                             ManifestField = "manifest_uuid";
-        constexpr cstring                                                                                             BehaviorField = "behavior";
-        constexpr size_t                                                                                              NumberOffset  = 2 + 2 * Gameplay::MaxLuaEntityReferences;
-        constexpr Core::Containers::FixedArray<SceneFieldSchema, NumberOffset + 2 * Gameplay::MaxLuaNumberParameters> Fields        = {
+        using Component                                                                                                                           = Components::LuaBehaviorComponent;
+        constexpr cstring                                                                                                          ManifestField  = "manifest_uuid";
+        constexpr cstring                                                                                                          BehaviorField  = "behavior";
+        constexpr size_t                                                                                                           BaseFieldCount = 2;
+        constexpr size_t                                                                                                           FieldsPerEntry = 2;
+        constexpr size_t                                                                                                           UUIDByteCount  = 16;
+        constexpr size_t                                                                                                           NumberOffset   = BaseFieldCount + FieldsPerEntry * Gameplay::MaxLuaEntityReferences;
+        constexpr Core::Containers::FixedArray<SceneFieldSchema, NumberOffset + FieldsPerEntry * Gameplay::MaxLuaNumberParameters> Fields         = {
             {
              {ManifestField},
              {BehaviorField},
@@ -55,19 +58,19 @@ namespace ZEngine::ECS
 
         cstring NameField(size_t slot)
         {
-            return Fields[2 + 2 * slot].Key;
+            return Fields[BaseFieldCount + FieldsPerEntry * slot].Key;
         }
         cstring TargetField(size_t slot)
         {
-            return Fields[3 + 2 * slot].Key;
+            return Fields[BaseFieldCount + 1 + FieldsPerEntry * slot].Key;
         }
         cstring NumberNameField(size_t slot)
         {
-            return Fields[NumberOffset + 2 * slot].Key;
+            return Fields[NumberOffset + FieldsPerEntry * slot].Key;
         }
         cstring NumberValueField(size_t slot)
         {
-            return Fields[NumberOffset + 2 * slot + 1].Key;
+            return Fields[NumberOffset + FieldsPerEntry * slot + 1].Key;
         }
 
         std::string_view Text(SceneStringValue name)
@@ -109,7 +112,7 @@ namespace ZEngine::ECS
             binding.Manifest   = *manifest;
             binding.Behavior   = *behavior;
             const size_t count = payload.Fields().size();
-            if (count < 2 || count > Fields.size() || count % 2)
+            if (count < BaseFieldCount || count > Fields.size() || count % FieldsPerEntry)
             {
                 return false;
             }
@@ -145,12 +148,12 @@ namespace ZEngine::ECS
                 binding.NumberValues[i] = *value;
                 ++binding.NumberCount;
             }
-            return count == 2 + 2 * (binding.Count + binding.NumberCount) && Valid(binding);
+            return count == BaseFieldCount + FieldsPerEntry * (binding.Count + binding.NumberCount) && Valid(binding);
         }
 
         bool Write(const BindingView& binding, SceneValueWriter* output, SceneDiagnostics* diagnostics)
         {
-            if (!Valid(binding) || !output || !output->Empty() || output->Remaining() < 2 + 2 * (binding.Count + binding.NumberCount))
+            if (!Valid(binding) || !output || !output->Empty() || output->Remaining() < BaseFieldCount + FieldsPerEntry * (binding.Count + binding.NumberCount))
             {
                 return Reject(diagnostics);
             }
@@ -299,7 +302,7 @@ namespace ZEngine::ECS
             auto       pending = *input;
             const auto uuid    = [&](uuids::uuid& value) {
                 std::span<const uint8_t> bytes = {};
-                if (!pending.Bytes(16, bytes))
+                if (!pending.Bytes(UUIDByteCount, bytes))
                 {
                     return false;
                 }
@@ -368,14 +371,14 @@ namespace ZEngine::ECS
         bool DecodeYAML(void*, uint32_t version, const SceneYAML::Node& input, SceneValueWriter* output, SceneDiagnostics* diagnostics)
         {
             const size_t count = input.size();
-            if (version != 1 || !output || !output->Empty() || count < 2 || count > Fields.size() || count % 2)
+            if (version != 1 || !output || !output->Empty() || count < BaseFieldCount || count > Fields.size() || count % FieldsPerEntry)
             {
                 return Reject(diagnostics);
             }
             Core::Containers::FixedArray<SceneValueField, Fields.size()> shape = {};
             shape[0]                                                           = {ManifestField, uuids::uuid{}};
             shape[1]                                                           = {BehaviorField, SceneStringValue{}};
-            size_t fields                                                      = 2;
+            size_t fields                                                      = BaseFieldCount;
             for (size_t i = 0; i < Gameplay::MaxLuaEntityReferences && FindSceneYAMLField(input, NameField(i)).IsDefined(); ++i)
             {
                 shape[fields++] = {NameField(i), SceneStringValue{}};

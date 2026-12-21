@@ -220,7 +220,11 @@ inline constexpr auto SCENE_FILE_VERSION = make_version(2, 1, 0);
 
 using cstring                            = const char*;
 
-#ifdef __cpp_lib_hardware_interference_size
+#if defined(__x86_64__) || defined(_M_X64)
+#include <atomic>
+// Keep the x64 layout stable across compiler versions and CPU tuning flags.
+constexpr auto CACHE_LINE_SIZE = 64;
+#elif defined(__cpp_lib_hardware_interference_size)
 #include <atomic>
 #include <new>
 constexpr auto CACHE_LINE_SIZE = std::hardware_destructive_interference_size;
@@ -234,3 +238,8 @@ struct alignas(CACHE_LINE_SIZE) PaddedAtomic
 {
     std::atomic<T> value = {};
 };
+
+#if defined(__x86_64__) || defined(_M_X64)
+static_assert(alignof(PaddedAtomic<uint64_t>) == CACHE_LINE_SIZE, "PaddedAtomic x64 alignment changed");
+static_assert(sizeof(PaddedAtomic<uint64_t>) == CACHE_LINE_SIZE, "PaddedAtomic x64 size changed");
+#endif

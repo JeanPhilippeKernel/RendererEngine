@@ -12,6 +12,7 @@
 #include <ZEngine/ECS/Reflection/ComponentReflectionRegistry.h>
 #include <ZEngine/ECS/WorldCommands.h>
 #include <ZEngine/Engine.h>
+#include <ZEngine/Helpers/Filesystem.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 using namespace ZEngine;
@@ -29,17 +31,25 @@ using namespace ZEngine::UI;
 
 namespace Tetragrama::Panels
 {
-    static constexpr float kLabelW       = 96.f;
-    static constexpr float kPropertyRowH = 29.f;
-    static constexpr float kRowLead      = 10.f;
-    static constexpr float kRowGap       = 6.f;
-    static constexpr float kResetSize    = 11.f;
+    static constexpr float  kLabelW                = 96.f;
+    static constexpr float  kPropertyRowH          = 29.f;
+    static constexpr float  kRowLead               = 10.f;
+    static constexpr float  kRowGap                = 6.f;
+    static constexpr float  kResetSize             = 11.f;
+    static constexpr float  kMinPropertyInputWidth = 36.f;
+    static constexpr float  kComponentOptionsSize  = 13.f;
+    static constexpr size_t kRightPaddingIndex     = 2;
+    static constexpr size_t kSectionKeyCapacity    = 96;
+    static constexpr size_t kUint64DecimalDigits   = std::numeric_limits<uint64_t>::digits10 + 1;
+    static constexpr size_t kUint32DecimalDigits   = std::numeric_limits<uint32_t>::digits10 + 1;
+    static constexpr size_t kScriptKeyCapacity     = sizeof("script___") + kUint64DecimalDigits + kUint32DecimalDigits + kUint32DecimalDigits;
+    static constexpr size_t kNumberKeyCapacity     = sizeof("lua_number_____") + kUint64DecimalDigits + kUint32DecimalDigits + kUint32DecimalDigits + Gameplay::MaxBehaviorNameBytes + Gameplay::MaxBehaviorNameBytes;
 
-    static void            RowLabel(ZUIContext* ctx, const char* label, ZUISize width = ZPx(kLabelW));
+    static void             RowLabel(ZUIContext* ctx, const char* label, ZUISize width = ZPx(kLabelW));
 
-    static float           PropertyInputWidth(float panel_width)
+    static float            PropertyInputWidth(float panel_width)
     {
-        return fmaxf(panel_width - kLabelW - 2.f * kRowLead - 2.f * kRowGap - kResetSize, 36.f);
+        return fmaxf(panel_width - kLabelW - (kRowLead + kRowLead) - (kRowGap + kRowGap) - kResetSize, kMinPropertyInputWidth);
     }
 
     static bool InspectorIconAction(ZUIContext* ctx, cstring key, ZUIIcon icon, float size, cstring tooltip, bool enabled)
@@ -47,7 +57,7 @@ namespace Tetragrama::Panels
         auto* box    = ZUIPushBox(ctx, key, static_cast<uint32_t>(secure_strlen(key)), ZUI_DrawIcon | (enabled ? ZUI_Clickable | ZUI_KeyboardActivate : ZUI_None));
         box->Size[0] = box->Size[1] = ZPx(size);
         box->IconId                 = static_cast<uint16_t>(icon);
-        for (size_t i = 0; i < 4; ++i)
+        for (size_t i = 0; i < std::size(box->TextColor); ++i)
         {
             box->TextColor[i] = ctx->Theme.TextDim[i];
         }
@@ -74,10 +84,10 @@ namespace Tetragrama::Panels
     static void BeginScriptPropertyRow(ZUIContext* ctx, cstring key, cstring field)
     {
         auto* row       = ZUIBeginRow(ctx, key, ZFill(), ZPx(kPropertyRowH));
-        row->Padding[0] = row->Padding[2]              = kRowLead;
-        row->Gap                                       = kRowGap;
-        row->CrossAlign                                = ZUIAlign::Center;
-        char label[Gameplay::MaxBehaviorNameBytes + 1] = {};
+        row->Padding[0] = row->Padding[kRightPaddingIndex] = kRowLead;
+        row->Gap                                           = kRowGap;
+        row->CrossAlign                                    = ZUIAlign::Center;
+        char label[Gameplay::MaxBehaviorNameBytes + 1]     = {};
         FormatScriptLabel(field, label);
         RowLabel(ctx, label);
     }
@@ -118,11 +128,11 @@ namespace Tetragrama::Panels
         const auto* schema_end = schema.Entries.begin() + schema.Count;
         for (const auto& parameter : std::span(schema.Entries.data(), schema.Count))
         {
-            const auto* end                                          = binding.Numbers.end();
-            const auto* saved                                        = std::find_if(binding.Numbers.begin(), end, [&](const auto& value) { return value.Name == parameter.Name; });
-            const bool  overridden                                   = saved != end;
-            float       value                                        = overridden ? saved->Value : parameter.Default;
-            char        key[2 * Gameplay::MaxBehaviorNameBytes + 64] = {};
+            const auto* end                     = binding.Numbers.end();
+            const auto* saved                   = std::find_if(binding.Numbers.begin(), end, [&](const auto& value) { return value.Name == parameter.Name; });
+            const bool  overridden              = saved != end;
+            float       value                   = overridden ? saved->Value : parameter.Default;
+            char        key[kNumberKeyCapacity] = {};
             std::snprintf(key, sizeof(key), "lua_number_%llu_%u_%u_%s_%s", static_cast<unsigned long long>(session.SceneEpoch()), entity.Index, entity.Generation, binding.Behavior.data(), parameter.Name.data());
             char row_key[Gameplay::MaxBehaviorNameBytes + sizeof("##script_number_")] = {};
             std::snprintf(row_key, sizeof(row_key), "##script_number_%s", parameter.Name.data());
@@ -148,7 +158,7 @@ namespace Tetragrama::Panels
             {
                 continue;
             }
-            char key[96] = {};
+            char key[Gameplay::MaxBehaviorNameBytes + sizeof("Reset removed ##lua_number_stale")] = {};
             std::snprintf(key, sizeof(key), "Reset removed %s##lua_number_stale", saved.Name.data());
             if ((ZUIButton(ctx, key).Flags & ZUI_SignalClicked) && !session.RequestLuaNumber(entity, {.Name = saved.Name}, {}))
             {
@@ -327,16 +337,16 @@ namespace Tetragrama::Panels
         }
         if (removable)
         {
-            char menu_key[96] = {};
+            char menu_key[kSectionKeyCapacity] = {};
             std::snprintf(menu_key, sizeof(menu_key), "##options_%s", type_name);
-            if (InspectorIconAction(ctx, menu_key, ZUIIcon::Ellipsis, 13.f, "Component options", true))
+            if (InspectorIconAction(ctx, menu_key, ZUIIcon::Ellipsis, kComponentOptionsSize, "Component options", true))
             {
                 ZUIOpenPopup(ctx, "##script_component_menu");
             }
         }
         else
         {
-            ZUIIconBox(ctx, ZUIIcon::Ellipsis, 13.f, ctx->Theme.TextDim);
+            ZUIIconBox(ctx, ZUIIcon::Ellipsis, kComponentOptionsSize, ctx->Theme.TextDim);
         }
         ZUISignal sig = ZUISignalFromBox(ctx, row);
         ZUIEndRow(ctx);
@@ -381,7 +391,7 @@ namespace Tetragrama::Panels
         {
             return;
         }
-        char key[96] = {};
+        char key[kScriptKeyCapacity] = {};
         std::snprintf(key, sizeof(key), "script_%llu_%u_%u", static_cast<unsigned long long>(session.SceneEpoch()), entity.Index, entity.Generation);
         ZUIBeginColumn(ctx, key, ZFill(), ZFit());
         const bool disabled  = ctx->Disabled;
@@ -1355,7 +1365,7 @@ namespace Tetragrama::Panels
                 m_script_open = true;
             }
         };
-        const auto discover_scripts = [&]() { return app->WorkingSpacePath ? DiscoverLuaComponents(std::filesystem::u8path(app->WorkingSpacePath)) : LuaComponentSources{}; };
+        const auto discover_scripts = [&]() { return app->WorkingSpacePath ? DiscoverLuaComponents(ZEngine::Helpers::PathFromUTF8(app->WorkingSpacePath)) : LuaComponentSources{}; };
 
         // Native and script components share the same picker.
         {
@@ -1377,7 +1387,7 @@ namespace Tetragrama::Panels
                 target->Size[1]           = ZPx(UI::Metrics::HeightControl);
                 target->TextAlign         = ZUITextAlign::Center;
                 ZUIBoxSetColorArr(target, ctx->Theme.InputBg);
-                for (size_t i = 0; i < 4; ++i)
+                for (size_t i = 0; i < std::size(target->TextColor); ++i)
                 {
                     target->TextColor[i] = ctx->Theme.TextDefault[i];
                 }
@@ -1458,7 +1468,7 @@ namespace Tetragrama::Panels
                         const auto* name                                      = script_catalog->Manifest.Behaviors[i].Name.data();
                         char        title[Gameplay::MaxBehaviorNameBytes + 1] = {};
                         FormatScriptLabel(name, title);
-                        char label[sizeof(title) + sizeof("##script_registered_00")] = {};
+                        char label[sizeof(title) + sizeof("##script_registered_") + std::numeric_limits<size_t>::digits10 + 1] = {};
                         std::snprintf(label, sizeof(label), "%s##script_registered_%zu", title, i);
                         if (script_catalog->BindingError(script_catalog->ManifestUUID, name))
                         {
@@ -1478,7 +1488,7 @@ namespace Tetragrama::Panels
                         }
                         char title[Gameplay::MaxBehaviorNameBytes + 1] = {};
                         FormatScriptLabel(script.Name.data(), title);
-                        char label[sizeof(title) + sizeof("##script_discovered_00")] = {};
+                        char label[sizeof(title) + sizeof("##script_discovered_") + std::numeric_limits<size_t>::digits10 + 1] = {};
                         std::snprintf(label, sizeof(label), "%s##script_discovered_%zu", title, i);
                         if (ZUIMenuItemEx(ctx, label, nullptr))
                         {
@@ -1487,7 +1497,7 @@ namespace Tetragrama::Panels
                         }
                     }
                     ZUILabelTight(ctx, "New script name (e.g. pickup)", ctx->Theme.TextDim);
-                    ZUITextField(ctx, "##new_script_name", m_script_name, sizeof(m_script_name), kLabelW * 2.f);
+                    ZUITextField(ctx, "##new_script_name", m_script_name, sizeof(m_script_name), (kLabelW + kLabelW));
                     if (ZUIButton(ctx, "Create & Attach Lua Script").Flags & ZUI_SignalClicked)
                     {
                         const LuaAuthoringEdit edit{.Behavior = m_script_name};

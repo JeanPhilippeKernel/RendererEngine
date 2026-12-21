@@ -2,6 +2,7 @@
 #include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
 #include <ZEngine/Core/VFS/VFSFileIO.h>
 #include <ZEngine/Gameplay/LuaSource.h>
+#include <ZEngine/Helpers/Filesystem.h>
 #include <ZEngine/Logging/LoggerDefinition.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -10,13 +11,18 @@
 
 namespace Tetragrama
 {
-    namespace VFS                                                             = ZEngine::Core::VFS;
-    namespace Gameplay                                                        = ZEngine::Gameplay;
+    namespace VFS                                                                                = ZEngine::Core::VFS;
+    namespace Gameplay                                                                           = ZEngine::Gameplay;
 
-    static constexpr cstring                                   GameplayFolder = "/Assets/Gameplay";
-    static constexpr cstring                                   ManifestPath   = "/Assets/Gameplay/gameplay.zegameplay";
-    static constexpr std::string_view                          ComponentTag   = "--[[zengine-component\n";
-    static constexpr std::string_view                          StarterScript  = R"lua(-- Edit this function to define the behavior of the attached entity.
+    static constexpr int                                       JsonIndentWidth                   = 2;
+    static constexpr size_t                                    PublishedFileCapacity             = 3;
+    static constexpr size_t                                    NewCatalogFileCount               = 2;
+    static constexpr char                                      InvalidScriptFilenameCharacters[] = "/\\:\0";
+
+    static constexpr cstring                                   GameplayFolder                    = "/Assets/Gameplay";
+    static constexpr cstring                                   ManifestPath                      = "/Assets/Gameplay/gameplay.zegameplay";
+    static constexpr std::string_view                          ComponentTag                      = "--[[zengine-component\n";
+    static constexpr std::string_view                          StarterScript                     = R"lua(-- Edit this function to define the behavior of the attached entity.
 -- Return x, y, z to change its local position; return nothing to leave it unchanged.
 local function update(dt, self, actions, tracked, bindings, settings)
 end
@@ -36,7 +42,7 @@ return { update }
                {"importer",                importer},
                {"settings", nlohmann::json::array()}
         }
-                   .dump(2) +
+                   .dump(JsonIndentWidth) +
                '\n';
     }
 
@@ -229,7 +235,7 @@ return { update }
                           nlohmann::json{
                           {"name", edit.Behavior}
         }
-                              .dump(2) +
+                              .dump(JsonIndentWidth) +
                           "\n]]\n\n" + std::string(StarterScript);
         return nullptr;
     }
@@ -243,7 +249,7 @@ return { update }
             return "Attach a .lua component from Assets/Gameplay.";
         }
         const auto filename = path.substr(prefix.size());
-        if (filename.find_first_of("/\\:\0", 0, 4) != filename.npos || filename == ".lua")
+        if (filename.find_first_of(std::string_view(InvalidScriptFilenameCharacters, sizeof(InvalidScriptFilenameCharacters) - 1)) != filename.npos || filename == ".lua")
         {
             return "Choose a script directly inside Assets/Gameplay.";
         }
@@ -259,7 +265,7 @@ return { update }
             return "The script asset path is too long for its UUID sidecar.";
         }
         asset.Metadata             = metadata_path.Value();
-        const auto native_script   = folder / std::filesystem::path(std::u8string(filename.begin(), filename.end()));
+        const auto native_script   = folder / ZEngine::Helpers::PathFromUTF8(filename);
         auto       native_sidecar  = native_script;
         native_sidecar            += ".meta";
         std::string    name;
@@ -345,10 +351,10 @@ return { update }
         }
         struct PublishedFiles
         {
-            VFS::IVFSContext*                                             Files = nullptr;
-            ZEngine::Core::Containers::FixedArray<const VFS::VFSPath*, 3> Paths = {};
-            size_t                                                        Count = 0;
-            bool                                                          Keep  = false;
+            VFS::IVFSContext*                                                                 Files = nullptr;
+            ZEngine::Core::Containers::FixedArray<const VFS::VFSPath*, PublishedFileCapacity> Paths = {};
+            size_t                                                                            Count = 0;
+            bool                                                                              Keep  = false;
 
             ~PublishedFiles()
             {
@@ -431,7 +437,7 @@ return { update }
                     return "The gameplay manifest changed or could not be read.";
                 }
                 document = nlohmann::json::parse(original);
-                if (document["version"] != 3)
+                if (document["version"] != Gameplay::LuaManifestStructuredVersion)
                 {
                     if (sync)
                     {
@@ -447,9 +453,9 @@ return { update }
             else if (create || attach)
             {
                 document = {
-                    {  "version",                        3},
-                    {"behaviors", nlohmann::json::object()},
-                    {  "actions", nlohmann::json::object()}
+                    {  "version", Gameplay::LuaManifestStructuredVersion},
+                    {"behaviors",               nlohmann::json::object()},
+                    {  "actions",               nlohmann::json::object()}
                 };
             }
             else
@@ -482,7 +488,7 @@ return { update }
 
             if ((create || attach) && std::filesystem::exists(folder))
             {
-                size_t entries = (existing ? 0u : 2u) + (create ? 1u : 0u) + (asset.Identity.empty() ? 0u : 1u);
+                size_t entries = (existing ? 0u : NewCatalogFileCount) + (create ? 1u : 0u) + (asset.Identity.empty() ? 0u : 1u);
                 for (const auto& entry : std::filesystem::directory_iterator(folder))
                 {
                     (void) entry;
@@ -493,7 +499,7 @@ return { update }
                 }
             }
 
-            const auto candidate = document.dump(2) + '\n';
+            const auto candidate = document.dump(JsonIndentWidth) + '\n';
             if (existing && (candidate == original || (sync && document == nlohmann::json::parse(original))))
             {
                 return nullptr;

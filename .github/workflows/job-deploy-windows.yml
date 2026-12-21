@@ -17,7 +17,7 @@ jobs:
     name: deploy-windows-x64-${{ inputs.configuration }}
     runs-on: windows-latest
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           path: Result.Windows.x64.MultiConfig
           name: Build-Windows-x64-Release

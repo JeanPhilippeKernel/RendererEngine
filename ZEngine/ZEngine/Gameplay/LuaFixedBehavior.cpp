@@ -11,6 +11,14 @@ extern "C"
 
 namespace ZEngine::Gameplay
 {
+    static constexpr int TrampolineArgumentCount = 3;
+    static constexpr int TrampolineInputIndex    = 3;
+    static constexpr int UpdateStackArguments    = 2;
+    static constexpr int ParentTableIndex        = -2;
+    static constexpr int PositionFieldCount      = 3;
+    static constexpr int AxisBindingKeyCount     = 2;
+    static constexpr int PositiveAxisKeyIndex    = 2;
+
     LuaFixedBehavior::~LuaFixedBehavior()
     {
         if (State)
@@ -152,7 +160,7 @@ namespace ZEngine::Gameplay
         lua_pushvalue(State, static_cast<int>(instance) + 1);
         lua_pushnumber(State, dt);
         lua_pushlightuserdata(State, &input);
-        if (!ProtectedCall(3, Results))
+        if (!ProtectedCall(TrampolineArgumentCount, Results))
         {
             return std::nullopt;
         }
@@ -177,7 +185,7 @@ namespace ZEngine::Gameplay
         lua_pushvalue(State, static_cast<int>(instance) + 1);
         lua_pushnumber(State, dt);
         lua_pushlightuserdata(State, &input);
-        if (!ProtectedCall(3, UpdateResults))
+        if (!ProtectedCall(TrampolineArgumentCount, UpdateResults))
         {
             return std::nullopt;
         }
@@ -262,13 +270,13 @@ namespace ZEngine::Gameplay
 
     void LuaFixedBehavior::PushPosition(lua_State* state, const LuaPosition& position) noexcept
     {
-        lua_createtable(state, 0, 3);
+        lua_createtable(state, 0, PositionFieldCount);
         lua_pushnumber(state, position.X);
-        lua_setfield(state, -2, "x");
+        lua_setfield(state, ParentTableIndex, "x");
         lua_pushnumber(state, position.Y);
-        lua_setfield(state, -2, "y");
+        lua_setfield(state, ParentTableIndex, "y");
         lua_pushnumber(state, position.Z);
-        lua_setfield(state, -2, "z");
+        lua_setfield(state, ParentTableIndex, "z");
     }
 
     void LuaFixedBehavior::PushActions(lua_State* state, std::span<const LuaActionValue> actions) noexcept
@@ -284,14 +292,14 @@ namespace ZEngine::Gameplay
             {
                 lua_pushnumber(state, value.Axis);
             }
-            lua_setfield(state, -2, value.Name);
+            lua_setfield(state, ParentTableIndex, value.Name);
         }
     }
 
     int LuaFixedBehavior::InvokeEntityUpdate(lua_State* state) noexcept
     {
-        const auto& input = *static_cast<const LuaEntityInput*>(lua_touserdata(state, 3));
-        lua_settop(state, 2);
+        const auto& input = *static_cast<const LuaEntityInput*>(lua_touserdata(state, TrampolineInputIndex));
+        lua_settop(state, UpdateStackArguments);
         PushPosition(state, input.Self);
         PushActions(state, input.Actions);
         lua_createtable(state, input.TrackedNames.empty() ? static_cast<int>(input.Tracked.size()) : 0, static_cast<int>(input.TrackedNames.size()));
@@ -300,11 +308,11 @@ namespace ZEngine::Gameplay
             PushPosition(state, input.Tracked[i]);
             if (i < input.TrackedNames.size())
             {
-                lua_setfield(state, -2, input.TrackedNames[i].data());
+                lua_setfield(state, ParentTableIndex, input.TrackedNames[i].data());
             }
             else
             {
-                lua_rawseti(state, -2, static_cast<lua_Integer>(i) + 1);
+                lua_rawseti(state, ParentTableIndex, static_cast<lua_Integer>(i) + 1);
             }
         }
         const auto count = input.Bindings ? input.Bindings->Count : 0;
@@ -316,23 +324,23 @@ namespace ZEngine::Gameplay
             if (binding.Negative != LuaKey::Unbound)
             {
                 const auto negative = LuaKeyLabel(binding.Negative);
-                lua_createtable(state, 2, 0);
+                lua_createtable(state, AxisBindingKeyCount, 0);
                 lua_pushlstring(state, negative.data(), negative.size());
-                lua_rawseti(state, -2, 1);
+                lua_rawseti(state, ParentTableIndex, 1);
                 lua_pushlstring(state, positive.data(), positive.size());
-                lua_rawseti(state, -2, 2);
+                lua_rawseti(state, ParentTableIndex, PositiveAxisKeyIndex);
             }
             else
             {
                 lua_pushlstring(state, positive.data(), positive.size());
             }
-            lua_setfield(state, -2, binding.Name.data());
+            lua_setfield(state, ParentTableIndex, binding.Name.data());
         }
         lua_createtable(state, 0, static_cast<int>(input.Numbers.size()));
         for (const auto& number : input.Numbers)
         {
             lua_pushnumber(state, number.Value);
-            lua_setfield(state, -2, number.Name.data());
+            lua_setfield(state, ParentTableIndex, number.Name.data());
         }
         constexpr int Arguments = 6;
         constexpr int Results   = 4;
@@ -344,8 +352,8 @@ namespace ZEngine::Gameplay
     {
         // All allocating Lua calls are under lua_pcall. The native pointer
         // is only a trampoline argument; scripts receive copied values.
-        const auto& input = *static_cast<const LuaMovementInput*>(lua_touserdata(state, 3));
-        lua_settop(state, 2);
+        const auto& input = *static_cast<const LuaMovementInput*>(lua_touserdata(state, TrampolineInputIndex));
+        lua_settop(state, UpdateStackArguments);
         lua_pushnumber(state, input.LocalX);
         lua_pushnumber(state, input.MoveX);
         lua_pushboolean(state, input.ResetPressed);

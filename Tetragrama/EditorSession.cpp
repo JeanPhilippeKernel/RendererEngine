@@ -204,7 +204,9 @@ namespace Tetragrama
             return current == expected || (current && expected && current->ManifestUUID == expected->ManifestUUID && current->Behavior == expected->Behavior && current->References == expected->References && current->Numbers == expected->Numbers);
         }
 
-        FixedArray<uint64_t, 2> LuaBindingDigest(const uuids::uuid& identity, const LuaBehaviorComponent* binding)
+        constexpr size_t                         LuaDigestWordCount = 2;
+
+        FixedArray<uint64_t, LuaDigestWordCount> LuaBindingDigest(const uuids::uuid& identity, const LuaBehaviorComponent* binding)
         {
             if (!binding)
             {

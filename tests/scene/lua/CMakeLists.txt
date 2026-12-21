@@ -9,6 +9,6 @@ target_compile_definitions(GameplayLuaFixtureTests PRIVATE
     ZENGINE_LUA_PICKUP_PATH="${CMAKE_CURRENT_SOURCE_DIR}/pickup.lua")
 target_compile_features(GameplayLuaFixtureTests PRIVATE cxx_std_20)
 target_include_directories(GameplayLuaFixtureTests PRIVATE "${CMAKE_SOURCE_DIR}/ZEngine")
-target_link_libraries(GameplayLuaFixtureTests PRIVATE ze_gameplay_fixture_lua zEngineLib GTest::gtest_main)
+target_link_libraries(GameplayLuaFixtureTests PRIVATE ze_gameplay_fixture_lua GTest::gtest_main)
 add_test(NAME GameplayLuaFixtureTests COMMAND GameplayLuaFixtureTests)
 set_tests_properties(GameplayLuaFixtureTests PROPERTIES TIMEOUT 15)

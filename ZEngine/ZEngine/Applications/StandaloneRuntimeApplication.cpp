@@ -205,8 +205,11 @@ namespace ZEngine::Applications
             constexpr char     FontPath[]          = "/ZodiacEngine/Settings/Fonts/Inter/Inter-Regular.ttf";
             constexpr uint32_t FirstPrintableAscii = 32;
             constexpr uint32_t PrintableAsciiCount = 95;
+            constexpr float    SmallFontSize       = 12.f;
+            constexpr float    DefaultFontSize     = 14.f;
+            constexpr float    HeaderFontSize      = 16.f;
             auto               scratch             = ZGetScratch(&engine->UIContextArena);
-            ctx->Atlas                             = UI::ZUIFontAtlasBake(&ctx->PersistentArena, scratch.Arena, engine->Device, FontPath, 12.f, 14.f, 16.f, FirstPrintableAscii, PrintableAsciiCount);
+            ctx->Atlas                             = UI::ZUIFontAtlasBake(&ctx->PersistentArena, scratch.Arena, engine->Device, FontPath, SmallFontSize, DefaultFontSize, HeaderFontSize, FirstPrintableAscii, PrintableAsciiCount);
             ZReleaseScratch(scratch);
             if (!ctx->Atlas)
             {
@@ -380,7 +383,7 @@ namespace ZEngine::Applications
         m_supersede_cpu_probe     = false;
         m_dispatched              = false;
         m_gpu_started             = false;
-        m_last_gpu_status         = 255;
+        m_last_gpu_status         = NoGpuStatus;
         m_publication_wait_logged = false;
     }
 

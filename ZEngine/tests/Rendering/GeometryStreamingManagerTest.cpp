@@ -424,7 +424,7 @@ struct RRMTestHelper
         return rrm.m_scene_resources[slot].InitialDrawCount;
     }
 
-    static uint32_t TextureReferences(const RenderResourceManager& rrm)
+    static uint64_t TextureReferences(const RenderResourceManager& rrm)
     {
         return rrm.m_texture_version_pin_count;
     }

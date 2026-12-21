@@ -23,8 +23,10 @@ using namespace ZEngine::Core::Memory;
 using namespace ZEngine::CrashHandlers;
 using namespace ZEngine::Logging;
 
+static constexpr int RuntimeFailureExitCode = 2;
+
 /// @brief Run the renderer-only application using a cooked scene package.
-static int RunRuntime(int argc, char* argv[])
+static int           RunRuntime(int argc, char* argv[])
 {
     CLI::App cli{"ZEngine standalone runtime"};
     argv = cli.ensure_utf8(argv);
@@ -56,7 +58,7 @@ static int RunRuntime(int argc, char* argv[])
     if (!scene_id || scene_id->is_nil() || (!camera.empty() && (!camera_id || camera_id->is_nil())) || invalid_options)
     {
         std::fprintf(stderr, "A non-nil scene UUID is required; camera UUID and test options must be valid.\n");
-        return 2;
+        return RuntimeFailureExitCode;
     }
 
     const auto executable_directory = Core::GetExecutablePath().parent_path();
@@ -118,7 +120,7 @@ static int RunRuntime(int argc, char* argv[])
     app->OnClosed();
     memory.Shutdown();
     CrashHandler::Uninstall();
-    return frame_recorded && !failed && audit_passed && gameplay_passed ? 0 : 2;
+    return frame_recorded && !failed && audit_passed && gameplay_passed ? 0 : RuntimeFailureExitCode;
 }
 
 #ifdef _WIN32

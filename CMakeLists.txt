@@ -74,10 +74,6 @@ add_subdirectory (Resources)
 #
 add_subdirectory (ZEngine)
 
-if((ZENGINE_BUILD_EDITOR AND ZENGINE_ENABLE_EDITOR_LUA) OR (BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS))
-    include(Scripts/CMake/LuaGameplay.cmake)
-endif()
-
 if(BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS)
     add_subdirectory(tests/scene/lua)
 endif()

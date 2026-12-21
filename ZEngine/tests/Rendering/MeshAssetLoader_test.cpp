@@ -23,6 +23,41 @@ using namespace ZEngine::Importers;
 using ZEngine::Managers::AssetManager;
 using ZEngine::Managers::AssetType;
 
+TEST(AssetManagerTextureIndexTest, RejectsInvalidAndUnrepresentableHandles)
+{
+    ASSERT_EQ(AssetManager::Instance(), nullptr);
+    struct ManagerLifetime
+    {
+        MemoryManager Memory = {};
+        ManagerLifetime()
+        {
+            constexpr auto ArenaBytes = ZMega(512);
+            Memory.Initialize(ArenaBytes, {});
+            AssetManager::Initialize(&Memory.MainArena, nullptr, "/project");
+        }
+        ~ManagerLifetime()
+        {
+            AssetManager::Shutdown();
+            Memory.Shutdown();
+        }
+    } lifetime;
+    auto* manager = AssetManager::Instance();
+    ASSERT_NE(manager, nullptr);
+    const auto                              id                = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
+    const ZEngine::Core::Containers::String empty_path        = {};
+    constexpr uint64_t                      ValidTextureIndex = 17;
+    manager->UUIDToTextureHandle.insert(id, {.Index = ValidTextureIndex, .Generation = 1});
+    EXPECT_EQ(AssetManager::ResolveTextureMapIndex(id, empty_path), ValidTextureIndex);
+    auto* handle = manager->UUIDToTextureHandle.find(id);
+    ASSERT_NE(handle, nullptr);
+    handle->Index = INVALID_MAP_HANDLE;
+    EXPECT_EQ(AssetManager::ResolveTextureMapIndex(id, empty_path), INVALID_MAP_HANDLE);
+    handle->Index = uint64_t{INVALID_MAP_HANDLE} + 1;
+    EXPECT_EQ(AssetManager::ResolveTextureMapIndex(id, empty_path), INVALID_MAP_HANDLE);
+    handle->Index = UINT64_MAX;
+    EXPECT_EQ(AssetManager::ResolveTextureMapIndex(id, empty_path), INVALID_MAP_HANDLE);
+}
+
 TEST(AssetManagerLifetimeTest, RegistryCallbacksDoNotLeakAcrossLifetimes)
 {
     ASSERT_EQ(AssetManager::Instance(), nullptr);

@@ -14,6 +14,7 @@ namespace ZEngine::Tests::GameplayMovementFixture
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
     inline constexpr float       StepDelta             = 0.05f; // Right held for one 60 Hz step at three units/sec.
     inline constexpr char        Backend[]             = "lua";
+    inline constexpr float       DriftStartX           = 4.f;
     inline constexpr float       DriftDelta            = 2.f;
     inline const auto            DriftEntity           = uuids::uuid::from_string("ffffffff-ffff-ffff-ffff-fffffffffff0").value();
     inline std::filesystem::path AuthoringManifestPath = {}; // Set only by the editor test executable.

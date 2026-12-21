@@ -3105,7 +3105,7 @@ static void CheckGraphResizeRollback(bool ledger_refusal)
     ASSERT_EQ(owner.Graph->TransientPool.Slots.size(), 2u);
     const auto                                                 previous_color = owner.Graph->ResourceInspector->GetRenderTarget(Renderers::RendererResourceName::FrameColorRenderTargetName);
     const auto                                                 previous_depth = owner.Graph->ResourceInspector->GetRenderTarget(Renderers::RendererResourceName::FrameDepthRenderTargetName);
-    const uint32_t                                             live_before    = owner.Device->GlobalTextures.Size();
+    const auto                                                 live_before    = owner.Device->GlobalTextures.Size();
     std::array<ZEngine::Rendering::Textures::TextureHandle, 8> fillers        = {};
     uint32_t                                                   filler_count   = 0;
     std::vector<uint32_t>                                      ledger_fillers = {};

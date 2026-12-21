@@ -26,6 +26,11 @@ namespace ZEngine::Managers
 {
     static AssetManager* s_Instance = nullptr;
 
+    static uint32_t      MaterialTextureIndex(const Rendering::Textures::TextureHandle& handle)
+    {
+        return handle.Valid() && handle.Index < INVALID_MAP_HANDLE ? static_cast<uint32_t>(handle.Index) : INVALID_MAP_HANDLE;
+    }
+
     namespace
     {
         VFSResult<ArrayView<const uint8_t>> CaptureAuditedSource(IVFSContext& vfs, const VFSPath& path, ArenaAllocator& scratch, uint64_t maximum, uint64_t expected_hash)
@@ -989,15 +994,13 @@ namespace ZEngine::Managers
             {
                 continue;
             }
-            const auto texture = IngestTextureInternal(*ids[index], *paths[index], required, false);
-            if (required && !texture.Valid())
+            const auto texture       = IngestTextureInternal(*ids[index], *paths[index], required, false);
+            const auto texture_index = MaterialTextureIndex(texture);
+            if (required && texture_index == INVALID_MAP_HANDLE)
             {
                 return false;
             }
-            if (texture.Valid())
-            {
-                *maps[index] = texture.Index;
-            }
+            *maps[index] = texture_index;
         }
         return true;
     }
@@ -1238,11 +1241,11 @@ namespace ZEngine::Managers
         auto* h = s_Instance->UUIDToTextureHandle.find(id);
         if (h)
         {
-            return h->Index;
+            return MaterialTextureIndex(*h);
         }
         if (!path.empty())
         {
-            return IngestTexture(id, path).Index;
+            return MaterialTextureIndex(IngestTexture(id, path));
         }
         return INVALID_MAP_HANDLE;
     }

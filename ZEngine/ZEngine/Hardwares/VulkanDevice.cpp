@@ -27,6 +27,12 @@ using namespace ZEngine::Core::Containers;
 
 namespace ZEngine::Hardwares
 {
+    static uint32_t VulkanCount(size_t count)
+    {
+        ZENGINE_VALIDATE_ASSERT(count <= (std::numeric_limits<uint32_t>::max)(), "Vulkan element count exceeds uint32_t")
+        return static_cast<uint32_t>(count);
+    }
+
     namespace
     {
         template <typename T>
@@ -256,9 +262,9 @@ namespace ZEngine::Hardwares
         enabled_extension_layer_name_collection.push(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         enabled_extension_layer_name_collection.push(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
 #endif
-        instance_create_info.enabledLayerCount       = enabled_layer_name_collection.size();
+        instance_create_info.enabledLayerCount       = VulkanCount(enabled_layer_name_collection.size());
         instance_create_info.ppEnabledLayerNames     = enabled_layer_name_collection.data();
-        instance_create_info.enabledExtensionCount   = enabled_extension_layer_name_collection.size();
+        instance_create_info.enabledExtensionCount   = VulkanCount(enabled_extension_layer_name_collection.size());
         instance_create_info.ppEnabledExtensionNames = enabled_extension_layer_name_collection.data();
 
 #ifdef __APPLE__
@@ -687,7 +693,7 @@ namespace ZEngine::Hardwares
          */
         VkDeviceCreateInfo device_create_info                                          = {};
         device_create_info.sType                                                       = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-        device_create_info.queueCreateInfoCount                                        = queue_create_info_collection.size();
+        device_create_info.queueCreateInfoCount                                        = VulkanCount(queue_create_info_collection.size());
         device_create_info.pQueueCreateInfos                                           = queue_create_info_collection.data();
         device_create_info.enabledExtensionCount                                       = static_cast<uint32_t>(requested_device_extension_collection.size());
         device_create_info.ppEnabledExtensionNames                                     = requested_device_extension_collection.empty() ? nullptr : requested_device_extension_collection.data();
@@ -1030,7 +1036,7 @@ namespace ZEngine::Hardwares
 
             Array<VkDescriptorSetLayoutBinding> layout_bindings    = {};
 
-            uint32_t                            binding_spec_count = layout_binding_set.second.size();
+            uint32_t                            binding_spec_count = VulkanCount(layout_binding_set.second.size());
             layout_bindings.init(scratch.Arena, binding_spec_count, binding_spec_count);
             for (uint32_t i = 0; i < binding_spec_count; ++i)
             {
@@ -1058,14 +1064,14 @@ namespace ZEngine::Hardwares
             }
             VkDescriptorSetLayoutBindingFlagsCreateInfo binding_flags_create_info = {};
             binding_flags_create_info.sType                                       = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
-            binding_flags_create_info.bindingCount                                = binding_flags.size();
+            binding_flags_create_info.bindingCount                                = binding_spec_count;
             binding_flags_create_info.pBindingFlags                               = binding_flags.data();
             /*
              * Creating SetLayout
              */
             VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info     = {};
             descriptor_set_layout_create_info.sType                               = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            descriptor_set_layout_create_info.bindingCount                        = layout_bindings.size();
+            descriptor_set_layout_create_info.bindingCount                        = binding_spec_count;
             descriptor_set_layout_create_info.pBindings                           = layout_bindings.data();
             if (PhysicalDeviceSupportSampledImageBindless)
             {
@@ -2669,7 +2675,7 @@ namespace ZEngine::Hardwares
         render_pass_begin_info.framebuffer           = framebuffer;
         render_pass_begin_info.renderArea.offset     = {0, 0};
         render_pass_begin_info.renderArea.extent     = VkExtent2D{width, height};
-        render_pass_begin_info.clearValueCount       = clear_values.size();
+        render_pass_begin_info.clearValueCount       = VulkanCount(clear_values.size());
         render_pass_begin_info.pClearValues          = clear_values.data();
 
         vkCmdBeginRenderPass(m_command_buffer, &render_pass_begin_info, is_content_secondary_command_buffer ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
@@ -2757,7 +2763,7 @@ namespace ZEngine::Hardwares
 
                 const uint32_t* offsets = (actual_dynamic_count > 0) ? dynamic_offsets : nullptr;
                 uint32_t        count   = (actual_dynamic_count > 0) ? actual_dynamic_count : 0;
-                vkCmdBindDescriptorSets(m_command_buffer, m_active_pipeline->GetBindPoint(), pipeline_layout, 0, frame_sets.size(), frame_sets.data(), count, offsets);
+                vkCmdBindDescriptorSets(m_command_buffer, m_active_pipeline->GetBindPoint(), pipeline_layout, 0, VulkanCount(frame_sets.size()), frame_sets.data(), count, offsets);
             }
             ZReleaseScratch(scratch);
         }
@@ -3096,13 +3102,14 @@ namespace ZEngine::Hardwares
         Array<VkCommandBuffer> handles = {};
         auto                   scratch = ZGetScratch(Device->Arena);
 
-        handles.init(scratch.Arena, buffers.size(), buffers.size());
-        for (size_t i = 0; i < buffers.size(); ++i)
+        const uint32_t buffer_count = VulkanCount(buffers.size());
+        handles.init(scratch.Arena, buffer_count, buffer_count);
+        for (size_t i = 0; i < buffer_count; ++i)
         {
             handles[i] = buffers[i].GetHandle();
         }
 
-        vkCmdExecuteCommands(m_command_buffer, handles.size(), handles.data());
+        vkCmdExecuteCommands(m_command_buffer, buffer_count, handles.data());
 
         ZReleaseScratch(scratch);
     }

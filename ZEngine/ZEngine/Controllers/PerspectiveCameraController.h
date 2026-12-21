@@ -22,13 +22,13 @@ namespace ZEngine::Controllers
         virtual Core::Maths::Vec3f    GetPosition() const override;
         virtual void                  SetPosition(const Core::Maths::Vec3f& position) override;
 
-        void                          SetViewport(float width, float height);
+        void                          SetViewport(float width, float height) override;
         void                          SetTarget(const Core::Maths::Vec3f& target);
 
         void                          SetViewportRect(float, float, float, float) override {}
 
-        virtual void                  ResumeEventProcessing();
-        virtual void                  PauseEventProcessing();
+        void                          ResumeEventProcessing() override;
+        void                          PauseEventProcessing() override;
 
     public:
         bool OnMouseButtonPressed(Windows::Events::MouseButtonPressedEvent&) override

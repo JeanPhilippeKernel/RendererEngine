@@ -936,7 +936,7 @@ namespace
                 PausedUpdates = 0;
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
                 PausedLuaUpdates = MovementFixture::Observations.Updates;
-                if (!FindPosition(*engine.Scene, MovementFixture::DriftEntity, &PausedDriftPosition) || PausedDriftPosition <= 4.f)
+                if (!FindPosition(*engine.Scene, MovementFixture::DriftEntity, &PausedDriftPosition) || PausedDriftPosition <= MovementFixture::DriftStartX)
                 {
                     Fail("second Lua behavior did not run before Pause");
                     return;
@@ -1107,12 +1107,26 @@ namespace
 
 int main(int argc, char** argv)
 {
+    constexpr int      AuthorArgumentCount            = 4;
+    constexpr int      RequiredArgumentCount          = 5;
+    constexpr int      ModeArgumentIndex              = 5;
+    constexpr int      ExpectedDrawsArgumentIndex     = 6;
+    constexpr int      ExpectedMaterialsArgumentIndex = 7;
+    constexpr int      MaximumArgumentCount           = ExpectedMaterialsArgumentIndex + 1;
+    constexpr int      AuthorProjectArgumentIndex     = 2;
+    constexpr int      AuthorEvidenceArgumentIndex    = 3;
+    constexpr int      EvidenceArgumentIndex          = 2;
+    constexpr int      CyclesArgumentIndex            = 3;
+    constexpr int      WarmupArgumentIndex            = 4;
+    constexpr int      FailureExitCode                = 2;
+    constexpr uint32_t MinimumRetentionWarmups        = 8;
+
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
-    const bool author = argc == 4 && std::string_view(argv[1]) == "--author";
+    const bool author = argc == AuthorArgumentCount && std::string_view(argv[1]) == "--author";
 #else
     constexpr bool author = false;
 #endif
-    if (!author && (argc < 5 || argc > 8))
+    if (!author && (argc < RequiredArgumentCount || argc > MaximumArgumentCount))
     {
         std::fprintf(
             stderr,
@@ -1122,59 +1136,60 @@ int main(int argc, char** argv)
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
         std::fprintf(stderr, "Interactive prototype: GameplayParityEditor --author project.json log-directory\n");
 #endif
-        return 2;
+        return FailureExitCode;
     }
-    const bool trace_visible      = argc >= 6 && std::string_view(argv[5]) == "trace-visible";
-    const bool trace              = argc >= 6 && (std::string_view(argv[5]) == "trace" || trace_visible);
-    const bool zero_retention     = argc >= 6 && std::string_view(argv[5]) == "zero-retention";
-    const bool resources_visible  = argc >= 6 && std::string_view(argv[5]) == "resources-visible";
-    const bool resources          = argc >= 6 && (std::string_view(argv[5]) == "resources" || resources_visible);
-    const bool immediate          = argc >= 6 && std::string_view(argv[5]) == "immediate";
-    const bool shutdown_preparing = argc >= 6 && std::string_view(argv[5]) == "shutdown-preparing";
-    const bool shutdown_playing   = argc >= 6 && std::string_view(argv[5]) == "shutdown-playing";
-    const bool visual             = argc >= 6 && std::string_view(argv[5]) == "visual";
+    const bool trace_visible      = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "trace-visible";
+    const bool trace              = argc > ModeArgumentIndex && (std::string_view(argv[ModeArgumentIndex]) == "trace" || trace_visible);
+    const bool zero_retention     = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "zero-retention";
+    const bool resources_visible  = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "resources-visible";
+    const bool resources          = argc > ModeArgumentIndex && (std::string_view(argv[ModeArgumentIndex]) == "resources" || resources_visible);
+    const bool immediate          = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "immediate";
+    const bool shutdown_preparing = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "shutdown-preparing";
+    const bool shutdown_playing   = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "shutdown-playing";
+    const bool visual             = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "visual";
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
-    const bool lua_fault = argc >= 6 && std::string_view(argv[5]) == "lua-last-step-fault";
+    const bool lua_fault = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "lua-last-step-fault";
 #else
     constexpr bool lua_fault = false;
 #endif
-    if (argc >= 6 && !trace && !zero_retention && !resources && !immediate && !shutdown_preparing && !shutdown_playing && !visual && !lua_fault)
+    if (argc > ModeArgumentIndex && !trace && !zero_retention && !resources && !immediate && !shutdown_preparing && !shutdown_playing && !visual && !lua_fault)
     {
-        return 2;
+        return FailureExitCode;
     }
 #if !ZENGINE_PROFILING || ZENGINE_TRACY
     if (trace)
     {
         std::fprintf(stderr, "trace requires the lightweight profiler\n");
-        return 2;
+        return FailureExitCode;
     }
 #endif
 #if !ZENGINE_PROFILING
     if (resources_visible)
     {
         std::fprintf(stderr, "resources-visible requires window visibility profiling\n");
-        return 2;
+        return FailureExitCode;
     }
 #endif
 #ifndef __APPLE__
     if (trace_visible || resources_visible)
     {
         std::fprintf(stderr, "visible modes require macOS window visibility tracking\n");
-        return 2;
+        return FailureExitCode;
     }
 #endif
     uint32_t cycles = 0, warmup = 0, expected_draws = 0, expected_materials = 0;
-    if (!author && (!ParseCount(argv[3], &cycles) || !cycles || !ParseCount(argv[4], &warmup) || (zero_retention && warmup < 8) || (visual && (cycles != 1 || warmup != 0)) || (argc >= 7 && (!ParseCount(argv[6], &expected_draws) || !expected_draws || expected_draws > ResourceManager::SceneDrawCapacity)) || (argc == 8 && (!ParseCount(argv[7], &expected_materials) || !expected_materials || expected_materials > ResourceManager::FrameMaterialCapacity || expected_materials > expected_draws))))
+    if (!author && (!ParseCount(argv[CyclesArgumentIndex], &cycles) || !cycles || !ParseCount(argv[WarmupArgumentIndex], &warmup) || (zero_retention && warmup < MinimumRetentionWarmups) || (visual && (cycles != 1 || warmup != 0)) || (argc > ExpectedDrawsArgumentIndex && (!ParseCount(argv[ExpectedDrawsArgumentIndex], &expected_draws) || !expected_draws || expected_draws > ResourceManager::SceneDrawCapacity)) ||
+                    (argc == MaximumArgumentCount && (!ParseCount(argv[ExpectedMaterialsArgumentIndex], &expected_materials) || !expected_materials || expected_materials > ResourceManager::FrameMaterialCapacity || expected_materials > expected_draws))))
     {
-        return 2;
+        return FailureExitCode;
     }
     std::error_code             error   = {};
-    const char*                 project = argv[author ? 2 : 1];
-    const std::filesystem::path evidence(argv[author ? 3 : 2]);
+    const char*                 project = argv[author ? AuthorProjectArgumentIndex : 1];
+    const std::filesystem::path evidence(argv[author ? AuthorEvidenceArgumentIndex : EvidenceArgumentIndex]);
     std::filesystem::create_directories(evidence, error);
     if (error || (!author && (std::filesystem::exists(evidence / "play-cycles.csv") || (resources && std::filesystem::exists(evidence / "play-resources.csv")))))
     {
-        return 2;
+        return FailureExitCode;
     }
     std::ofstream samples = {};
     if (!author)
@@ -1183,7 +1198,7 @@ int main(int argc, char** argv)
     }
     if (!author && !samples)
     {
-        return 2;
+        return FailureExitCode;
     }
     ZEngine::Core::Memory::MemoryManager memory = {};
     memory.Initialize(ZGiga(8ULL), ZEngine::Core::Memory::MemoryBudgetConfig::Editor());
@@ -1214,7 +1229,7 @@ int main(int argc, char** argv)
         editor->~LuaAuthoringEditor();
         ZEngine::Logging::Logger::Dispose();
         memory.Shutdown();
-        return configured ? 0 : 2;
+        return configured ? 0 : FailureExitCode;
     }
 #endif
     auto* app                               = ZPushStructCtor<LifecycleEditor>(&memory.BootstrapArena);
@@ -1227,7 +1242,7 @@ int main(int argc, char** argv)
     app->FaultLastLuaStep = lua_fault;
     if (!app->ConfigureLuaAuthoring(MovementFixture::AuthoringManifestPath))
     {
-        return 2;
+        return FailureExitCode;
     }
 #endif
     app->Warmup            = warmup;
@@ -1246,7 +1261,7 @@ int main(int argc, char** argv)
     if (!MovementFixture::Configure(*app))
     {
         std::fprintf(stderr, "could not configure trusted runtime system\n");
-        return 2;
+        return FailureExitCode;
     }
 #if ZENGINE_PROFILING && !ZENGINE_TRACY
     // Start while writers are quiescent. SceneLoad includes Play scopes and
@@ -1254,7 +1269,7 @@ int main(int argc, char** argv)
     if (trace && !ZEngine::Profiling::ProfilerBuffer::StartTimedCapture(trace_visible ? 45000 : 30000, "SceneLoad."))
     {
         std::fprintf(stderr, "could not start diagnostic capture\n");
-        return 2;
+        return FailureExitCode;
     }
 #endif
     app->Initialize(&memory);

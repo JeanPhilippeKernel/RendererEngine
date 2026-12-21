@@ -75,10 +75,12 @@ namespace ZEngine::Gameplay
         std::span<const LuaNumberValue>   Numbers      = {};
     };
 
+    inline constexpr size_t LuaStatusCapacity = 64;
+
     struct LuaEntityResult
     {
-        Core::Containers::FixedArray<char, 64> Status   = {};
-        std::optional<LuaPosition>             Position = {};
+        Core::Containers::FixedArray<char, LuaStatusCapacity> Status   = {};
+        std::optional<LuaPosition>                            Position = {};
     };
 
     // Prototype for trusted scripts: no native object bindings or standard libraries.

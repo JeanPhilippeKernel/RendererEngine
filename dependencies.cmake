@@ -1,5 +1,47 @@
 include(FetchContent)
 
+# SOURCE_SUBDIR keeps these dependencies source-only; their upstream CMake
+# targets conflict with the engine's tailored targets. CMake 3.17 predates
+# SOURCE_SUBDIR support in MakeAvailable, so retain its population API there.
+macro(zengine_fetch_source_only name)
+  if(CMAKE_VERSION VERSION_LESS 3.18)
+    FetchContent_GetProperties(${name})
+    if(NOT ${name}_POPULATED)
+      FetchContent_Populate(${name})
+    endif()
+  else()
+    FetchContent_MakeAvailable(${name})
+  endif()
+endmacro()
+
+# Lua is needed only for editor gameplay or the optional desktop fixtures.
+# Build the interpreter and auxiliary API without the CLI or standard libraries.
+if((ZENGINE_BUILD_EDITOR AND ZENGINE_ENABLE_EDITOR_LUA) OR (BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS))
+  cmake_policy(PUSH)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  FetchContent_Declare(ze_lua_source
+    URL https://www.lua.org/ftp/lua-5.4.9.tar.gz
+    URL_HASH SHA256=2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6)
+  FetchContent_MakeAvailable(ze_lua_source)
+  cmake_policy(POP)
+
+  set(_ze_lua_sources
+    lapi.c lauxlib.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c
+    llex.c lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c
+    ltm.c lundump.c lvm.c lzio.c)
+  list(TRANSFORM _ze_lua_sources PREPEND "${ze_lua_source_SOURCE_DIR}/src/")
+  add_library(ze_lua STATIC ${_ze_lua_sources})
+  target_include_directories(ze_lua SYSTEM PUBLIC "${ze_lua_source_SOURCE_DIR}/src")
+  set_target_properties(ze_lua PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(ze_lua PUBLIC m)
+  endif()
+  install(FILES "${ze_lua_source_SOURCE_DIR}/doc/readme.html"
+    DESTINATION share/zengine/licenses RENAME Lua-5.4.html)
+endif()
+
 # Portable streaming SHA-256 for content-addressed cook objects. Exact upstream
 # revision; no platform crypto/runtime dependency and no heap allocation. The
 # inspected upstream source is dual Unlicense/0BSD; use the 0BSD option.
@@ -27,7 +69,7 @@ FetchContent_Declare(
   fmt
   GIT_REPOSITORY https://github.com/fmtlib/fmt.git
   GIT_SHALLOW TRUE
-  GIT_TAG main
+  GIT_TAG 12.2.0
     )
 
 
@@ -46,6 +88,7 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/syoyo/tinyexr.git
   GIT_TAG v1.0.13
   GIT_SHALLOW TRUE
+  SOURCE_SUBDIR zengine-source-only
   )
 
 FetchContent_Declare(
@@ -81,7 +124,7 @@ FetchContent_Declare(
   libyaml
   GIT_REPOSITORY https://github.com/yaml/libyaml.git
   GIT_SHALLOW TRUE
-  GIT_TAG 0.2.5
+  GIT_TAG 0.2.7
   )
 function(zengine_make_libyaml_available)
   # The upstream release uses generic options. Scope them to this dependency so
@@ -92,7 +135,7 @@ function(zengine_make_libyaml_available)
   set(BUILD_SHARED_LIBS OFF)
   FetchContent_MakeAvailable(libyaml)
   # Upstream has no allocator hooks. Wrap just api.c, the single allocation
-  # boundary in pinned 0.2.5, without editing fetched sources or renaming libc
+  # boundary in pinned 0.2.7, without editing fetched sources or renaming libc
   # declarations. The bridge lives in yaml itself so standalone consumers work.
   get_target_property(yaml_sources yaml SOURCES)
   if(NOT "src/api.c" IN_LIST yaml_sources)
@@ -168,13 +211,11 @@ Fetchcontent_Declare(
     GIT_REPOSITORY https://github.com/mattconte/tlsf
     GIT_SHALLOW TRUE
     SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/tlsf
+    SOURCE_SUBDIR zengine-source-only
 )
-FetchContent_GetProperties(tlsf)
-if(NOT tlsf_POPULATED)
-    FetchContent_Populate(tlsf)
-endif()
-add_library(tlsf STATIC ${FETCHCONTENT_BASE_DIR}/tlsf/tlsf.c)
-target_include_directories(tlsf PUBLIC ${FETCHCONTENT_BASE_DIR}/tlsf)
+zengine_fetch_source_only(tlsf)
+add_library(tlsf STATIC ${tlsf_SOURCE_DIR}/tlsf.c)
+target_include_directories(tlsf PUBLIC ${tlsf_SOURCE_DIR})
 
 Fetchcontent_Declare(
     CLI11
@@ -216,27 +257,23 @@ FetchContent_Declare(ufbx
     GIT_SHALLOW    TRUE
     GIT_TAG        v0.14.3
     SOURCE_DIR     ${FETCHCONTENT_BASE_DIR}/ufbx
+    SOURCE_SUBDIR  zengine-source-only
 )
-FetchContent_GetProperties(ufbx)
-if(NOT ufbx_POPULATED)
-    FetchContent_Populate(ufbx)
-endif()
-add_library(ufbx STATIC ${FETCHCONTENT_BASE_DIR}/ufbx/ufbx.c)
-target_include_directories(ufbx PUBLIC ${FETCHCONTENT_BASE_DIR}/ufbx)
+zengine_fetch_source_only(ufbx)
+add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
+target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 
 FetchContent_Declare(meshoptimizer
     GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
     GIT_SHALLOW    TRUE
     GIT_TAG        v0.22
     SOURCE_DIR     ${FETCHCONTENT_BASE_DIR}/meshoptimizer
+    SOURCE_SUBDIR  zengine-source-only
 )
-FetchContent_GetProperties(meshoptimizer)
-if(NOT meshoptimizer_POPULATED)
-    FetchContent_Populate(meshoptimizer)
-endif()
-file(GLOB MESHOPT_SOURCES ${FETCHCONTENT_BASE_DIR}/meshoptimizer/src/*.cpp)
+zengine_fetch_source_only(meshoptimizer)
+file(GLOB MESHOPT_SOURCES ${meshoptimizer_SOURCE_DIR}/src/*.cpp)
 add_library(meshoptimizer STATIC ${MESHOPT_SOURCES})
-target_include_directories(meshoptimizer PUBLIC ${FETCHCONTENT_BASE_DIR}/meshoptimizer/src)
+target_include_directories(meshoptimizer PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
 
 FetchContent_Declare(simdjson
     GIT_REPOSITORY https://github.com/simdjson/simdjson.git
@@ -275,8 +312,17 @@ if(ZENGINE_TRACY)
     set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
 endif()
 
+# CMake 4 deprecates policy versions older than 3.10. Set the minimum only
+# while configuring these third-party projects; engine policies are unchanged.
+function(zengine_make_legacy_dependencies_available)
+  if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM OR CMAKE_POLICY_VERSION_MINIMUM VERSION_LESS 3.10)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  endif()
+  FetchContent_MakeAvailable(freetype spirv_cross_core miniz)
+endfunction()
+zengine_make_legacy_dependencies_available()
+
 FetchContent_MakeAvailable(
-  freetype
   fmt
   Vulkan-Headers
   Vulkan-Loader
@@ -287,18 +333,29 @@ FetchContent_MakeAvailable(
   stduuid
   VulkanMemoryAllocator
   SPIRV-Headers
-  spirv_cross_core
   nlohmann_json
   CLI11
   rapidhash
   SPIRV-Tools
   glslang
   GTest
-  miniz
-  TracyClient
   simdjson
   fastgltf
   )
+
+if(ZENGINE_TRACY)
+  FetchContent_MakeAvailable(TracyClient)
+endif()
+
+# VMA's implementation is supplied by an external header. Mark it as a system
+# include so its own compiler diagnostics do not mask diagnostics in our code.
+target_include_directories(VulkanMemoryAllocator SYSTEM INTERFACE
+  "$<BUILD_INTERFACE:${vulkanmemoryallocator_SOURCE_DIR}/include>")
+
+# This upstream target uses [[fallthrough]], which MSVC recognizes in C++17.
+if(MSVC AND TARGET spirv-cross-msl)
+  target_compile_features(spirv-cross-msl PRIVATE cxx_std_17)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Use build-local GLFW sources for the XIC hooks and Wayland drop positions.
@@ -354,10 +411,7 @@ endif()
 # TinyEXR's bundled CMake project declares another target named miniz. Fetch
 # only its source instead, then build it against the Miniz target already used
 # by the engine.
-FetchContent_GetProperties(tinyexr)
-if(NOT tinyexr_POPULATED)
-    FetchContent_Populate(tinyexr)
-endif()
+zengine_fetch_source_only(tinyexr)
 add_library(tinyexr STATIC ${tinyexr_SOURCE_DIR}/tinyexr.cc)
 target_include_directories(tinyexr PUBLIC ${tinyexr_SOURCE_DIR})
 target_link_libraries(tinyexr PRIVATE miniz ${CMAKE_DL_LIBS})
@@ -383,15 +437,16 @@ add_library(External_libs INTERFACE)
 target_include_directories(External_libs
     INTERFACE
                                 ${CMAKE_CURRENT_SOURCE_DIR}
-                                ${FETCHCONTENT_BASE_DIR}
                                 ${FETCHCONTENT_BASE_DIR}/rapidhash
                                 ${FETCHCONTENT_BASE_DIR}/stb
                                 ${FETCHCONTENT_BASE_DIR}/CLI11
-                                ${FETCHCONTENT_BASE_DIR}/tlsf
-                                ${FETCHCONTENT_BASE_DIR}/ufbx
-                                ${FETCHCONTENT_BASE_DIR}/meshoptimizer/src
+                                ${tlsf_SOURCE_DIR}
+                                ${ufbx_SOURCE_DIR}
+                                ${meshoptimizer_SOURCE_DIR}/src
                        )
-
+# Some third-party headers are included with a dependency-directory prefix,
+# for example <stb/stb_image_write.h>.
+target_include_directories(External_libs SYSTEM INTERFACE ${FETCHCONTENT_BASE_DIR})
 
 if(${CMAKE_SYSTEM_NAME} STREQUAL "Windows")
     target_link_libraries(External_libs INTERFACE SPIRV-Tools-static)
