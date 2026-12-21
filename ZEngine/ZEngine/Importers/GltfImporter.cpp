@@ -33,8 +33,12 @@ namespace ZEngine::Importers
     {
         Mat4f out;
         for (int r = 0; r < 4; ++r)
+        {
             for (int c = 0; c < 4; ++c)
+            {
                 out(r, c) = m.col(c)[r];
+            }
+        }
         return out;
     }
 
@@ -87,19 +91,29 @@ namespace ZEngine::Importers
     static ArrayView<const uint8_t> BufferViewBytes(const fastgltf::Asset& asset, size_t index)
     {
         if (index >= asset.bufferViews.size())
+        {
             return {};
+        }
         const auto& view = asset.bufferViews[index];
         if (view.bufferIndex >= asset.buffers.size())
+        {
             return {};
+        }
         const auto&              buffer = asset.buffers[view.bufferIndex];
         ArrayView<const uint8_t> bytes;
         if (const auto* array = std::get_if<fastgltf::sources::Array>(&buffer.data))
+        {
             bytes = {reinterpret_cast<const uint8_t*>(array->bytes.data()), array->bytes.size()};
+        }
         else if (const auto* byte_view = std::get_if<fastgltf::sources::ByteView>(&buffer.data))
+        {
             bytes = {reinterpret_cast<const uint8_t*>(byte_view->bytes.data()), byte_view->bytes.size()};
+        }
         const size_t available = std::min(bytes.size(), buffer.byteLength);
         if (!bytes.data() || view.byteOffset > available || view.byteLength > available - view.byteOffset)
+        {
             return {};
+        }
         return {bytes.data() + view.byteOffset, view.byteLength};
     }
 
@@ -107,7 +121,9 @@ namespace ZEngine::Importers
     {
         const auto bytes = BufferViewBytes(asset, view_index);
         if (!count || !element_size || stride < element_size || offset > bytes.size() || element_size > bytes.size() - offset)
+        {
             return false;
+        }
         // Division avoids overflow in offset + (count - 1) * stride + size.
         return count - 1 <= (bytes.size() - offset - element_size) / stride;
     }
@@ -115,27 +131,39 @@ namespace ZEngine::Importers
     static bool HasValidAccessor(const fastgltf::Asset& asset, size_t index, fastgltf::AccessorType type)
     {
         if (index >= asset.accessors.size())
+        {
             return false;
+        }
         const auto& accessor     = asset.accessors[index];
         const auto  element_size = fastgltf::getElementByteSize(accessor.type, accessor.componentType);
         if (accessor.type != type || !accessor.count || !element_size || accessor.count > std::numeric_limits<uint32_t>::max())
+        {
             return false;
+        }
         if (accessor.bufferViewIndex)
         {
             const auto view = *accessor.bufferViewIndex;
             if (view >= asset.bufferViews.size() || !HasAccessorRange(asset, view, accessor.byteOffset, accessor.count, element_size, asset.bufferViews[view].byteStride.value_or(element_size)))
+            {
                 return false;
+            }
         }
         else if (accessor.byteOffset != 0)
+        {
             return false;
+        }
         if (accessor.sparse)
         {
             const auto& sparse = *accessor.sparse;
             if (sparse.count > accessor.count || (sparse.indexComponentType != fastgltf::ComponentType::UnsignedByte && sparse.indexComponentType != fastgltf::ComponentType::UnsignedShort && sparse.indexComponentType != fastgltf::ComponentType::UnsignedInt))
+            {
                 return false;
+            }
             const auto index_size = fastgltf::getComponentByteSize(sparse.indexComponentType);
             if (!HasAccessorRange(asset, sparse.indicesBufferView, sparse.indicesByteOffset, sparse.count, index_size, index_size) || !HasAccessorRange(asset, sparse.valuesBufferView, sparse.valuesByteOffset, sparse.count, element_size, element_size))
+            {
                 return false;
+            }
         }
         return true;
     }
@@ -144,60 +172,90 @@ namespace ZEngine::Importers
     {
         size_t vertex_count = 0, index_count = 0;
         for (const auto& mesh : asset.meshes)
+        {
             for (const auto& primitive : mesh.primitives)
             {
                 if (!HasTriangleGeometry(primitive))
+                {
                     continue;
+                }
                 const auto position = primitive.findAttribute("POSITION")->accessorIndex;
                 if (!HasValidAccessor(asset, position, fastgltf::AccessorType::Vec3))
+                {
                     return false;
+                }
                 const auto count = asset.accessors[position].count;
                 for (const auto& attribute : primitive.attributes)
                 {
                     const auto type = attribute.name == "NORMAL" ? fastgltf::AccessorType::Vec3 : fastgltf::AccessorType::Vec2;
                     if (attribute.name != "NORMAL" && attribute.name != "TEXCOORD_0")
+                    {
                         continue;
+                    }
                     if (!HasValidAccessor(asset, attribute.accessorIndex, type) || asset.accessors[attribute.accessorIndex].count != count)
+                    {
                         return false;
+                    }
                 }
                 size_t indices = count;
                 if (primitive.indicesAccessor)
                 {
                     if (!HasValidAccessor(asset, *primitive.indicesAccessor, fastgltf::AccessorType::Scalar))
+                    {
                         return false;
+                    }
                     const auto& accessor = asset.accessors[*primitive.indicesAccessor];
                     if (accessor.componentType != fastgltf::ComponentType::UnsignedByte && accessor.componentType != fastgltf::ComponentType::UnsignedShort && accessor.componentType != fastgltf::ComponentType::UnsignedInt)
+                    {
                         return false;
+                    }
                     indices = accessor.count;
                 }
                 if (indices % 3 != 0 || count > std::numeric_limits<uint32_t>::max() / 8 - vertex_count || indices > std::numeric_limits<uint32_t>::max() - index_count)
+                {
                     return false;
+                }
                 vertex_count += count;
                 index_count  += indices;
             }
+        }
         for (const auto& texture : asset.textures)
+        {
             if (texture.imageIndex)
             {
                 if (*texture.imageIndex >= asset.images.size())
+                {
                     return false;
+                }
                 if (const auto* view = std::get_if<fastgltf::sources::BufferView>(&asset.images[*texture.imageIndex].data); view && BufferViewBytes(asset, view->bufferViewIndex).size() == 0)
+                {
                     return false;
+                }
             }
+        }
         return true;
     }
 
     static bool HasValidNodeGraph(const fastgltf::Asset& asset)
     {
         if (asset.defaultScene && *asset.defaultScene >= asset.scenes.size())
+        {
             return false;
+        }
         std::vector<size_t> parents(asset.nodes.size());
         for (const auto& node : asset.nodes)
         {
             if (node.meshIndex && *node.meshIndex >= asset.meshes.size())
+            {
                 return false;
+            }
             for (auto child : node.children)
+            {
                 if (child >= asset.nodes.size() || ++parents[child] > 1)
+                {
                     return false; // glTF nodes form trees, not shared-child DAGs.
+                }
+            }
         }
         for (const auto& scene : asset.scenes)
         {
@@ -205,7 +263,9 @@ namespace ZEngine::Importers
             for (auto root : scene.nodeIndices)
             {
                 if (root >= asset.nodes.size() || parents[root] != 0 || roots[root])
+                {
                     return false;
+                }
                 roots[root] = true;
             }
         }
@@ -213,12 +273,22 @@ namespace ZEngine::Importers
         // without recursing on untrusted scene depth.
         std::vector<size_t> nodes;
         for (size_t i = 0; i < parents.size(); ++i)
+        {
             if (parents[i] == 0)
+            {
                 nodes.push_back(i);
+            }
+        }
         for (size_t i = 0; i < nodes.size(); ++i)
+        {
             for (auto child : asset.nodes[nodes[i]].children)
+            {
                 if (--parents[child] == 0)
+                {
                     nodes.push_back(child);
+                }
+            }
+        }
         return nodes.size() == asset.nodes.size();
     }
 
@@ -229,36 +299,58 @@ namespace ZEngine::Importers
         // before custom containers can dereference a failed allocation.
         auto consume = [&](size_t count, size_t width) {
             if (count > available / width)
+            {
                 return false;
+            }
             available -= count * width;
             return true;
         };
         using NodeMap = UnorderedHashMap<uint32_t, uint32_t>;
         if (!consume(1, 1024 + 3 * 16 * sizeof(NodeMap::Entry)))
+        {
             return false; // minimum map capacities and allocation alignment
+        }
         for (const auto& mesh : asset.meshes)
+        {
             for (const auto& primitive : mesh.primitives)
+            {
                 if (HasTriangleGeometry(primitive))
                 {
                     const auto vertices = asset.accessors[primitive.findAttribute("POSITION")->accessorIndex].count;
                     const auto indices  = primitive.indicesAccessor ? asset.accessors[*primitive.indicesAccessor].count : vertices;
                     if (!consume(vertices, 8 * sizeof(float)) || !consume(indices, sizeof(uint32_t)) || !consume(1, sizeof(AssetSubMesh)))
+                    {
                         return false;
+                    }
                 }
+            }
+        }
         if (import_materials)
         {
             if (!consume(asset.materials.size(), sizeof(AssetMaterial) + sizeof(String) + (import_textures ? 5 * MAX_FILE_PATH_COUNT : 0)))
+            {
                 return false;
+            }
             for (const auto& material : asset.materials)
+            {
                 if (!consume(2, std::max(material.name.size(), size_t(8)) + 1))
+                {
                     return false;
+                }
+            }
             if (import_textures)
             {
                 if (!consume(asset.textures.size(), sizeof(AssetTexture) + MAX_FILE_PATH_COUNT + 512))
+                {
                     return false;
+                }
                 for (const auto& texture : asset.textures)
+                {
                     if (texture.imageIndex && !consume(1, asset.images[*texture.imageIndex].name.size() + 1))
+                    {
                         return false;
+                    }
+                }
             }
         }
         const size_t node_bytes = sizeof(Helpers::NodeHierarchy) + 2 * sizeof(Mat4f) + sizeof(String) + 3 * 4 * sizeof(NodeMap::Entry);
@@ -271,28 +363,40 @@ namespace ZEngine::Importers
                 const auto& node = asset.nodes[pending.back()];
                 pending.pop_back();
                 if (!consume(1, node_bytes) || !consume(1, std::max(node.name.size(), size_t(6)) + 1))
+                {
                     return false;
+                }
                 ++hierarchy_capacity;
                 if (node.meshIndex)
                 {
                     const auto& mesh = asset.meshes[*node.meshIndex];
                     for (const auto& primitive : mesh.primitives)
+                    {
                         if (HasTriangleGeometry(primitive))
                         {
                             if (!consume(1, node_bytes) || !consume(1, std::max(mesh.name.size(), size_t(6)) + 1))
+                            {
                                 return false;
+                            }
                             ++hierarchy_capacity;
                         }
+                    }
                 }
                 pending.insert(pending.end(), node.children.begin(), node.children.end());
             }
             return true;
         };
         if (asset.defaultScene)
+        {
             return count_scene(asset.scenes[*asset.defaultScene]);
+        }
         for (const auto& scene : asset.scenes)
+        {
             if (!count_scene(scene))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -307,14 +411,22 @@ namespace ZEngine::Importers
             for (const auto& prim : mesh.primitives)
             {
                 if (!HasTriangleGeometry(prim))
+                {
                     continue;
+                }
                 auto it = prim.findAttribute("POSITION");
                 if (it != prim.attributes.end())
+                {
                     total_verts += (uint32_t) asset.accessors[it->accessorIndex].count;
+                }
                 if (prim.indicesAccessor.has_value())
+                {
                     total_indices += (uint32_t) asset.accessors[prim.indicesAccessor.value()].count;
+                }
                 else
+                {
                     total_indices += (uint32_t) asset.accessors[prim.findAttribute("POSITION")->accessorIndex].count;
+                }
                 ++total_prims;
             }
         }
@@ -332,14 +444,18 @@ namespace ZEngine::Importers
             for (const auto& prim : mesh.primitives)
             {
                 if (!HasTriangleGeometry(prim))
+                {
                     continue;
+                }
 
                 auto pos_it = prim.findAttribute("POSITION");
                 auto nrm_it = prim.findAttribute("NORMAL");
                 auto uv_it  = prim.findAttribute("TEXCOORD_0");
 
                 if (pos_it == prim.attributes.end())
+                {
                     continue;
+                }
 
                 const auto& pos_acc = asset.accessors[pos_it->accessorIndex];
                 uint32_t    vc      = (uint32_t) pos_acc.count;
@@ -389,13 +505,17 @@ namespace ZEngine::Importers
                         out.Indices.push(idx);
                     });
                     if (!valid_indices)
+                    {
                         return false;
+                    }
                 }
                 else
                 {
                     ic = vc;
                     for (uint32_t i = 0; i < ic; ++i)
+                    {
                         out.Indices.push(i);
+                    }
                 }
 
                 AssetSubMesh& sub         = out.SubMeshes[sub_idx++];
@@ -481,19 +601,25 @@ namespace ZEngine::Importers
         // Wire UUIDs into materials
         auto tex_uuid = [&](const std::optional<fastgltf::TextureInfo>& info) -> uuids::uuid {
             if (!info.has_value())
+            {
                 return {};
+            }
             uint32_t idx = (uint32_t) info->textureIndex;
             return idx < out_tex.size() ? out_tex[idx].TextureUUID : uuids::uuid{};
         };
         auto norm_uuid = [&](const std::optional<fastgltf::NormalTextureInfo>& info) -> uuids::uuid {
             if (!info.has_value())
+            {
                 return {};
+            }
             uint32_t idx = (uint32_t) info->textureIndex;
             return idx < out_tex.size() ? out_tex[idx].TextureUUID : uuids::uuid{};
         };
         auto occ_uuid = [&](const std::optional<fastgltf::OcclusionTextureInfo>& info) -> uuids::uuid {
             if (!info.has_value())
+            {
                 return {};
+            }
             uint32_t idx = (uint32_t) info->textureIndex;
             return idx < out_tex.size() ? out_tex[idx].TextureUUID : uuids::uuid{};
         };
@@ -523,7 +649,9 @@ namespace ZEngine::Importers
         };
         std::vector<PendingNode> pending;
         for (auto root = scene.nodeIndices.rbegin(); root != scene.nodeIndices.rend(); ++root)
+        {
             pending.push_back({*root, -1, 0});
+        }
         while (!pending.empty())
         {
             const auto [node_index, parent_id, depth] = pending.back();
@@ -545,7 +673,9 @@ namespace ZEngine::Importers
                 for (std::size_t p = 0; p < mesh.primitives.size(); ++p)
                 {
                     if (!HasTriangleGeometry(mesh.primitives[p]))
+                    {
                         continue;
+                    }
                     int sub_id             = AddNode(hier, id, depth + 1);
                     hier.NodeNames[sub_id] = (uint32_t) hier.Names.size();
                     auto& sub_name         = hier.Names.push_use({});
@@ -559,13 +689,17 @@ namespace ZEngine::Importers
                     {
                         uint32_t mat_idx = (uint32_t) mesh.primitives[p].materialIndex.value();
                         if (mat_idx < mats.size())
+                        {
                             hier.NodeMaterials[sub_id] = mat_idx;
+                        }
                     }
                 }
             }
 
             for (auto child = node.children.rbegin(); child != node.children.rend(); ++child)
+            {
                 pending.push_back({*child, id, depth + 1});
+            }
         }
     }
 
@@ -583,7 +717,9 @@ namespace ZEngine::Importers
         hier.NodeMaterials.init(arena, 2 * capacity);
         hier.MaterialNames.init(arena, (uint32_t) mats.size(), (uint32_t) mats.size());
         for (uint32_t m = 0; m < (uint32_t) mats.size(); ++m)
+        {
             hier.MaterialNames[m].init(arena, mats[m].Name.c_str());
+        }
 
         // Use the same primitive filtering as extraction. These offsets also map
         // hierarchy nodes to flattened submeshes across multi-primitive meshes.
@@ -596,14 +732,20 @@ namespace ZEngine::Importers
             for (std::size_t p = 0; p < fmesh.primitives.size(); ++p)
             {
                 if (!HasTriangleGeometry(fmesh.primitives[p]))
+                {
                     continue;
+                }
                 if (sub_idx >= mesh.SubMeshes.size())
+                {
                     break;
+                }
                 if (fmesh.primitives[p].materialIndex.has_value())
                 {
                     uint32_t mat_idx = (uint32_t) fmesh.primitives[p].materialIndex.value();
                     if (mat_idx < mats.size())
+                    {
                         mesh.SubMeshes[sub_idx].MaterialUUID = mats[mat_idx].MaterialUUID;
+                    }
                 }
                 ++sub_idx;
             }
@@ -615,7 +757,9 @@ namespace ZEngine::Importers
         else
         {
             for (const auto& scene : asset.scenes)
+            {
                 TraverseNodes(arena, asset, scene, hier, mats, mesh_offsets);
+            }
         }
     }
 
@@ -627,7 +771,9 @@ namespace ZEngine::Importers
     bool GltfImporter::CanImport(const char* extension) const
     {
         if (!extension)
+        {
             return false;
+        }
         return secure_strcmp(extension, "glb") == 0 || secure_strcmp(extension, "gltf") == 0;
     }
 
@@ -638,9 +784,13 @@ namespace ZEngine::Importers
         char            native[MAX_FILE_PATH_COUNT] = {};
         const char*     ws                          = Managers::AssetManager::Instance() ? Managers::AssetManager::Instance()->CurrentWorkingSpacePath : "";
         if (ws && ws[0] != '\0')
+        {
             path.ResolveNative(ws, native, sizeof(native));
+        }
         else
+        {
             path.ToNative(native, sizeof(native));
+        }
 
         fastgltf::Parser parser;
         auto             fs_path = std::filesystem::path(native);
@@ -661,11 +811,15 @@ namespace ZEngine::Importers
 
         fastgltf::Asset& asset = result.get();
         if (!HasValidGltfData(asset) || !HasValidNodeGraph(asset))
+        {
             return Core::VFS::VFSResult<void>::Fail(Core::VFS::VFSError::Corrupted);
+        }
 
         size_t hierarchy_capacity = 0;
         if (!FitsScratch(asset, ZMega(32), true, true, hierarchy_capacity))
+        {
             return Core::VFS::VFSResult<void>::Fail(Core::VFS::VFSError::OutOfMemory);
+        }
         Core::Memory::ArenaAllocator scratch{};
         Arena.CreateSubArena(ZMega(32), &scratch, "ImportPipeline/GltfImporter/RuntimeScratch");
         if (!scratch.Allocate(ZMega(32)))
@@ -712,7 +866,9 @@ namespace ZEngine::Importers
 
             Managers::AssetManager::IngestTextures(std::move(textures));
             for (size_t i = 0; i < materials.size(); ++i)
+            {
                 Managers::AssetManager::IngestMaterial(std::move(materials[i]));
+            }
             if (!Managers::AssetManager::IngestMesh(std::move(mesh), std::move(hierarchy)))
             {
                 Arena.Clear();
@@ -731,7 +887,9 @@ namespace ZEngine::Importers
         if (mesh_path.Failed() || !filename || !filename[0])
         {
             if (on_error)
+            {
                 on_error(context, fmt::format("Invalid import configuration (VFS error {})", static_cast<uint32_t>(mesh_path.Failed() ? mesh_path.Error() : Core::VFS::VFSError::InvalidPath)));
+            }
             return;
         }
         // The caller's arena is sized only for a few short path strings (#760) — carve a
@@ -754,13 +912,17 @@ namespace ZEngine::Importers
         if (buf.error() != fastgltf::Error::None)
         {
             if (on_error)
+            {
                 on_error(context, fastgltf::getErrorMessage(buf.error()));
+            }
             Arena.Clear();
             return;
         }
 
         if (on_progress)
+        {
             on_progress(context, 0.1f);
+        }
 
         fastgltf::Parser parser;
         auto             result = parser.loadGltf(buf.get(), fs_path.parent_path(), fastgltf::Options::LoadExternalBuffers | fastgltf::Options::LoadExternalImages);
@@ -768,19 +930,25 @@ namespace ZEngine::Importers
         if (result.error() != fastgltf::Error::None)
         {
             if (on_error)
+            {
                 on_error(context, fastgltf::getErrorMessage(result.error()));
+            }
             Arena.Clear();
             return;
         }
 
         if (on_progress)
+        {
             on_progress(context, 0.3f);
+        }
 
         fastgltf::Asset& asset = result.get();
         if (!HasValidGltfData(asset) || !HasValidNodeGraph(asset))
         {
             if (on_error)
+            {
                 on_error(context, "Invalid glTF buffer range, accessor, triangle count, or node graph");
+            }
             Arena.Clear();
             return;
         }
@@ -789,7 +957,9 @@ namespace ZEngine::Importers
         if (!FitsScratch(asset, scratch.m_total_size, config.Options.ImportMaterials, config.Options.ImportMaterials && config.Options.ImportTextures, hierarchy_capacity) || !scratch.Allocate(scratch.m_total_size))
         {
             if (on_error)
+            {
                 on_error(context, "glTF exceeds the importer scratch memory budget or memory could not be committed");
+            }
             Arena.Clear();
             return;
         }
@@ -807,7 +977,9 @@ namespace ZEngine::Importers
         if (!ExtractMeshes(&scratch, asset, mesh))
         {
             if (on_error)
+            {
                 on_error(context, "Invalid glTF triangle vertex index");
+            }
             Arena.Clear();
             return;
         }
@@ -822,7 +994,9 @@ namespace ZEngine::Importers
             if (identity.Failed())
             {
                 if (on_error)
+                {
                     on_error(context, fmt::format("Failed to read mesh metadata (VFS error {})", static_cast<uint32_t>(identity.Error())));
+                }
                 Arena.Clear();
                 return;
             }
@@ -855,7 +1029,9 @@ namespace ZEngine::Importers
                         mesh.Vertices[vi + 5] = -ny;
                     }
                     if (flip_uv)
+                    {
                         mesh.Vertices[vi + 7] = 1.0f - mesh.Vertices[vi + 7];
+                    }
                 }
             }
         }
@@ -887,7 +1063,9 @@ namespace ZEngine::Importers
                 if (mat_path.Failed())
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Invalid material output '{}' (VFS error {})", mat_filename, static_cast<uint32_t>(mat_path.Error())));
+                    }
                     Arena.Clear();
                     return;
                 }
@@ -895,14 +1073,18 @@ namespace ZEngine::Importers
                 if (identity.Failed())
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Failed to read material metadata (VFS error {})", static_cast<uint32_t>(identity.Error())));
+                    }
                     Arena.Clear();
                     return;
                 }
             }
 
             if (config.Options.ImportTextures)
+            {
                 ExtractTextures(&scratch, asset, gen, textures, materials);
+            }
         }
         BuildHierarchy(&scratch, asset, gen, hierarchy, mesh, materials, hierarchy_capacity);
 
@@ -914,7 +1096,9 @@ namespace ZEngine::Importers
             if (create_dir.Failed() && create_dir.Error() != ZEngine::Core::VFS::VFSError::AlreadyExists)
             {
                 if (on_error)
+                {
                     on_error(context, "Unable to create the texture output directory");
+                }
                 Arena.Clear();
                 return;
             }
@@ -923,7 +1107,9 @@ namespace ZEngine::Importers
             {
                 const auto& fgltf_tex = asset.textures[tex_idx];
                 if (!fgltf_tex.imageIndex.has_value())
+                {
                     continue;
+                }
                 const auto&          img    = asset.images[fgltf_tex.imageIndex.value()];
                 const uint8_t*       bytes  = nullptr;
                 size_t               nbytes = 0;
@@ -937,14 +1123,18 @@ namespace ZEngine::Importers
                     bytes  = reinterpret_cast<const uint8_t*>(arr->bytes.data());
                     nbytes = arr->bytes.size();
                     if (arr->mimeType == fastgltf::MimeType::JPEG)
+                    {
                         ext = ".jpg";
+                    }
                 }
                 else if (const auto* bv_data = std::get_if<fastgltf::sources::ByteView>(&img.data))
                 {
                     bytes  = reinterpret_cast<const uint8_t*>(bv_data->bytes.data());
                     nbytes = bv_data->bytes.size();
                     if (bv_data->mimeType == fastgltf::MimeType::JPEG)
+                    {
                         ext = ".jpg";
+                    }
                 }
                 else if (const auto* bv_src = std::get_if<fastgltf::sources::BufferView>(&img.data))
                 {
@@ -952,7 +1142,9 @@ namespace ZEngine::Importers
                     bytes           = view.data();
                     nbytes          = view.size();
                     if (bv_src->mimeType == fastgltf::MimeType::JPEG)
+                    {
                         ext = ".jpg";
+                    }
                 }
                 else if (const auto* uri_src = std::get_if<fastgltf::sources::URI>(&img.data))
                 {
@@ -981,10 +1173,14 @@ namespace ZEngine::Importers
                                 {
                                     auto tail = path_sv.substr(path_sv.size() - 4);
                                     if (tail == ".jpg" || tail == ".JPG")
+                                    {
                                         ext = ".jpg";
+                                    }
                                 }
                                 if (uri_src->mimeType == fastgltf::MimeType::JPEG)
+                                {
                                     ext = ".jpg";
+                                }
                             }
                             fclose(src_file);
                         }
@@ -1000,7 +1196,9 @@ namespace ZEngine::Importers
                         {
                             auto mime = sv.substr(0, comma);
                             if (mime.find("jpeg") != std::string_view::npos || mime.find("jpg") != std::string_view::npos)
+                            {
                                 ext = ".jpg";
+                            }
 
                             auto b64 = sv.substr(comma + 1);
                             if (b64.size() >= 4 && b64.size() % 4 == 0)
@@ -1021,7 +1219,9 @@ namespace ZEngine::Importers
                 if (!bytes || nbytes == 0)
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Unable to read texture {} image data", tex_idx));
+                    }
                     Arena.Clear();
                     return;
                 }
@@ -1060,7 +1260,9 @@ namespace ZEngine::Importers
                 else
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Failed to write '{}/{}' (VFS error {})", texture_dir.CStr(), output_name, static_cast<uint32_t>(write.Error())));
+                    }
                     Arena.Clear();
                     return;
                 }
@@ -1070,14 +1272,18 @@ namespace ZEngine::Importers
             if (metadata.Failed())
             {
                 if (on_error)
+                {
                     on_error(context, fmt::format("Failed to persist texture metadata (VFS error {})", static_cast<uint32_t>(metadata.Error())));
+                }
                 Arena.Clear();
                 return;
             }
         }
 
         if (on_progress)
+        {
             on_progress(context, 0.7f);
+        }
 
         // Serialize to disk — .zemesh + .zematerial (no .zetextures: paths are inline in material)
         // AssetImporterOutput owns std::strings and must use constructed storage.
@@ -1089,19 +1295,25 @@ namespace ZEngine::Importers
                 const auto message = fmt::format("Failed to write '{}/{}' (VFS error {})", directory, filename, static_cast<uint32_t>(result.Error()));
                 ZENGINE_CORE_ERROR("[GltfImporter] {}", message)
                 if (on_error)
+                {
                     on_error(context, message);
+                }
                 return false;
             }
             outputs.push_back(std::move(result.Value()));
             return true;
         };
         if (config.Options.ImportMaterials)
+        {
             for (size_t i = 0; i < materials.size(); ++i)
+            {
                 if (!append_output(AssetCodec::SerializeMaterialAssetFile(arena, materials[i], config, i), config.OutputMaterialPath.c_str(), fmt::format("{}/{}", config.AssetName.c_str(), AssetCodec::MaterialOutputFilename(materials[i], i))))
                 {
                     Arena.Clear();
                     return;
                 }
+            }
+        }
 
         // Publish the mesh only after all referenced dependencies were written.
         // Preserve the mesh-first completion callback ordering.
@@ -1117,10 +1329,14 @@ namespace ZEngine::Importers
         // the separate coordinator-owned ingest path.
 
         if (on_progress)
+        {
             on_progress(context, 1.0f);
+        }
 
         if (on_complete)
+        {
             on_complete(context, {outputs.data(), outputs.size()});
+        }
 
         Arena.Clear();
     }

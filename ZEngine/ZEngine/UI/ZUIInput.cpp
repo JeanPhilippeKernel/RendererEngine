@@ -23,7 +23,9 @@ namespace ZEngine::UI
     void ZUIFeedFocusLost(ZUIContext* ctx)
     {
         if (!ctx)
+        {
             return;
+        }
         for (uint32_t button = 0; button < 3; ++button)
         {
             ctx->MouseDown[button] = ctx->MousePressed[button] = ctx->MouseReleased[button] = false;
@@ -233,7 +235,9 @@ namespace ZEngine::UI
             }
         }
         if (key == ZUIKey::F2 && pressed)
+        {
             ctx->F2Pressed = true;
+        }
     }
 
 } // namespace ZEngine::UI

@@ -1837,7 +1837,11 @@ namespace Tetragrama
             editor.m_cooked_capture_state.store(4, std::memory_order_release);
             return;
         }
-        std::memcpy(editor.m_cooked_capture_pixels.get(), data, size);
+        if (secure_memcpy(editor.m_cooked_capture_pixels.get(), editor.m_cooked_capture_bytes, data, size) != MEMORY_OP_SUCCESS)
+        {
+            CancelCookedCapture(context);
+            return;
+        }
         editor.m_cooked_capture_state.store(3, std::memory_order_release);
     }
 
@@ -1881,7 +1885,9 @@ namespace Tetragrama
             }
         }
         if (!engine || !MeshDrop.Initialize(engine->ImportPipelineArena))
+        {
             ZENGINE_CORE_ERROR("[Editor] Could not initialize the bounded mesh-drop workspace")
+        }
         auto editor_scene          = ZPushStructCtor<EditorScene>(&EditorArena);
         auto editor_cam_controller = ZPushStructCtor<Controllers::EditorCameraController>(&EditorArena);
         ZUIUILayer                 = ZPushStructCtor<ZUILayer>(&EditorArena);
@@ -1932,7 +1938,9 @@ namespace Tetragrama
                 ZENGINE_CORE_ERROR("[Editor] Could not bind the authored scene to the editor session")
             }
             else if (!editor_scene->AttachSession(Session, *ZEngine::Engine::GetContext()))
+            {
                 ZENGINE_CORE_ERROR("[Editor] Could not attach scene mutation adapters")
+            }
             Session.EndMutationPhase();
 
             // `sceneList.isDefault` names a persisted project scene.  The
@@ -1964,7 +1972,9 @@ namespace Tetragrama
         {
             const auto source = ZEngine::Core::VFS::VFSPath::Parse(m_source_capture_import_path.c_str());
             if (source.Succeeded())
+            {
                 m_source_capture_import = engine->ImportCoordinator->Enqueue(source.Value());
+            }
             if (m_source_capture_import.is_nil() || !m_source_capture_scene.IsValid())
             {
                 ZENGINE_CORE_ERROR("[Editor] Cannot schedule source capture fixture import")
@@ -1980,7 +1990,9 @@ namespace Tetragrama
             m_cooked_startup             = ZEngine::Helpers::Scope<EditorCookedStartup>(new (std::nothrow) EditorCookedStartup{});
             m_cooked_startup_initialized = m_cooked_startup && m_cooked_startup->Initialize(*this, *engine, m_cooked_package_directory.c_str(), m_cooked_startup_scene);
             if (!m_cooked_startup_initialized)
+            {
                 ZENGINE_CORE_ERROR("[Editor] Could not initialize cooked scene startup")
+            }
         }
 
         // Bake ZUI font atlases. Font sizes are chosen to be readable on high-resolution
@@ -2601,7 +2613,9 @@ namespace Tetragrama
             }
         }
         if (m_cooked_startup_initialized)
+        {
             m_cooked_startup->Tick(*this);
+        }
         if (m_cooked_staging_limit_active && (m_cooked_startup->Failed() || m_cooked_startup_failed))
         {
             auto*      engine                 = ZEngine::Engine::GetContext();
@@ -2612,7 +2626,9 @@ namespace Tetragrama
             ZENGINE_VALIDATE_ASSERT(restored, "Cooked test staging limit could not be restored")
             m_cooked_staging_limit_active = false;
             if (m_cooked_staging_refusal_observed)
+            {
                 ZENGINE_CORE_INFO("[Editor] Cooked replacement staging allocation was refused")
+            }
         }
         if (m_cooked_startup_exit_after_frame && !m_source_capture && (!m_cooked_startup_initialized || m_cooked_startup->Failed() || m_cooked_startup_failed))
         {
@@ -2636,9 +2652,13 @@ namespace Tetragrama
                     {
                         ZEngine::ECS::SceneLoadResult result = {};
                         if (!engine->SceneLoads.Poll(m_cooked_reload_request, &result) || result.Outcome == ZEngine::ECS::SceneLoadOutcome::Pending || result.CleanupPending)
+                        {
                             return;
+                        }
                         if (!engine->SceneLoads.Acknowledge(m_cooked_reload_request))
+                        {
                             return;
+                        }
                         m_cooked_reload_request = {};
                     }
                     m_cooked_failure_preserved = true;
@@ -2647,7 +2667,9 @@ namespace Tetragrama
                     {
                         const auto retry = RequestCookedScene(m_cooked_startup_scene, Session.SceneEpoch(), &m_cooked_reload_request);
                         if (retry == EditorCookedStartup::RestartResult::Busy)
+                        {
                             return;
+                        }
                         if (retry == EditorCookedStartup::RestartResult::Started)
                         {
                             m_cooked_retry_after_failure = false;
@@ -2677,9 +2699,13 @@ namespace Tetragrama
                 {
                     ZEngine::ECS::SceneLoadResult outcome = {};
                     if (!engine->SceneLoads.Poll(m_cooked_reload_request, &outcome) || outcome.Outcome != ZEngine::ECS::SceneLoadOutcome::Committed || outcome.CommittedGeneration != submitted.Generation || outcome.CleanupPending)
+                    {
                         return;
+                    }
                     if (!engine->SceneLoads.Acknowledge(m_cooked_reload_request))
+                    {
                         return;
+                    }
                     m_cooked_reload_request = {};
                 }
                 const auto* settings = m_loaded_scene->Document().Settings();
@@ -2726,7 +2752,9 @@ namespace Tetragrama
                         m_cooked_saved_gpu_limits   = limited;
                         limited.DomainBytes[domain] = stats.DomainAdmittedBytes[domain];
                         if (!allocator.SetAllocationLimits(limited))
+                        {
                             return;
+                        }
                         m_cooked_staging_refusal_baseline = stats.DomainBudgetRefusals[domain];
                         m_cooked_staging_limit_active     = true;
                     }
@@ -2758,7 +2786,9 @@ namespace Tetragrama
                             ZENGINE_CORE_INFO("[Editor] Superseded cooked waiting request with a newer scene")
                         }
                         if (m_cooked_cancel_cpu)
+                        {
                             m_cooked_startup->ArmCpuCancellationProbe();
+                        }
                         if (m_cooked_supersede_cpu)
                         {
                             m_cooked_startup->ArmCpuSupersessionProbe();
@@ -2828,7 +2858,9 @@ namespace Tetragrama
                         image.close();
                         m_cooked_startup_frame_recorded = !image.fail();
                         if (!m_cooked_startup_frame_recorded)
+                        {
                             ZENGINE_CORE_ERROR("[Editor] Could not write cooked scene capture")
+                        }
                         ZEngine::Engine::RequestClose();
                     }
                     else if (state == 4)
@@ -3010,8 +3042,12 @@ namespace Tetragrama
                 {
                     ZEngine::ECS::SceneDiagnostics settings_diagnostics = {};
                     if (!ProcessSceneSettings(*engine, &settings_diagnostics))
+                    {
                         for (uint32_t i = 0; i < settings_diagnostics.Count; ++i)
+                        {
                             ZENGINE_CORE_WARN("[Editor] {}", settings_diagnostics.Entries[i].Message)
+                        }
+                    }
                 }
                 // Native save panels/minimized windows can temporarily lose
                 // focus. Already queued save/close decisions must still finish.
@@ -3033,8 +3069,12 @@ namespace Tetragrama
                         {
                             ZEngine::ECS::SceneDiagnostics diagnostics = {};
                             if (!MeshDrop.Process(*engine, static_cast<EditorScene*>(CurrentScene), Session, &diagnostics))
+                            {
                                 for (uint32_t i = 0; i < diagnostics.Count; ++i)
+                                {
                                     ZENGINE_CORE_WARN("[Editor] {}", diagnostics.Entries[i].Message)
+                                }
+                            }
                         }
                     }
                     (void) ProcessSceneSave(*engine);
@@ -3221,7 +3261,9 @@ namespace Tetragrama
             return;
         }
         if (!Session.Request(redo ? EditorCommand::Redo : EditorCommand::Undo))
+        {
             ZENGINE_CORE_WARN("[Editor] {}", Session.LastError())
+        }
     }
 
     bool Editor::ProcessGizmoShortcut(const ZEngine::UI::ZUIContext* ctx, ZEngine::UI::ZUIKey key)
@@ -3269,7 +3311,9 @@ namespace Tetragrama
         {
             auto* ctx = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
             if (!ctx || !RenderPipeline->SceneRenderer)
+            {
                 return;
+            }
             if (State && ctx->ScreenW && ctx->ScreenH && (ctx->ScreenW != m_cooked_runtime_width || ctx->ScreenH != m_cooked_runtime_height) && State->RenderTargetResizeRequests.push({.Width = ctx->ScreenW, .Height = ctx->ScreenH}))
             {
                 m_cooked_runtime_width  = ctx->ScreenW;
@@ -3302,7 +3346,9 @@ namespace Tetragrama
             return;
         }
         if (m_cooked_startup)
+        {
             m_cooked_startup->Cancel();
+        }
         if (m_cooked_staging_limit_active)
         {
             auto*      engine   = ZEngine::Engine::GetContext();
@@ -3313,7 +3359,9 @@ namespace Tetragrama
         (void) CancelPlayCapture();
         DiscardSceneSettings();
         if (ContentBrowser)
+        {
             ContentBrowser->CloseListings();
+        }
         if (AssetImporter)
         {
             AssetImporter->Close();
@@ -3361,12 +3409,18 @@ namespace Tetragrama
     bool Editor::ApplyCookedRuntimeCamera(const ZEngine::ECS::Scene& scene, ZEngine::Applications::RenderFrameState& state) const
     {
         if (!m_cooked_runtime_view)
+        {
             return true;
+        }
         ZEngine::ECS::SceneDiagnostics diagnostics = {};
         if (ZEngine::ECS::CaptureSceneRuntimeCamera(scene, m_cooked_runtime_camera, state.RenderTargetW, state.RenderTargetH, &state.Camera, &diagnostics))
+        {
             return true;
+        }
         for (uint32_t i = 0; i < diagnostics.Count; ++i)
+        {
             ZENGINE_CORE_ERROR("[Editor] {}", diagnostics.Entries[i].Message)
+        }
         return false;
     }
 
@@ -3383,7 +3437,9 @@ namespace Tetragrama
         if (m_cooked_capture_state.load(std::memory_order_acquire) == 1)
         {
             if (m_cooked_runtime_view)
+            {
                 ZENGINE_CORE_INFO("[CookedRuntimeCamera] capture_position={} {} {}", state.Camera.Position.x, state.Camera.Position.y, state.Camera.Position.z)
+            }
             state.SceneCapture = {this, &Editor::BeginCookedCapture, &Editor::CompleteCookedCapture, &Editor::CancelCookedCapture};
         }
         if (m_play_capture.Status() != EditorPlayCaptureHost::State::Idle)
@@ -3490,7 +3546,9 @@ namespace Tetragrama
             SaveSceneAs();
         }
         else if (!RequestSceneSave(scene->SourcePath, Session.SceneEpoch()))
+        {
             ZENGINE_CORE_WARN("[Editor] Scene save request rejected; finish the active edit first")
+        }
     }
 
     void Editor::SaveSceneAs()
@@ -3640,7 +3698,9 @@ namespace Tetragrama
         if (!SaveEditorSceneDocument(*scene, Session, *engine.SceneSchemas, *engine.VFS, m_scene_save.Path, &diagnostics))
         {
             for (uint32_t i = 0; i < diagnostics.Count; ++i)
+            {
                 ZENGINE_CORE_ERROR("[Editor] {}", diagnostics.Entries[i].Message)
+            }
             return complete(false);
         }
         ZENGINE_CORE_INFO("[Editor] Saved scene {}", scene->SourcePath.CStr())

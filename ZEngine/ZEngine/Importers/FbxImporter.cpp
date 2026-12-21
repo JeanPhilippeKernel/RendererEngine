@@ -47,49 +47,69 @@ namespace ZEngine::Importers
         {
             constexpr AssetCodec::MeshAssetReadLimits limits = {};
             if (!std::isfinite(scale) || scale <= 0.f || scene.meshes.count > limits.MaxNodes)
+            {
                 return false;
+            }
             size_t triangles = 0, submeshes = 0;
             for (const auto* source : scene.meshes)
             {
                 if (source->num_triangles > limits.MaxIndices / 3 - triangles)
+                {
                     return false;
+                }
                 triangles += source->num_triangles;
                 submeshes += source->num_triangles != 0;
             }
             if (!triangles || submeshes > limits.MaxSubMeshes || !Reserve(mesh.Vertices, arena, triangles * 3 * 8) || !Reserve(mesh.Indices, arena, triangles * 3) || !Reserve(mesh.SubMeshes, arena, submeshes))
+            {
                 return false;
+            }
             for (const auto* source : scene.meshes)
             {
                 if (!source->num_triangles)
+                {
                     continue;
+                }
                 Core::Memory::ArenaScratch         scratch(arena);
                 UnorderedHashMap<VtxKey, uint32_t> vertices         = {};
                 Array<uint32_t>                    triangle_indices = {};
                 if (!vertices.try_init(scratch.Arena(), source->num_triangles * 3 * 2) || !Reserve(triangle_indices, scratch.Arena(), size_t(source->max_face_triangles) * 3))
+                {
                     return false;
+                }
                 const auto vertex_start = static_cast<uint32_t>(mesh.Vertices.size() / 8);
                 const auto index_start  = static_cast<uint32_t>(mesh.Indices.size());
                 for (const auto face : source->faces)
                 {
                     if (face.num_indices < 3)
+                    {
                         continue;
+                    }
                     ufbx_panic panic = {};
                     const auto count = ufbx_catch_triangulate_face(&panic, triangle_indices.data(), triangle_indices.capacity(), source, face);
                     if (panic.did_panic || !count || count > source->max_face_triangles || size_t(count) * 3 > mesh.Indices.capacity() - mesh.Indices.size())
+                    {
                         return false;
+                    }
                     for (size_t i = 0; i < size_t(count) * 3; ++i)
                     {
                         const auto corner = triangle_indices.data()[i];
                         if (corner >= source->vertex_position.indices.count || (source->vertex_normal.exists && corner >= source->vertex_normal.indices.count) || (source->vertex_uv.exists && corner >= source->vertex_uv.indices.count))
+                        {
                             return false;
+                        }
                         const VtxKey key   = {source->vertex_position.indices.data[corner], source->vertex_normal.exists ? source->vertex_normal.indices.data[corner] : 0, source->vertex_uv.exists ? source->vertex_uv.indices.data[corner] : 0};
                         uint32_t     index = 0;
                         if (const auto* found = vertices.find(key))
+                        {
                             index = *found;
+                        }
                         else
                         {
                             if (key.pos >= source->vertex_position.values.count || (source->vertex_normal.exists && key.nrm >= source->vertex_normal.values.count) || (source->vertex_uv.exists && key.uv >= source->vertex_uv.values.count) || mesh.Vertices.size() / 8 >= limits.MaxVertices)
+                            {
                                 return false;
+                            }
                             index = static_cast<uint32_t>(vertices.size()); // Submesh-local, as required by base-vertex draws.
                             vertices.insert(key, index);
                             const auto  position = source->vertex_position.values.data[key.pos];
@@ -97,11 +117,15 @@ namespace ZEngine::Importers
                             const auto  uv       = source->vertex_uv.exists ? source->vertex_uv.values.data[key.uv] : ufbx_vec2{};
                             const float values[] = {float(position.x * scale), float(position.y * scale), float(position.z * scale), float(normal.x), float(normal.y), float(normal.z), float(uv.x), flip_uvs ? float(uv.y) : float(1.0 - uv.y)};
                             if (mesh.Vertices.capacity() - mesh.Vertices.size() < 8)
+                            {
                                 return false;
+                            }
                             for (const auto value : values)
                             {
                                 if (!std::isfinite(value))
+                                {
                                     return false;
+                                }
                                 mesh.Vertices.push(value);
                             }
                         }
@@ -119,9 +143,13 @@ namespace ZEngine::Importers
                 submesh.IndexStreamOffset    = submesh.IndexOffset * submesh.IndexUnitStreamSize;
                 submesh.TotalByteSize        = submesh.VertexCount * submesh.VertexUnitStreamSize + submesh.IndexCount * submesh.IndexUnitStreamSize;
                 if (!submesh.VertexCount || submesh.IndexCount != source->num_triangles * 3)
+                {
                     return false;
+                }
                 if (optimize)
+                {
                     OptimizeMeshSubmesh(mesh.Vertices.data() + size_t(vertex_start) * 8, submesh.VertexCount, mesh.Indices.data() + index_start, submesh.IndexCount);
+                }
                 mesh.SubMeshes.push(submesh);
             }
             return true;
@@ -131,10 +159,14 @@ namespace ZEngine::Importers
         {
             constexpr AssetCodec::MeshAssetReadLimits limits = {};
             if (length > limits.MaxStringBytes || (!text && length))
+            {
                 return false;
+            }
             auto* copy = static_cast<char*>(arena->AllocateNoZero(length + 1, alignof(char)));
             if (!copy || (length && Helpers::secure_memcpy(copy, length + 1, text, length) != Helpers::MEMORY_OP_SUCCESS))
+            {
                 return false;
+            }
             copy[length]       = '\0';
             string.m_allocator = arena;
             string.m_data      = copy;
@@ -147,10 +179,14 @@ namespace ZEngine::Importers
         {
             constexpr AssetCodec::MeshAssetReadLimits limits = {};
             if (names.size() == names.capacity() || length >= limits.MaxStringTotalBytes - string_bytes)
+            {
                 return false;
+            }
             String name = {};
             if (!CopyString(arena, name, text, length))
+            {
                 return false;
+            }
             // Exact reservation precedes every String construction; there is no
             // byte relocation of live owning/nontrivial elements.
             new (names.m_data + names.m_size) String(std::move(name));
@@ -162,26 +198,38 @@ namespace ZEngine::Importers
         bool ExtractMaterialBindings(Core::Memory::ArenaAllocator* arena, const ufbx_scene& scene, uuid_random_generator& generator, AssetMesh& mesh, Array<AssetMaterial>& materials, Array<AssetTexture>& textures, bool import_materials, bool import_textures)
         {
             if (!import_materials)
+            {
                 return true;
+            }
             if (!Reserve(materials, arena, mesh.SubMeshes.size()) || (import_textures && !Reserve(textures, arena, 3 * mesh.SubMeshes.size())))
+            {
                 return false;
+            }
             size_t submesh = 0;
             for (const auto* source : scene.meshes)
             {
                 if (!source->num_triangles)
+                {
                     continue;
+                }
                 auto& sub = mesh.SubMeshes[submesh++];
                 if (source->materials.count == 0 || !source->materials.data[0])
+                {
                     continue;
+                }
                 const auto&   source_material = *source->materials.data[0];
                 AssetMaterial material        = {};
                 material.MaterialUUID         = generator();
                 if (!CopyString(arena, material.Name, source_material.name.data, source_material.name.length))
+                {
                     return false;
+                }
                 bool       textures_valid = true;
                 const auto texture_id     = [&](const ufbx_material_map& map) -> uuid {
                     if (!import_textures || !map.texture_enabled || !map.texture || !map.texture->filename.length)
+                    {
                         return {};
+                    }
                     AssetTexture texture = {};
                     texture.TextureUUID  = generator();
                     if (!CopyString(arena, texture.Path, map.texture->filename.data, map.texture->filename.length))
@@ -205,10 +253,16 @@ namespace ZEngine::Importers
                 material.Factors[1]        = float(source_material.pbr.metalness.value_real);
                 material.RoughnessColor[0] = float(source_material.pbr.roughness.value_real);
                 for (const float value : {material.AlbedoColor[0], material.AlbedoColor[1], material.AlbedoColor[2], material.AlbedoColor[3], material.Factors[1], material.RoughnessColor[0]})
+                {
                     if (!std::isfinite(value))
+                    {
                         return false;
+                    }
+                }
                 if (!textures_valid)
+                {
                     return false;
+                }
                 sub.MaterialUUID = material.MaterialUUID;
                 new (materials.m_data + materials.m_size) AssetMaterial(std::move(material));
                 ++materials.m_size;
@@ -220,13 +274,17 @@ namespace ZEngine::Importers
         {
             output = Identity<Mat4f>();
             for (uint32_t column = 0; column < 4; ++column)
+            {
                 for (uint32_t row = 0; row < 3; ++row)
                 {
                     const auto value = float(source.v[column * 3 + row] * (column == 3 ? scale : 1.f));
                     if (!std::isfinite(value))
+                    {
                         return false;
+                    }
                     output(row, column) = value;
                 }
+            }
             return true;
         }
 
@@ -235,26 +293,38 @@ namespace ZEngine::Importers
             constexpr AssetCodec::MeshAssetReadLimits limits   = {};
             size_t                                    capacity = source.nodes.count;
             for (const auto* node : source.nodes)
+            {
                 capacity += node->mesh && node->mesh->num_triangles;
+            }
             if (!capacity || capacity > limits.MaxNodes || materials.size() > limits.MaxNames)
+            {
                 return false;
+            }
             hierarchy.MeshUUID          = mesh.MeshUUID;
             hierarchy.NodeHierarchyUUID = generator();
             if (hierarchy.NodeHierarchyUUID.is_nil() || hierarchy.NodeHierarchyUUID == mesh.MeshUUID || !Reserve(hierarchy.Hierarchies, arena, capacity) || !Reserve(hierarchy.LocalTransforms, arena, capacity) || !Reserve(hierarchy.GlobalTransforms, arena, capacity) || !Reserve(hierarchy.Names, arena, capacity) || !Reserve(hierarchy.MaterialNames, arena, materials.size()) || !hierarchy.NodeNames.try_init(arena, 2 * capacity) || !hierarchy.NodeMeshes.try_init(arena, 2 * source.nodes.count) || !hierarchy.NodeMaterials.try_init(arena, 2 * source.nodes.count))
+            {
                 return false;
+            }
             UnorderedHashMap<uuid, uint32_t> material_indices = {};
             Array<uint32_t>                  mesh_indices     = {};
             if (!material_indices.try_init(arena, 2 * materials.size()) || !Reserve(mesh_indices, arena, source.meshes.count))
+            {
                 return false;
+            }
             uint32_t submesh      = 0;
             size_t   string_bytes = 0;
             for (const auto* source_mesh : source.meshes)
+            {
                 mesh_indices.push(source_mesh->num_triangles ? submesh++ : UFBX_NO_INDEX);
+            }
             for (const auto& material : materials)
             {
                 const auto index = static_cast<uint32_t>(hierarchy.MaterialNames.size());
                 if (!AppendName(arena, hierarchy.MaterialNames, material.Name.c_str(), material.Name.size(), string_bytes))
+                {
                     return false;
+                }
                 material_indices.insert(material.MaterialUUID, index);
             }
             struct PendingNode
@@ -265,10 +335,16 @@ namespace ZEngine::Importers
             };
             Array<PendingNode> pending = {};
             if (!Reserve(pending, arena, source.nodes.count))
+            {
                 return false;
+            }
             for (size_t i = source.nodes.count; i > 0; --i)
+            {
                 if (!source.nodes.data[i - 1]->parent)
+                {
                     pending.push({source.nodes.data[i - 1], -1, 0});
+                }
+            }
             while (!pending.empty())
             {
                 const auto next = pending.back();
@@ -276,28 +352,44 @@ namespace ZEngine::Importers
                 const auto& node = *next.Source;
                 const auto  id   = AddNode(hierarchy, next.Parent, next.Depth);
                 if (id < 0 || !ConvertMatrix(node.node_to_parent, scale, hierarchy.LocalTransforms[id]) || !ConvertMatrix(node.node_to_world, scale, hierarchy.GlobalTransforms[id]))
+                {
                     return false;
+                }
                 hierarchy.NodeNames.insert(id, static_cast<uint32_t>(hierarchy.Names.size()));
                 if (!AppendName(arena, hierarchy.Names, node.name.length ? node.name.data : "<node>", node.name.length ? node.name.length : 6, string_bytes))
+                {
                     return false;
+                }
                 if (node.mesh && node.mesh->num_triangles)
                 {
                     if (node.mesh->typed_id >= mesh_indices.size() || mesh_indices[node.mesh->typed_id] >= mesh.SubMeshes.size())
+                    {
                         return false;
+                    }
                     const auto mesh_index = mesh_indices[node.mesh->typed_id];
                     const auto child      = AddNode(hierarchy, id, next.Depth + 1);
                     if (child < 0)
+                    {
                         return false;
+                    }
                     hierarchy.NodeMeshes.insert(child, mesh_index);
                     hierarchy.NodeNames.insert(child, static_cast<uint32_t>(hierarchy.Names.size()));
                     if (!AppendName(arena, hierarchy.Names, node.mesh->name.length ? node.mesh->name.data : "<mesh>", node.mesh->name.length ? node.mesh->name.length : 6, string_bytes) || !ConvertMatrix(node.geometry_to_node, scale, hierarchy.LocalTransforms[child]) || !ConvertMatrix(node.geometry_to_world, scale, hierarchy.GlobalTransforms[child]))
+                    {
                         return false;
+                    }
                     if (const auto* material = material_indices.find(mesh.SubMeshes[mesh_index].MaterialUUID))
+                    {
                         hierarchy.NodeMaterials.insert(child, *material);
+                    }
                 }
                 for (size_t i = node.children.count; i > 0; --i)
+                {
                     if (!pending.try_push({node.children.data[i - 1], id, next.Depth + 1}))
+                    {
                         return false;
+                    }
+                }
             }
             return hierarchy.Hierarchies.size() == capacity;
         }
@@ -317,13 +409,19 @@ namespace ZEngine::Importers
     {
         std::lock_guard import_lock(m_import_mutex);
         if (!Arena.m_memory)
+        {
             return Core::VFS::VFSResult<void>::Fail(Core::VFS::VFSError::OutOfMemory);
+        }
         char        native[MAX_FILE_PATH_COUNT] = {};
         const char* working_space               = Managers::AssetManager::Instance() ? Managers::AssetManager::Instance()->CurrentWorkingSpacePath : "";
         if (working_space && working_space[0] != '\0')
+        {
             path.ResolveNative(working_space, native, sizeof(native));
+        }
         else
+        {
             path.ToNative(native, sizeof(native));
+        }
 
         AssetCodec::ImportConfiguration config = {};
         config.VFS                             = &ctx;
@@ -383,7 +481,9 @@ namespace ZEngine::Importers
         {
             Managers::AssetManager::IngestTextures(std::move(textures));
             for (size_t i = 0; i < materials.size(); ++i)
+            {
                 Managers::AssetManager::IngestMaterial(std::move(materials[i]));
+            }
             if (!Managers::AssetManager::IngestMesh(std::move(mesh), std::move(hier)))
             {
                 ZReleaseScratch(scratch);
@@ -402,7 +502,9 @@ namespace ZEngine::Importers
         if (mesh_path.Failed() || !filename || !filename[0])
         {
             if (on_error)
+            {
                 on_error(context, fmt::format("Invalid import configuration (VFS error {})", static_cast<uint32_t>(mesh_path.Failed() ? mesh_path.Error() : Core::VFS::VFSError::InvalidPath)));
+            }
             return;
         }
         // The caller's arena is sized only for a few short path strings (#760) — route
@@ -410,7 +512,9 @@ namespace ZEngine::Importers
         if (!Arena.m_memory)
         {
             if (on_error)
+            {
                 on_error(context, "FBX importer workspace is not initialized.");
+            }
             return;
         }
         Arena.Clear();
@@ -421,7 +525,9 @@ namespace ZEngine::Importers
             !CopyString(arena, config.OutputAssetFile, cfg.OutputAssetFile.c_str(), cfg.OutputAssetFile.size()) || !CopyString(arena, config.InputBaseAssetFilePath, cfg.InputBaseAssetFilePath.c_str(), cfg.InputBaseAssetFilePath.size()))
         {
             if (on_error)
+            {
                 on_error(context, "FBX output paths exceed the bounded import workspace.");
+            }
             return;
         }
         config.VFS                         = cfg.VFS;
@@ -444,12 +550,16 @@ namespace ZEngine::Importers
         if (!scene)
         {
             if (on_error)
+            {
                 on_error(context, error.description.data);
+            }
             return;
         }
 
         if (on_progress)
+        {
             on_progress(context, 0.2f);
+        }
 
         std::random_device    rd;
         std::mt19937          gen_mt(rd());
@@ -471,7 +581,9 @@ namespace ZEngine::Importers
             if (identity.Failed())
             {
                 if (on_error)
+                {
                     on_error(context, fmt::format("Failed to read mesh metadata (VFS error {})", static_cast<uint32_t>(identity.Error())));
+                }
                 ufbx_free_scene(scene);
                 return;
             }
@@ -480,20 +592,26 @@ namespace ZEngine::Importers
         if (!ExtractGeometry(arena, *scene, config.Options.UniformScale, config.Options.FlipUVs, true, mesh))
         {
             if (on_error)
+            {
                 on_error(context, "FBX geometry is invalid or exceeds the bounded import workspace.");
+            }
             ufbx_free_scene(scene);
             return;
         }
         if (!ExtractMaterialBindings(arena, *scene, gen, mesh, materials, textures, config.Options.ImportMaterials, config.Options.ImportTextures))
         {
             if (on_error)
+            {
                 on_error(context, "FBX material bindings are invalid or exceed the bounded import workspace.");
+            }
             ufbx_free_scene(scene);
             return;
         }
 
         if (on_progress)
+        {
             on_progress(context, 0.5f);
+        }
 
         // Stabilize material UUIDs (#762): re-importing the same source must keep
         // each material's identity, or hot-reload can never recognize it as an
@@ -510,7 +628,9 @@ namespace ZEngine::Importers
                 if (mat_path.Failed())
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Invalid material output '{}' (VFS error {})", mat_filename, static_cast<uint32_t>(mat_path.Error())));
+                    }
                     ufbx_free_scene(scene);
                     return;
                 }
@@ -519,15 +639,21 @@ namespace ZEngine::Importers
                 if (identity.Failed())
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Failed to read material metadata (VFS error {})", static_cast<uint32_t>(identity.Error())));
+                    }
                     ufbx_free_scene(scene);
                     return;
                 }
                 if (old_uuid != materials[m].MaterialUUID)
                 {
                     for (size_t s = 0; s < mesh.SubMeshes.size(); ++s)
+                    {
                         if (mesh.SubMeshes[s].MaterialUUID == old_uuid)
+                        {
                             mesh.SubMeshes[s].MaterialUUID = materials[m].MaterialUUID;
+                        }
+                    }
                 }
             }
         }
@@ -538,7 +664,9 @@ namespace ZEngine::Importers
             if (copy.Failed())
             {
                 if (on_error)
+                {
                     on_error(context, fmt::format("Failed to copy texture files (VFS error {})", static_cast<uint32_t>(copy.Error())));
+                }
                 ufbx_free_scene(scene);
                 return;
             }
@@ -547,19 +675,25 @@ namespace ZEngine::Importers
             if (metadata.Failed())
             {
                 if (on_error)
+                {
                     on_error(context, fmt::format("Failed to persist texture metadata (VFS error {})", static_cast<uint32_t>(metadata.Error())));
+                }
                 ufbx_free_scene(scene);
                 return;
             }
         }
 
         if (on_progress)
+        {
             on_progress(context, 0.8f);
+        }
 
         if (!BuildHierarchy(arena, *scene, config.Options.UniformScale, gen, mesh, materials, hier))
         {
             if (on_error)
+            {
                 on_error(context, "FBX hierarchy is invalid or exceeds the bounded import workspace.");
+            }
             ufbx_free_scene(scene);
             return;
         }
@@ -573,18 +707,24 @@ namespace ZEngine::Importers
                 const auto message = fmt::format("Failed to write '{}/{}' (VFS error {})", directory, filename, static_cast<uint32_t>(result.Error()));
                 ZENGINE_CORE_ERROR("[FbxImporter] {}", message)
                 if (on_error)
+                {
                     on_error(context, message);
+                }
                 return false;
             }
             outputs.push_back(std::move(result.Value()));
             return true;
         };
         if (config.Options.ImportMaterials)
+        {
             for (size_t i = 0; i < materials.size(); ++i)
+            {
                 if (!append_output(AssetCodec::SerializeMaterialAssetFile(arena, materials[i], config, i), config.OutputMaterialPath.c_str(), fmt::format("{}/{}", config.AssetName.c_str(), AssetCodec::MaterialOutputFilename(materials[i], i))))
                 {
                     return;
                 }
+            }
+        }
 
         // Dependencies first; publish the mesh last while keeping callback order.
         if (!append_output(AssetCodec::SerializeMeshAssetFile(arena, mesh, hier, config), config.OutputAssetsPath.c_str(), config.OutputAssetFile.c_str()))
@@ -598,9 +738,13 @@ namespace ZEngine::Importers
         // the separate coordinator-owned ingest path.
 
         if (on_progress)
+        {
             on_progress(context, 1.0f);
+        }
         if (on_complete)
+        {
             on_complete(context, {outputs.data(), outputs.size()});
+        }
     }
 
 } // namespace ZEngine::Importers

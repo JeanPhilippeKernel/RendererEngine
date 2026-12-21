@@ -25,35 +25,47 @@ namespace ZEngine::Rendering::Renderers
     bool GizmoPass::Pack(const GizmoFrameData& frame, GizmoGPUInstance* output, uint32_t capacity, uint32_t* count, MeshVisible visible, void* context)
     {
         if (!count || !frame.ValidCounts() || !frame.ValidMeshLineGroups())
+        {
             return false;
+        }
         bool     group_visible[GizmoFrameData::MaxMeshLineGroups] = {};
         uint32_t total                                            = frame.TriangleCount + frame.LineCount + frame.SpriteCount;
         for (uint32_t i = 0; i < frame.MeshLineGroupCount; ++i)
         {
             group_visible[i] = visible && visible(context, frame.MeshLineGroups[i].MeshUUID);
             if (!group_visible[i])
+            {
                 total -= frame.MeshLineGroups[i].Count;
+            }
         }
         if (total > capacity || (total && !output))
+        {
             return false;
+        }
         // Validate the complete recipe before touching output. No partial uploads.
         for (uint32_t i = 0; i < frame.TriangleCount; ++i)
         {
             const auto& p = frame.Triangles[i];
             if (!Finite(p.A) || !Finite(p.B) || !Finite(p.C) || (p.AntiAliasEdges & ~7u))
+            {
                 return false;
+            }
         }
         for (uint32_t i = 0; i < frame.LineCount; ++i)
         {
             const auto& p = frame.Lines[i];
             if (!Finite(p.A) || !Finite(p.B) || !std::isfinite(p.Width) || p.Width <= 0.f || !std::isfinite(p.DashOn) || p.DashOn < 0.f || !std::isfinite(p.DashOff) || p.DashOff < 0.f || !std::isfinite(p.DashPhase) || !p.ValidJoins())
+            {
                 return false;
+            }
         }
         for (uint32_t i = 0; i < frame.SpriteCount; ++i)
         {
             const auto& p = frame.Sprites[i];
             if (!Finite(p.Position) || !std::isfinite(p.Size) || p.Size <= 0.f || !std::isfinite(p.OutlineWidth) || p.OutlineWidth < 0.f || p.OutlineWidth > p.Size * 0.5f)
+            {
                 return false;
+            }
         }
         uint32_t offset = 0;
         for (uint32_t i = 0; i < frame.TriangleCount; ++i)
@@ -71,9 +83,13 @@ namespace ZEngine::Rendering::Renderers
         for (uint32_t i = 0; i < frame.LineCount; ++i)
         {
             while (group < frame.MeshLineGroupCount && i >= frame.MeshLineGroups[group].First + frame.MeshLineGroups[group].Count)
+            {
                 ++group;
+            }
             if (group < frame.MeshLineGroupCount && i >= frame.MeshLineGroups[group].First && !group_visible[group])
+            {
                 continue;
+            }
             const auto&      p        = frame.Lines[i];
             GizmoGPUInstance instance = {};
             Point(instance.A, p.A);
@@ -111,11 +127,15 @@ namespace ZEngine::Rendering::Renderers
     void GizmoPass::Initialize(Hardwares::VulkanDevicePtr device)
     {
         if (m_initialized)
+        {
             return;
+        }
         ZENGINE_VALIDATE_ASSERT(device && device->SwapchainPtr->BufferredFrameCount <= FramesInFlight, "Invalid gizmo buffer frame count")
         m_staging = ZPushArray<GizmoGPUInstance>(device->Arena, MaxInstances);
         for (uint32_t i = 0; i < device->SwapchainPtr->BufferredFrameCount; ++i)
+        {
             m_buffers[i] = device->GpuMem.AllocateBuffer(sizeof(GizmoGPUInstance) * MaxInstances, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "GizmoInstances");
+        }
         m_initialized = true;
     }
 
@@ -157,9 +177,13 @@ namespace ZEngine::Rendering::Renderers
     {
         m_count = 0;
         if (m_frame.Empty() || !m_frame.ValidCounts())
+        {
             return false;
+        }
         if (!m_initialized || !device || !builder || context.FrameIndex >= FramesInFlight)
+        {
             return false;
+        }
         m_slot              = context.FrameIndex;
         auto*      rrm      = reinterpret_cast<RenderResourceManager*>(device->RRM);
         const auto resident = [](void* owner, const uuids::uuid& id) {
@@ -179,15 +203,21 @@ namespace ZEngine::Rendering::Renderers
     void GizmoPass::Prepare(Hardwares::VulkanDevicePtr, Scenes::SceneDataPtr scene, RenderGraphResourceInspectorPtr, RenderPasses::RenderPass* pass)
     {
         if (scene && pass)
+        {
             static_cast<RenderPasses::GraphicPass*>(pass)->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
+        }
     }
 
     void GizmoPass::Execute(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr inspector, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext* framebuffer, Hardwares::CommandBufferPtr command_buffer)
     {
         if (!m_count || !framebuffer || !command_buffer || !pass)
+        {
             return;
+        }
         if (!command_buffer->BeginRenderPass(static_cast<RenderPasses::GraphicPass*>(pass), framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -195,11 +225,15 @@ namespace ZEngine::Rendering::Renderers
     bool GizmoPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr command_buffer)
     {
         if (!m_count || !device || !scene || !pass || !command_buffer)
+        {
             return false;
+        }
         auto*       gp        = static_cast<RenderPasses::GraphicPass*>(pass);
         const float extent[2] = {float(gp->GetRenderAreaWidth()), float(gp->GetRenderAreaHeight())};
         if (extent[0] <= 0.f || extent[1] <= 0.f)
+        {
             return false;
+        }
         command_buffer->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->BindPipeline(gp->Pipeline);
@@ -215,7 +249,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& buffer : m_buffers)
         {
             if (buffer && device)
+            {
                 device->GpuMem.FreeBuffer(buffer);
+            }
             buffer = {};
         }
         m_staging     = nullptr;

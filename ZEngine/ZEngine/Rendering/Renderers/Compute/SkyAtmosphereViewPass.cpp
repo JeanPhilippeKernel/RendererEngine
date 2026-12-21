@@ -56,7 +56,9 @@ namespace ZEngine::Rendering::Renderers
     {
         m_compute_pass = pass ? static_cast<RenderPasses::ComputePass*>(pass) : nullptr;
         if (!m_compute_pass || !device || !IsViewActive())
+        {
             return;
+        }
 
         m_compute_pass->SetSampler("LinearClampToEdgeSampler", device->GlobalLinearClampToEdgeSamplerImageInfo);
     }
@@ -64,7 +66,9 @@ namespace ZEngine::Rendering::Renderers
     bool SkyAtmosphereViewPass::IsViewActive() const
     {
         if (!m_active || !m_config.IsAtmosphere() || !m_atmosphere.Valid() || !m_celestial.IsAvailable || !m_celestial.IsValid())
+        {
             return false;
+        }
 
         const Scenes::AtmosphereViewClass view_class = Scenes::ClassifyAtmosphereView(m_config.Atmosphere, m_camera_pos);
         return view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere;
@@ -144,7 +148,9 @@ namespace ZEngine::Rendering::Renderers
     void SkyViewLutPass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!device || !device->SwapchainPtr || !device->SwapchainPtr->CurrentFrame || !m_compute_pass || !IsViewActive())
+        {
             return;
+        }
 
         const AtmosphereViewPushConstants push = MakePushConstants(false);
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
@@ -181,7 +187,9 @@ namespace ZEngine::Rendering::Renderers
     void AerialPerspectivePass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!device || !device->SwapchainPtr || !device->SwapchainPtr->CurrentFrame || !m_compute_pass || !IsViewActive())
+        {
             return;
+        }
 
         const AtmosphereViewPushConstants push = MakePushConstants(true);
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);

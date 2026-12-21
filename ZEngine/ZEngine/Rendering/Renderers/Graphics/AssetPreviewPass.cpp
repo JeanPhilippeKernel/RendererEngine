@@ -18,7 +18,9 @@ namespace ZEngine::Rendering::Renderers
         uint64_t          Mix(uint64_t hash, uint64_t value)
         {
             for (uint32_t byte = 0; byte < 8; ++byte)
+            {
                 hash = (hash ^ static_cast<uint8_t>(value >> (byte * 8))) * 1099511628211ull;
+            }
             return hash;
         }
         // No file I/O, no borrowed importer arrays escaping the try-lock.
@@ -26,16 +28,24 @@ namespace ZEngine::Rendering::Renderers
         {
             auto* assets = Managers::AssetManager::Instance();
             if (!assets || !assets->Registry)
+            {
                 return false;
+            }
             std::unique_lock lock(assets->IngestMutex, std::try_to_lock);
             if (!lock.owns_lock())
+            {
                 return false;
+            }
             const auto* slot = assets->UUIDToMaterialSlot.find(record.Record.UUID);
             if (!slot || *slot >= assets->Materials.size())
+            {
                 return false;
+            }
             const auto& material = assets->Materials[*slot];
             if (material.MaterialUUID != record.Record.UUID)
+            {
                 return false;
+            }
             Meshes::MeshMaterial data = {};
             data.AlphaMode            = material.AlphaMode;
             for (uint32_t c = 0; c < 4; ++c)
@@ -45,7 +55,9 @@ namespace ZEngine::Rendering::Renderers
                 data.RoughnessColor[c] = material.RoughnessColor[c];
                 data.Factors[c]        = material.Factors[c];
                 if (!std::isfinite(data.AlbedoColor[c]) || !std::isfinite(data.EmissiveColor[c]) || !std::isfinite(data.RoughnessColor[c]) || !std::isfinite(data.Factors[c]))
+                {
                     return false;
+                }
             }
             const uuids::uuid               ids[]   = {material.AlbedoTexUUID, material.EmissiveTexUUID, material.NormalTexUUID, material.OpacityTexUUID, material.SpecularTexUUID};
             const Core::Containers::String* paths[] = {&material.AlbedoTexPath, &material.EmissiveTexPath, &material.NormalTexPath, &material.OpacityTexPath, &material.SpecularTexPath};
@@ -68,25 +80,37 @@ namespace ZEngine::Rendering::Renderers
                 }
                 hash = Mix(hash, i);
                 for (const auto byte : ids[i].as_bytes())
+                {
                     hash = Mix(hash, static_cast<uint8_t>(byte));
+                }
                 if ((!ids[i].is_nil() || !paths[i]->empty()) && (!found || dependency.Record.Type != Managers::AssetType::TEXTURE || (dependency.Record.State != Core::VFS::AssetState::Registered && dependency.Record.State != Core::VFS::AssetState::Loaded)))
+                {
                     return false; // Missing/stale dependencies retain the authored fallback.
+                }
                 if (!found)
+                {
                     continue;
+                }
                 for (const auto byte : dependency.Record.UUID.as_bytes())
+                {
                     hash = Mix(hash, static_cast<uint8_t>(byte));
+                }
                 hash              = Mix(hash, dependency.Record.Meta.SourceHash);
                 runtime           = Mix(runtime, static_cast<uint64_t>(dependency.Record.State));
                 const auto handle = Managers::AssetManager::FindTextureHandle(dependency.Record.UUID);
                 if (!handle.Valid())
+                {
                     return false;
+                }
                 runtime  = Mix(Mix(runtime, handle.Index), handle.Generation);
                 *maps[i] = static_cast<uint32_t>(handle.Index);
             }
             *output      = data;
             *fingerprint = Mix(hash, runtime);
             if (persistent_hash)
+            {
                 *persistent_hash = hash;
+            }
             return true;
         }
     } // namespace
@@ -99,34 +123,52 @@ namespace ZEngine::Rendering::Renderers
     bool AssetPreviewPass::DependencyFingerprint(const Core::VFS::AssetRecordSnapshot& record, uint64_t* hash, uint64_t* persistent_hash, bool* fully_transparent, Materials::AlphaInfo* alpha_info)
     {
         if (fully_transparent)
+        {
             *fully_transparent = false;
+        }
         if (alpha_info)
+        {
             *alpha_info = {};
+        }
         if (!hash)
+        {
             return false;
+        }
         if (record.Record.Type == Managers::AssetType::MESH)
         {
             *hash = EnvironmentRevision;
             if (persistent_hash)
+            {
                 *persistent_hash = EnvironmentRevision;
+            }
             return true;
         }
         if (record.Record.Type != Managers::AssetType::MATERIAL)
+        {
             return false;
+        }
         Meshes::MeshMaterial material = {};
         if (!ReadMaterial(record, &material, hash, persistent_hash))
+        {
             return false;
+        }
         if (fully_transparent)
+        {
             *fully_transparent = IsFullyTransparent(material);
+        }
         if (alpha_info)
+        {
             *alpha_info = {.Mode = material.AlphaMode, .BaseOpacity = material.AlbedoColor.w, .Cutoff = material.Factors.z};
+        }
         return true;
     }
 
     bool AssetPreviewPass::FrameBounds(const Core::Maths::Vec3f& center, float radius, Core::Maths::Mat4f* output)
     {
         if (!output || !std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) || !std::isfinite(radius) || radius < 1e-12f || radius > 1e12f)
+        {
             return false;
+        }
         // Vertices are recentered and divided by the validated bound's radius.
         // Thus clipping and distance are radius-relative, including tiny meshes.
         const Core::Maths::Vec3f back     = Core::Maths::Vec3f(1.f, 0.65f, 1.35f).normalize();
@@ -152,8 +194,12 @@ namespace ZEngine::Rendering::Renderers
     AssetPreviewPass::Task* AssetPreviewPass::Find(Textures::TextureHandle texture)
     {
         for (auto& task : m_tasks)
+        {
             if (task.CurrentState != State::Empty && task.Texture.Index == texture.Index && task.Texture.Generation == texture.Generation)
+            {
                 return &task;
+            }
+        }
         return nullptr;
     }
 
@@ -161,7 +207,9 @@ namespace ZEngine::Rendering::Renderers
     {
         std::lock_guard lock(m_mutex);
         if (!m_device || (record.Record.Type != Managers::AssetType::MESH && record.Record.Type != Managers::AssetType::MATERIAL))
+        {
             return {};
+        }
         Managers::AssetPayloadPin source_pin = {};
         if (record.Record.Type == Managers::AssetType::MESH)
         {
@@ -178,10 +226,14 @@ namespace ZEngine::Rendering::Renderers
         for (auto& task : m_tasks)
         {
             if (task.CurrentState != State::Empty)
+            {
                 continue;
+            }
             const auto texture = m_device->CreateTexture({.IsUsageTransfert = false, .IsUsageTransferSource = true, .Width = Extent, .Height = Extent, .Format = Specifications::ImageFormat::R8G8B8A8_UNORM}, "AssetPreview", RenderResourceManager::ThumbnailTextureSlotReserve);
             if (!texture.Valid())
+            {
                 return {};
+            }
             task = {.Owner = this, .Record = record, .Texture = texture, .SourcePin = std::move(source_pin), .DependencyHash = dependency_hash, .CurrentState = State::Queued};
             if (cache_path && identity && Helpers::secure_strlen(cache_path) < sizeof(task.CachePath))
             {
@@ -198,7 +250,9 @@ namespace ZEngine::Rendering::Renderers
         std::lock_guard lock(m_mutex);
         const auto*     task = Find(texture);
         if (!task || task->CurrentState == State::Failed)
+        {
             return Result::Failed;
+        }
         return task->CurrentState == State::Succeeded ? Result::Succeeded : Result::Pending;
     }
 
@@ -206,7 +260,9 @@ namespace ZEngine::Rendering::Renderers
     {
         std::lock_guard lock(m_mutex);
         if (auto* task = Find(texture); task && (task->CurrentState == State::Succeeded || task->CurrentState == State::Failed))
+        {
             *task = {}; // Ownership transfers to the editor's resident/LRU entry.
+        }
     }
 
     void AssetPreviewPass::Release(Task& task)
@@ -220,10 +276,14 @@ namespace ZEngine::Rendering::Renderers
         std::lock_guard lock(m_mutex);
         auto*           task = Find(texture);
         if (!task)
+        {
             return false;
+        }
         task->Abandoned = true;
         if (task->CurrentState == State::Queued || task->CurrentState == State::Succeeded || task->CurrentState == State::Failed)
+        {
             Release(*task);
+        }
         return true;
     }
 
@@ -246,11 +306,15 @@ namespace ZEngine::Rendering::Renderers
             // Once pixels are queued for upload, graph bindless acquires handle
             // the exact GPU producer timeline without a CPU fence wait.
             if (resources->HasPendingTextureUploads())
+            {
                 return false;
+            }
             Meshes::MeshMaterial material = {};
             uint64_t             hash     = 0;
             if (!ReadMaterial(current, &material, &hash))
+            {
                 return false;
+            }
             if (hash != task.DependencyHash)
             {
                 task.CurrentState = State::Failed;
@@ -278,7 +342,9 @@ namespace ZEngine::Rendering::Renderers
         if (!resources->IsMeshResident(handle))
         {
             if (handle.IsValid())
+            {
                 resources->RequestMeshLoad(handle, current.Record.UUID);
+            }
             return false;
         }
         RenderResourceManager::MeshGeometrySnapshot geometry = {};
@@ -329,21 +395,27 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
             if (task.Abandoned && (task.CurrentState == State::Succeeded || task.CurrentState == State::Failed))
+            {
                 Release(task);
+            }
         }
         // Fair round-robin and one successful preview per render frame.
         for (uint32_t n = 0; n < Capacity; ++n)
         {
             auto& task = m_tasks[m_cursor++ % Capacity];
             if (task.CurrentState != State::Queued)
+            {
                 continue;
+            }
             if (++task.Attempts > 180)
             {
                 task.CurrentState = State::Failed;
                 continue;
             }
             if (!PrepareTask(task))
+            {
                 continue;
+            }
             task.CurrentState = State::Recording;
             m_current         = &task;
             break;
@@ -370,14 +442,18 @@ namespace ZEngine::Rendering::Renderers
     {
         std::lock_guard lock(m_mutex);
         if (!m_current)
+        {
             return;
+        }
         if (m_recorded && m_published)
         {
             static_cast<RenderResourceManager*>(m_device->RRM)->AcceptThumbnailCacheWrite(m_cache_ticket);
             m_device->SwapchainPtr->EnqueueRenderWorkSubmittedCallback(&OnSubmitted, m_current, &OnCancelled);
         }
         else
+        {
             m_current->CurrentState = State::Failed;
+        }
         m_current = nullptr;
     }
 
@@ -399,7 +475,9 @@ namespace ZEngine::Rendering::Renderers
     bool AssetPreviewPass::Register(Hardwares::VulkanDevicePtr device, cstring, const RenderGraphFrameContext&, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr)
     {
         if (!m_current || !device || !builder)
+        {
             return false;
+        }
         builder->ImportRenderTarget(ColorName, m_current->Texture);
         m_color = builder->WriteColorAttachment(
             ColorName,
@@ -425,9 +503,13 @@ namespace ZEngine::Rendering::Renderers
                       .Extent = {Extent, Extent, 1}
                 };
                 if (!builder->DeclareImageReadback("Asset Preview Cache Readback", m_color, region, &RenderResourceManager::CompleteThumbnailCacheReadback, ticket, Extent * Extent * 4, &RenderResourceManager::CancelThumbnailCacheReadback, true).Valid())
+                {
                     RenderResourceManager::CancelThumbnailCacheReadback(ticket);
+                }
                 else
+                {
                     m_cache_ticket = ticket;
+                }
             }
         }
         return true;
@@ -437,7 +519,9 @@ namespace ZEngine::Rendering::Renderers
     {
         auto* graphic = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!graphic->Pipeline || !graphic->Pipeline->Shader || !graphic->Pipeline->Shader->HasStages(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT))
+        {
             return;
+        }
         graphic->SetDynamicUniform("UBPreview", sizeof(Uniform));
         graphic->UseTextureArray("TextureArray");
         graphic->SetSampler("PreviewSampler", device->GlobalLinearWrapSamplerImageInfo);
@@ -458,12 +542,16 @@ namespace ZEngine::Rendering::Renderers
     bool AssetPreviewPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr, Scenes::SceneDataPtr, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr commands)
     {
         if (!m_current || !commands || !pass)
+        {
             return false;
+        }
         auto* pipeline = static_cast<RenderPasses::GraphicPass*>(pass)->Pipeline;
         // Vulkan permits vertex-only pipelines. A successful draw with one only
         // clears the preview target: never report/persist that as a valid image.
         if (!pipeline || !pipeline->Shader || !pipeline->Shader->HasStages(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT))
+        {
             return false;
+        }
         commands->SetViewport(Extent, Extent);
         commands->SetScissor(Extent, Extent);
         commands->BindPipeline(pipeline);
@@ -490,7 +578,9 @@ namespace ZEngine::Rendering::Renderers
     bool AssetPreviewPass::PublishPass::Register(Hardwares::VulkanDevicePtr, cstring, const RenderGraphFrameContext&, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr)
     {
         if (!Owner || !Owner->m_color.Valid())
+        {
             return false;
+        }
         const auto sampled = builder->ReadTexture(Owner->m_color);
         return sampled.Valid();
     }
@@ -506,8 +596,12 @@ namespace ZEngine::Rendering::Renderers
     {
         std::lock_guard lock(m_mutex);
         for (auto& task : m_tasks)
+        {
             if (task.CurrentState != State::Empty)
+            {
                 Release(task);
+            }
+        }
         m_current = nullptr;
         m_device  = nullptr;
     }

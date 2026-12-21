@@ -1227,8 +1227,8 @@ namespace ZEngine::Rendering
         // directly, and reimports are triggered via ScheduleTextureReload instead.
         struct PendingUpload
         {
-            Managers::AssetHandle Asset;
-            uuids::uuid           UUID;
+            Managers::AssetHandle Asset = 0;
+            uuids::uuid           UUID  = {};
         };
 
         // A hot-reload swap request for a mesh buffer, queued by ScheduleSwap (asset thread)

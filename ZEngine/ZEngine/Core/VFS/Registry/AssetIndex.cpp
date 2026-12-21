@@ -272,7 +272,9 @@ namespace ZEngine::Core::VFS
         const auto*      handle = m_by_uuid.find(expected.Record.UUID);
         auto*            mesh   = handle ? m_handles.Access(*handle) : nullptr;
         if (!MatchesAssetRecordSnapshot(handle, mesh, expected) || mesh->Type != Managers::AssetType::MESH)
+        {
             return false;
+        }
         const bool valid_slot_types = (mesh_slot >> 28) == uint32_t(Managers::AssetType::MESH) && (hierarchy_slot >> 28) == uint32_t(Managers::AssetType::MESH_HIERARCHY);
         if (!valid_slot_types || (mesh->HasLoadedSlot && mesh->SlotHandle != mesh_slot) || hierarchy.is_nil() || hierarchy == mesh->UUID)
         {
@@ -283,9 +285,13 @@ namespace ZEngine::Core::VFS
         if (existing || retained_hierarchy)
         {
             if (!retained_hierarchy || !MatchesAssetRecordSnapshot(existing_handle, existing, *retained_hierarchy))
+            {
                 return false;
+            }
             if (existing->UUID != hierarchy || existing->Type != Managers::AssetType::MESH_HIERARCHY || !existing->HasLoadedSlot || existing->SlotHandle != hierarchy_slot)
+            {
                 return false;
+            }
             // Both snapshots have been checked under the same lock. No partial
             // publication if deletion/re-registration raced the decode.
             existing->State     = state;

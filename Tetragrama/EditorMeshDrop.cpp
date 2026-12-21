@@ -259,7 +259,9 @@ namespace Tetragrama
         {
             auto* assets = ZEngine::Managers::AssetManager::Instance();
             if (!assets || assets->Registry != m_work->Registry)
+            {
                 return Reject(diagnostics, "Dropped mesh belongs to a retired asset context; the scene was preserved.");
+            }
         }
         constexpr auto budget = ZEngine::Rendering::Scenes::SceneData::MAX_DRAW_COMMANDS;
         if (!owner->CanSpawnMeshActor(engine) || owner->Instances.size() >= budget || m_work->Mesh.SubMeshes.empty() || m_work->Mesh.SubMeshes.size() > budget)

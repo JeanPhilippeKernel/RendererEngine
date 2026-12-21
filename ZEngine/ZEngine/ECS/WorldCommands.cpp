@@ -142,7 +142,9 @@ namespace ZEngine::ECS
                 {
                     // Guard: entity may have been destroyed by a prior command in this flush
                     if (scene.IsAlive(cmd.Target))
+                    {
                         scene.DestroyEntity(cmd.Target);
+                    }
                     break;
                 }
 
@@ -151,7 +153,9 @@ namespace ZEngine::ECS
                 {
                     ZENGINE_VALIDATE_ASSERT(cmd.Apply != nullptr, "WorldCommands::Flush: component command has null Apply fn")
                     if (scene.IsAlive(cmd.Target))
+                    {
                         cmd.Apply(scene, cmd.Target, cmd.Data);
+                    }
                     break;
                 }
             }
@@ -168,7 +172,9 @@ namespace ZEngine::ECS
             return;
         }
         if (src.IsEmpty())
+        {
             return;
+        }
 
         if (!CanAppend(src.m_commands.size(), src.m_spawn_callbacks.size()))
         {
@@ -180,13 +186,17 @@ namespace ZEngine::ECS
         int32_t callback_offset = static_cast<int32_t>(m_spawn_callbacks.size());
 
         for (size_t i = 0; i < src.m_spawn_callbacks.size(); ++i)
+        {
             m_spawn_callbacks.push(src.m_spawn_callbacks[i]);
+        }
 
         for (size_t i = 0; i < src.m_commands.size(); ++i)
         {
             Command cmd = src.m_commands[i];
             if (cmd.Kind == CommandKind::SpawnEntity && cmd.SpawnCallbackIndex >= 0)
+            {
                 cmd.SpawnCallbackIndex += callback_offset;
+            }
             m_commands.push(cmd);
         }
     }
@@ -195,9 +205,13 @@ namespace ZEngine::ECS
     {
         // Reset size to 0; arena memory is not reclaimed (reused next frame)
         while (!m_commands.empty())
+        {
             m_commands.pop();
+        }
         while (!m_spawn_callbacks.empty())
+        {
             m_spawn_callbacks.pop();
+        }
         m_failed = false;
     }
 } // namespace ZEngine::ECS

@@ -31,12 +31,16 @@ namespace ZEngine::Rendering::Renderers
         m_atlas = {};
         m_depth = {};
         if (!m_frame.Count || !builder || !context.RenderWidth || !context.RenderHeight || (device && !device->GlobalTextures.Access(m_frame.Atlas)))
+        {
             return false;
+        }
         const auto atlas = builder->ImportTexture(GridLabelAtlasName, m_frame.Atlas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         m_atlas          = builder->ReadTexture(atlas, "FontAtlas");
         m_depth          = builder->ReadTexture(RendererResourceName::FrameDepthRenderTargetName, "SceneDepth");
         if (!m_atlas.Valid() || !m_depth.Valid())
+        {
             return false;
+        }
         builder->UpdateColorAttachment(RendererResourceName::FrameColorRenderTargetName, {.LoadOp = Specifications::LoadOperation::LOAD});
         return true;
     }
@@ -44,7 +48,9 @@ namespace ZEngine::Rendering::Renderers
     void GridLabelPass::Prepare(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr, RenderGraphResourceInspectorPtr inspector, RenderPasses::RenderPass* pass)
     {
         if (!m_frame.Count || !device || !inspector || !pass || !m_atlas.Valid() || !m_depth.Valid())
+        {
             return;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         gp->SetTexture("FontAtlas", inspector->GetTextureHandle(m_atlas));
         gp->SetTexture("SceneDepth", inspector->GetTextureHandle(m_depth));
@@ -54,10 +60,14 @@ namespace ZEngine::Rendering::Renderers
     void GridLabelPass::Execute(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr inspector, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext* framebuffer, Hardwares::CommandBufferPtr command_buffer)
     {
         if (!m_frame.Count || !device || !pass || !command_buffer || !framebuffer || framebuffer->Handle == VK_NULL_HANDLE)
+        {
             return;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(gp, framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -65,10 +75,14 @@ namespace ZEngine::Rendering::Renderers
     bool GridLabelPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr inspector, Scenes::SceneDataPtr, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr command_buffer)
     {
         if (!m_frame.Count || !device || !device->SwapchainPtr || !device->SwapchainPtr->CurrentFrame || !pass || !command_buffer || !inspector || !inspector->GetTextureHandle(m_atlas).Valid() || !inspector->GetTextureHandle(m_depth).Valid())
+        {
             return false;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!gp->GetRenderAreaWidth() || !gp->GetRenderAreaHeight())
+        {
             return false;
+        }
         command_buffer->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->BindPipeline(gp->Pipeline);

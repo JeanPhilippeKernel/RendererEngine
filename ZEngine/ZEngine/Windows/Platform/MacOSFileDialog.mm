@@ -16,7 +16,9 @@ extern "C" void ZEngineDesktopFileDialogAsync(void* parent_window, bool save, co
     @autoreleasepool
     {
         if (!on_complete)
+        {
             return;
+        }
         if (!parent_window || count < 0 || count > 64 || (count && !extensions))
         {
             on_complete(user_ctx, "", true);
@@ -33,7 +35,9 @@ extern "C" void ZEngineDesktopFileDialogAsync(void* parent_window, bool save, co
             {
                 const char* extension = extensions[i];
                 if (extension && extension[0] == '.')
+                {
                     ++extension;
+                }
                 NSString* type = extension ? [NSString stringWithUTF8String:extension] : nil;
                 if (!type || ![type length])
                 {
@@ -95,7 +99,9 @@ extern "C" void ZEngineDesktopFileDialogAsync(void* parent_window, bool save, co
           [panel setMessage:msg];
 
           if (dir_url)
+          {
               [panel setDirectoryURL:dir_url];
+          }
 
           if (types)
           {
@@ -108,7 +114,9 @@ extern "C" void ZEngineDesktopFileDialogAsync(void* parent_window, bool save, co
           // Configure the permitted extension first. AppKit can append it again
           // when the suggested name already contains it before the filter is set.
           if (save)
+          {
               [panel setNameFieldStringValue:name];
+          }
 
           const bool restore_focus = [parent isKeyWindow];
           [panel beginSheetModalForWindow:parent
@@ -117,25 +125,35 @@ extern "C" void ZEngineDesktopFileDialogAsync(void* parent_window, bool save, co
                           // GLFW can otherwise be left without a key window. Wait
                           // until dismissal unwinds, and never steal new focus.
                           if (restore_focus)
+                          {
                               dispatch_async(dispatch_get_main_queue(), ^{
                                 if ([NSApp isActive] && [parent isVisible] && ![parent isMiniaturized] && ![parent attachedSheet] && ![NSApp keyWindow])
+                                {
                                     [parent makeKeyWindow];
+                                }
                               });
+                          }
                           std::string path = {};
                           if (result == NSModalResponseOK)
                           {
                               NSURL*      url      = [panel URL];
                               const char* selected = url ? [[url path] UTF8String] : nullptr;
                               if (selected)
+                              {
                                   path = selected;
+                              }
                           }
                           on_complete(user_ctx, path.c_str(), result == NSModalResponseOK && path.empty());
                         }];
         };
 
         if ([NSThread isMainThread])
+        {
             run_panel();
+        }
         else
+        {
             dispatch_async(dispatch_get_main_queue(), run_panel);
+        }
     }
 }

@@ -63,13 +63,17 @@ namespace ZEngine::Rendering::Scenes
     void CookedSceneResourceRequest::ReleaseTerminalAssets() noexcept
     {
         if (m_state == State::Failed || m_state == State::Cancelled)
+        {
             m_assets.Reset();
+        }
     }
 
     void CookedSceneResourceRequest::Cancel() noexcept
     {
         if (m_state == State::Empty || m_state == State::Failed || m_state == State::Cancelled || m_state == State::Cancelling)
+        {
             return;
+        }
         if (m_ticket)
         {
             (void) m_mailbox->Cancel(m_ticket);
@@ -95,9 +99,13 @@ namespace ZEngine::Rendering::Scenes
                 return m_state;
             }
             if (outcome == Mailbox::Outcome::Pending)
+            {
                 return m_state;
+            }
             if (!m_mailbox->Acknowledge(m_ticket))
+            {
                 return m_state;
+            }
             m_ticket = {};
             if (m_state == State::Cancelling)
             {
@@ -124,7 +132,9 @@ namespace ZEngine::Rendering::Scenes
             if (!m_preparation->Prepare(*m_instance, *m_render, m_meshes, *m_resources, m_request, m_generation, m_view, result.Assets, &terminal_failure))
             {
                 if (terminal_failure)
+                {
                     Finish(State::Failed);
+                }
                 return m_state;
             }
             Resource::SceneResourcePreparationResult collecting = {};
@@ -134,7 +144,9 @@ namespace ZEngine::Rendering::Scenes
                 return m_state;
             }
             if (!m_preparation->InstancesCollected(m_render->Instances.size()))
+            {
                 return m_state;
+            }
             const auto&                            sky         = m_render->Sky;
             const ZEngine::Cook::CookAssetIdentity environment = sky.IsHDRI() ? ZEngine::Cook::CookAssetIdentity{ZEngine::Cook::CookAssetKind::EnvironmentMap, sky.EnvironmentMap} : ZEngine::Cook::CookAssetIdentity{};
             const auto                             admission   = m_mailbox->TryBegin(m_assets, m_meshes, environment, *m_route, *m_metadata, *m_resources, *m_device, m_preparation->InitialResources(), m_max_textures, &m_ticket, m_pause_after_mesh_record);
@@ -166,7 +178,9 @@ namespace ZEngine::Rendering::Scenes
     bool CookedSceneResourceRequest::TakeReady() noexcept
     {
         if (m_state != State::Ready)
+        {
             return false;
+        }
         m_assets.Reset();
         m_state = State::Empty;
         return Reset();
@@ -175,7 +189,9 @@ namespace ZEngine::Rendering::Scenes
     bool CookedSceneResourceRequest::Reset() noexcept
     {
         if (m_ticket || (m_state != State::Empty && m_state != State::Failed && m_state != State::Cancelled))
+        {
             return false;
+        }
         m_assets.Reset();
         m_instance                = nullptr;
         m_render                  = nullptr;

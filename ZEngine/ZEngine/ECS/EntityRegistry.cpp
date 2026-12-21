@@ -61,9 +61,13 @@ namespace ZEngine::ECS
     bool EntityRegistry::IsAlive(EntityID id) const
     {
         if (!id.IsValid())
+        {
             return false;
+        }
         if (id.Index >= static_cast<uint32_t>(m_slots.size()))
+        {
             return false;
+        }
         const EntitySlot& slot = m_slots[id.Index];
         return (slot.Generation & 1) == 0 && slot.Generation == id.Generation;
     }
@@ -71,7 +75,9 @@ namespace ZEngine::ECS
     ArchetypeMask EntityRegistry::GetMask(EntityID id) const
     {
         if (!IsAlive(id))
+        {
             return 0;
+        }
         return m_slots[id.Index].Mask;
     }
 

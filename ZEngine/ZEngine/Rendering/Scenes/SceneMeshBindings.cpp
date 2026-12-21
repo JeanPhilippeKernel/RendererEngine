@@ -27,7 +27,9 @@ namespace ZEngine::Rendering::Scenes
     bool BuildSceneMeshBindings(SceneInstance& instance, RenderScene& render, const SceneMeshResolver& assets, const SceneMeshBindingLimits& limits, Core::Containers::Array<uuids::uuid>& required_meshes, uint32_t& draw_count, SceneDiagnostics* diagnostics)
     {
         if (!instance.Arena() || !render.Instances.m_allocator || !render.Instances.empty() || !required_meshes.empty() || draw_count || limits.MaxInstances > SceneData::MAX_DRAW_COMMANDS || limits.MaxDrawCommands > SceneData::MAX_DRAW_COMMANDS)
+        {
             return Reject(diagnostics, "Invalid unpublished scene mesh binding inputs.");
+        }
         auto&                                             world        = instance.World();
         // O(E + M log M), with one asset lookup per distinct mesh, not per placed
         // instance. Scratch is charged to the bounded candidate scene arena.
@@ -41,7 +43,9 @@ namespace ZEngine::Rendering::Scenes
                 return;
             }
             if (!requirements.try_push({mesh.MeshUUID}))
+            {
                 valid = false;
+            }
         });
         if (!valid)
         {
@@ -53,7 +57,9 @@ namespace ZEngine::Rendering::Scenes
             return Reject(diagnostics, "Scene meshes need an explicit asset resolver; no render bindings were published.");
         }
         if (!requirements.empty())
+        {
             std::sort(requirements.begin(), requirements.end(), [](const auto& a, const auto& b) { return a.UUID < b.UUID; });
+        }
         size_t unique_count = 0;
         for (size_t i = 0; i < requirements.size(); ++i)
         {

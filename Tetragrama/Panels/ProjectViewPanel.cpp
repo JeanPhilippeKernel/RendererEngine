@@ -47,23 +47,37 @@ namespace Tetragrama::Panels
             const bool open         = signal ? ZUIBeginPopupContextItem(ctx, key, *signal) : ZUIBeginPopup(ctx, key);
             ctx->PopupDesiredW      = saved_width;
             if (open)
+            {
                 for (float& padding : ctx->Current->Padding)
+                {
                     padding = Metrics::Space4 + ctx->Current->BorderThickness;
+                }
+            }
             return open;
         }
 
         const char* NameError(const char* name)
         {
             if (!name[0])
+            {
                 return "Name must not be empty";
+            }
             if (strchr(name, '/') || strchr(name, '\\'))
+            {
                 return "Name must not contain path separators";
+            }
             const size_t length = secure_strlen(name);
             if (name[length - 1] == '.' || name[length - 1] == ' ')
+            {
                 return "Name must not end with a dot or space";
+            }
             for (const auto* p = name; *p; ++p)
+            {
                 if (static_cast<unsigned char>(*p) < 32 || strchr("<>:\"|?*", *p))
+                {
                     return "Name contains an unsupported character";
+                }
+            }
             // Device names are reserved even with an extension on Windows.
             // Apply the same rule on every platform so project assets stay portable.
             char   stem[5] = {};
@@ -71,22 +85,30 @@ namespace Tetragrama::Panels
             while (name[count] && name[count] != '.' && count < sizeof(stem))
             {
                 if (count < sizeof(stem) - 1)
+                {
                     stem[count] = name[count] >= 'a' && name[count] <= 'z' ? name[count] - ('a' - 'A') : name[count];
+                }
                 ++count;
             }
             if (count < sizeof(stem) && (secure_strcmp(stem, "CON") == 0 || secure_strcmp(stem, "PRN") == 0 || secure_strcmp(stem, "AUX") == 0 || secure_strcmp(stem, "NUL") == 0 || (count == 4 && stem[3] >= '1' && stem[3] <= '9' && (secure_memcmp(stem, sizeof(stem), "COM", 4, 3) == 0 || secure_memcmp(stem, sizeof(stem), "LPT", 4, 3) == 0))))
+            {
                 return "Name is reserved on Windows";
+            }
             return nullptr;
         }
 
         VFSResult<VFSPath> RebasePath(const VFSPath& path, const VFSPath& source, const VFSPath& destination)
         {
             if (!source.IsPrefixOf(path))
+            {
                 return VFSResult<VFSPath>::Ok(path);
+            }
             char         buffer[VFS_MAX_PATH] = {};
             const size_t suffix               = path.Length() - source.Length();
             if (destination.Length() + suffix >= sizeof(buffer))
+            {
                 return VFSResult<VFSPath>::Fail(VFSError::InvalidPath);
+            }
             secure_memcpy(buffer, sizeof(buffer), destination.CStr(), destination.Length());
             secure_memcpy(buffer + destination.Length(), sizeof(buffer) - destination.Length(), path.CStr() + source.Length(), suffix + 1);
             return VFSPath::Parse(buffer);
@@ -121,9 +143,13 @@ namespace Tetragrama::Panels
         {
             const auto* bounds = ZUIStateGetOrInsert(&ctx->StateStore, owner);
             if (bounds && bounds->ScreenMaxX > bounds->ScreenMinX)
+            {
                 ZUIOpenPopup(ctx, popup, bounds->ScreenMinX, bounds->ScreenMaxY);
+            }
             else
+            {
                 ZUIOpenPopup(ctx, popup);
+            }
         }
 
     } // namespace
@@ -147,10 +173,14 @@ namespace Tetragrama::Panels
         static const float kMesh[4]    = {0.55f, 0.75f, 0.90f, 1.f};    // sky blue
         static const float kDefault[4] = {0.55f, 0.55f, 0.60f, 1.f};    // gray
         if (!name)
+        {
             return {kDefault, "Other"};
+        }
         const char* dot = strrchr(name, '.');
         if (!dot)
+        {
             return {kDefault, "Other"};
+        }
         // All supported extensions fit here. Normalize once without allocating or
         // classifying unknown longer extensions from just their first few bytes.
         char   extension[16] = {};
@@ -158,35 +188,51 @@ namespace Tetragrama::Panels
         for (const char* p = dot + 1; *p; ++p)
         {
             if (length == sizeof(extension) - 1)
+            {
                 return {kDefault, "Other"};
+            }
             extension[length++] = (char) tolower((unsigned char) *p);
         }
         const std::string_view ext(extension, length);
 
         // Scripts
         if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "c" || ext == "cs" || ext == "js" || ext == "ts" || ext == "py" || ext == "lua" || ext == "rs")
+        {
             return {kScript, "Scripts"};
+        }
         if (ext == "hpp" || ext == "hxx" || ext == "h")
+        {
             return {kHeader, "Scripts"};
+        }
 
         // Shaders
         if (ext == "glsl" || ext == "vert" || ext == "frag" || ext == "comp" || ext == "hlsl" || ext == "spv")
+        {
             return {kShader, "Shaders"};
+        }
 
         if (ext == "zematerial")
+        {
             return {kShader, "Materials"};
+        }
 
         // Textures
         if (ext == "png" || ext == "psd" || ext == "pfm" || ext == "jpg" || ext == "jpeg" || ext == "bmp" || ext == "tga" || ext == "tif" || ext == "tiff" || ext == "dds" || ext == "hdr" || ext == "exr" || ext == "webp" || ext == "ktx" || ext == "ktx2" || ext == "zetextures" || ext == "zenvmap")
+        {
             return {kTexture, "Textures"};
+        }
 
         // Scenes
         if (ext == "zescene")
+        {
             return {kScene, "Scenes"};
+        }
 
         // Models
         if (ext == "zemesh" || ext == "glb" || ext == "gltf" || ext == "fbx" || ext == "obj" || ext == "dae" || ext == "usd" || ext == "usda" || ext == "usdc" || ext == "stl" || ext == "ply")
+        {
             return {kMesh, "Models"};
+        }
 
         return {kDefault, "Other"};
     }
@@ -207,13 +253,19 @@ namespace Tetragrama::Panels
         if (ZEngine::Helpers::secure_strcmp(type_filter, "All") != 0)
         {
             if (ZEngine::Helpers::secure_strcmp(type_filter, "Folders") == 0 && !e.is_dir)
+            {
                 return false;
+            }
             if (ZEngine::Helpers::secure_strcmp(type_filter, "Folders") != 0)
             {
                 if (e.is_dir)
+                {
                     return false; // folders don't match type categories
+                }
                 if (ZEngine::Helpers::secure_strcmp(TypeCategory(e.name), type_filter) != 0)
+                {
                     return false;
+                }
             }
         }
         // Search filter (case-insensitive)
@@ -229,10 +281,14 @@ namespace Tetragrama::Panels
                     ++n;
                 }
                 if (!*n)
+                {
                     match = true;
+                }
             }
             if (!match)
+            {
                 return false;
+            }
         }
         return true;
     }
@@ -247,7 +303,9 @@ namespace Tetragrama::Panels
     bool ProjectViewPanel::NavigateTo(const VFSPath& path, bool record_history)
     {
         if (!path.IsValid() || (m_history_count && path == m_current_dir))
+        {
             return false;
+        }
         if (record_history)
         {
             // Discard the forward branch. Evict the oldest visit only when full;
@@ -278,13 +336,19 @@ namespace Tetragrama::Panels
     bool ProjectViewPanel::NavigateHistory(int direction)
     {
         if ((direction != -1 && direction != 1) || !m_history_count)
+        {
             return false;
+        }
         const int next = static_cast<int>(m_history_cursor) + direction;
         if (next < 0 || next >= static_cast<int>(m_history_count))
+        {
             return false;
+        }
         auto path = VFSPath::Parse(m_history[(m_history_start + static_cast<uint32_t>(next)) % kHistoryCapacity]);
         if (path.Failed() || !NavigateTo(path.Value(), false))
+        {
             return false;
+        }
         m_history_cursor = static_cast<uint32_t>(next);
         return true;
     }
@@ -320,7 +384,9 @@ namespace Tetragrama::Panels
             m_selected_path[0] = m_last_click_path[0] = '\0';
             m_last_click_time                         = -1.f;
             if (!vfs)
+            {
                 return;
+            }
             m_grid_listing.Request(*vfs, m_current_dir);
             m_needs_refresh = false;
         }
@@ -353,7 +419,9 @@ namespace Tetragrama::Panels
         char           name[VFS_MAX_PATH]               = {};
         auto           name_at                          = [&](uint32_t i) {
             if (!i)
+            {
                 secure_strcpy(name, sizeof(name), "All");
+            }
             else
             {
                 const auto part = path.ComponentAt(i - 1);
@@ -362,13 +430,17 @@ namespace Tetragrama::Panels
         };
         auto navigate = [&](uint32_t i) {
             if (!i)
+            {
                 NavigateTo(VFSPath::Root());
+            }
             else
             {
                 const auto part   = path.ComponentAt(i - 1);
                 auto       target = VFSPath::Parse(path.CStr(), static_cast<size_t>(part.Data - path.CStr()) + part.Length);
                 if (target.Succeeded())
+                {
                     NavigateTo(target.Value());
+                }
             }
         };
         float       full_width = 0.f;
@@ -379,7 +451,9 @@ namespace Tetragrama::Panels
             const auto text      = ZUIPushStr(&ctx->FrameArena, name, static_cast<uint32_t>(secure_strlen(name)));
             float      extent[2] = {};
             if (font && font->Glyphs)
+            {
                 ZUIMeasureText(font, text.Ptr, text.Len, extent);
+            }
             measured[i]  = extent[0];
             full_width  += extent[0];
         }
@@ -396,10 +470,14 @@ namespace Tetragrama::Panels
             const auto hash = ZUIHashStr(key, static_cast<uint32_t>(secure_strlen(key)));
             auto*      box  = ZUILabelEllipsized(ctx, text, available, !link || ctx->HotKey == hash ? kText : kSecondary, ZUIFontSize::Body, key);
             if (link)
+            {
                 box->Flags = box->Flags | ZUI_Clickable | ZUI_KeyboardActivate;
+            }
             const auto sig = link ? ZUISignalFromBox(ctx, box) : ZUISignal{};
             if (link)
+            {
                 ZUISetTooltip(ctx, sig, text);
+            }
             used += box->Size[0].Value;
             return sig;
         };
@@ -417,19 +495,25 @@ namespace Tetragrama::Panels
                     sep();
                     const auto sig = draw(ZUI_GLYPH_ELLIPSIS, "##pv_bc_more", fmaxf(width - used, 0.f), true);
                     if (sig.Flags & ZUI_SignalClicked)
+                    {
                         OpenBelow(ctx, "##pv_bc_menu", sig.Key);
+                    }
                 }
                 more = true;
                 continue;
             }
             if (i)
+            {
                 sep();
+            }
             name_at(i);
             char key[32] = {};
             snprintf(key, sizeof(key), "##pv_bc_%u", i);
             const auto sig = draw(name, key, i == count - 1 ? fmaxf(width - used, 0.f) : measured[i], i != count - 1);
             if (sig.Flags & ZUI_SignalClicked)
+            {
                 navigate(i);
+            }
         }
         ZUIEndRow(ctx);
         if (more && ZUIBeginPopup(ctx, "##pv_bc_menu"))
@@ -440,7 +524,9 @@ namespace Tetragrama::Panels
                 char key[32] = {};
                 snprintf(key, sizeof(key), "##pv_bcm_%u", i);
                 if (ZUIMenuItem(ctx, name, true, key))
+                {
                     navigate(i);
+                }
             }
             ZUIEndPopup(ctx);
         }
@@ -457,7 +543,9 @@ namespace Tetragrama::Panels
         const auto add                     = ZUIEditorControl(ctx, "##pv_add", ZUIIcon::Plus, "Add", true, true, nullptr, false, true);
         fixed_width                       += ControlWidth(bar->LastChild);
         if (add.Flags & ZUI_SignalClicked)
+        {
             OpenBelow(ctx, "##pv_add_menu", add.Key);
+        }
         const auto import_sig  = ZUIEditorControl(ctx, "##pv_import", ZUIIcon::Upload, "Import", false);
         fixed_width           += ControlWidth(bar->LastChild);
         if (import_sig.Flags & ZUI_SignalClicked)
@@ -485,9 +573,13 @@ namespace Tetragrama::Panels
             return (sig.Flags & ZUI_SignalClicked) != 0;
         };
         if (arrow("##pv_back", ZUIIcon::ChevronLeft, m_history_cursor > 0, "Back"))
+        {
             NavigateHistory(-1);
+        }
         if (arrow("##pv_forward", ZUIIcon::ChevronRight, m_history_cursor + 1 < m_history_count, "Forward"))
+        {
             NavigateHistory(1);
+        }
         ZUIIconBox(ctx, ZUIIcon::Folder, 14.f, kSecondary);
         DrawBreadcrumb(ctx, fmaxf(width - fixed_width, 0.f));
 
@@ -511,14 +603,18 @@ namespace Tetragrama::Panels
     void ProjectViewPanel::DrawSourcesTree(ZUIContext* ctx, IVFSContext* vfs)
     {
         if (!vfs)
+        {
             return;
+        }
 
         m_folder_tree.UpdateSearch(*vfs, m_folder_search);
         const bool searching = m_folder_search[0] != '\0';
         uint32_t*  stk       = ZPushArray<uint32_t>(&ctx->FrameArena, FolderTreeCache::Capacity);
         uint32_t   sp        = 0;
         for (uint32_t i = m_folder_tree.Nodes[0].LastChild; i != FolderTreeCache::None; i = m_folder_tree.Nodes[i].PrevSibling)
+        {
             stk[sp++] = i;
+        }
         const auto* scroll         = ZUIStateGetOrInsert(&ctx->StateStore, ZUIHashStr("##pv_src_scroll", 15));
         const float scroll_y       = scroll ? scroll->ScrollY : 0.f;
         const float height         = scroll && scroll->ScreenMaxY > scroll->ScreenMinY ? scroll->ScreenMaxY - scroll->ScreenMinY : (float) ctx->ScreenH;
@@ -535,7 +631,9 @@ namespace Tetragrama::Panels
             const uint32_t index = stk[--sp];
             const auto&    e     = m_folder_tree.Nodes[index];
             if (searching && !e.Visible)
+            {
                 continue;
+            }
             has_match             = true;
             const char* name      = e.Path + e.NameOffset;
             uint64_t    key       = ZUIHashStr(e.Path, (uint32_t) ZEngine::Helpers::secure_strlen(e.Path));
@@ -548,7 +646,9 @@ namespace Tetragrama::Panels
             const bool  draw_row  = row_y + 23.f >= first_y && row_y <= last_y;
             row_y                += 23.f;
             if (!draw_row)
+            {
                 skipped += 23.f;
+            }
             else
             {
                 if (skipped > 0.f)
@@ -577,7 +677,9 @@ namespace Tetragrama::Panels
                 chev->Size[1] = ZPx(9.f);
                 chev->IconId  = (uint16_t) (is_open ? ZUIIcon::ChevronDown : ZUIIcon::ChevronRight);
                 for (int c = 0; c < 4; ++c)
+                {
                     chev->TextColor[c] = ctx->Theme.TextDim[c];
+                }
                 ZUIPopBox(ctx);
                 ZUIIconBox(ctx, (is_open || is_sel) ? ZUIIcon::FolderOpen : ZUIIcon::Folder, 13.f, is_sel ? kSelectedText : kSecondary);
                 snprintf(chk, sizeof(chk), "##stname_%llu", (unsigned long long) key);
@@ -588,11 +690,17 @@ namespace Tetragrama::Panels
                 const float chevron_x       = row_state->ScreenMinX + col->Padding[0];
                 const bool  chevron_clicked = (sig.Flags & ZUI_SignalClicked) && ctx->MousePos[0] >= chevron_x && ctx->MousePos[0] <= chevron_x + 9.f;
                 if (!searching && chevron_clicked)
+                {
                     is_open = !is_open;
+                }
                 if (ps && !searching)
+                {
                     ps->UserData = is_open ? 1.f : 0.f;
+                }
                 if (chevron_clicked)
+                {
                     sig.Flags &= ~(uint32_t) ZUI_SignalClicked;
+                }
 
                 if (sig.Flags & ZUI_SignalClicked)
                 {
@@ -610,7 +718,9 @@ namespace Tetragrama::Panels
                 {
                     const auto path = VFSPath::Parse(e.Path);
                     if (path.Succeeded())
+                    {
                         DrawItemMenu(ctx, path.Value(), true);
+                    }
                     ZUIEndPopup(ctx);
                 }
             }
@@ -625,15 +735,23 @@ namespace Tetragrama::Panels
                     --listing_budget;
                 }
                 for (uint32_t i = e.LastChild; i != FolderTreeCache::None; i = m_folder_tree.Nodes[i].PrevSibling)
+                {
                     stk[sp++] = i;
+                }
             }
         }
         if (skipped > 0.f)
+        {
             ZUISpacer(ctx, skipped);
+        }
         if (m_folder_tree.Searching())
+        {
             DrawTreeNote(ctx, "##pv_src_searching", "Searching folders...", kSecondary);
+        }
         else if (!searching && !m_folder_tree.Nodes[0].Loaded)
+        {
             DrawTreeNote(ctx, "##pv_src_loading", "Loading folders...", kSecondary);
+        }
         else if (searching && !has_match && !m_folder_tree.Incomplete)
         {
             char message[sizeof(m_folder_search) + 32] = {};
@@ -645,7 +763,9 @@ namespace Tetragrama::Panels
             constexpr float warning[4] = ZUI_TOKEN(Tokens::AccentOrange);
             DrawTreeNote(ctx, "##pv_src_incomplete", "Folder index incomplete; refresh to retry.", warning);
             if (ZUIButton(ctx, "Retry folders##pv_src_retry", ZPx(180.f), ZPx(Metrics::HeightControl), ZUIButtonKind::Secondary).Flags & ZUI_SignalClicked)
+            {
                 RequestRefresh();
+            }
         }
     }
 
@@ -660,7 +780,9 @@ namespace Tetragrama::Panels
         if (open)
         {
             for (float& padding : ctx->Current->Padding)
+            {
                 padding = Metrics::Space4 + ctx->Current->BorderThickness;
+            }
             for (const char* category : kCategories)
             {
                 const bool active = (ZEngine::Helpers::secure_strcmp(m_type_filter, category) == 0);
@@ -687,13 +809,17 @@ namespace Tetragrama::Panels
             secure_memcpy(icon->TextColor, sizeof(icon->TextColor), kSecondary, sizeof(icon->TextColor));
         }
         if (sig.Flags & ZUI_SignalClicked)
+        {
             OpenBelow(ctx, "##pv_filter_menu", sig.Key);
+        }
     }
 
     void ProjectViewPanel::HandleShortcuts(ZUIContext* ctx, const ZUIBox* root)
     {
         if ((!ctx->F2Pressed && !ctx->DeletePressed) || !ctx->FocusKey || ctx->Disabled || ctx->TextInputActive || ctx->DragSourceKey || ctx->CtrlDown || ctx->AltDown || ctx->ShiftDown || ctx->PopupStackSize || ctx->PendingPopupKey || ctx->ModalBox || m_modal != Modal::None || !m_selected_path[0])
+        {
             return;
+        }
 
         // Do not rely on the preferred tab scope, which can outlive focus after
         // clicking elsewhere. Only a currently built browser control may own it.
@@ -706,24 +832,34 @@ namespace Tetragrama::Panels
                 break;
             }
             if (box->FirstChild)
+            {
                 box = box->FirstChild;
+            }
             else
             {
                 while (box != root && !box->NextSib)
+                {
                     box = box->Parent;
+                }
                 box = box == root ? nullptr : box->NextSib;
             }
         }
         if (!owns_focus)
+        {
             return;
+        }
         for (int i = 0; i < m_nentries; ++i)
         {
             const auto& entry = m_entries[i];
             if (secure_strcmp(m_selected_path, entry.full_path) != 0 || !PassesFilters(entry, m_search, m_type_filter))
+            {
                 continue;
+            }
             const auto path = VFSPath::Parse(entry.full_path);
             if (path.Failed() || path.Value().IsRoot())
+            {
                 return;
+            }
             OpenItemModal(ctx->F2Pressed ? Modal::RenameItem : Modal::DeleteItem, path.Value(), entry.is_dir);
             ctx->F2Pressed = ctx->DeletePressed = false;
             return;
@@ -758,18 +894,28 @@ namespace Tetragrama::Panels
         else
         {
             if (m_search[0])
+            {
                 snprintf(title, sizeof(title), "No items match " ZUI_GLYPH_LQUOTE "%s" ZUI_GLYPH_RQUOTE, m_search);
+            }
             else
+            {
                 snprintf(title, sizeof(title), "No items in %s", m_type_filter);
+            }
             if (secure_strcmp(m_type_filter, "All") != 0)
+            {
                 snprintf(hint, sizeof(hint), "The search covers this folder only. %s is the active filter.", m_type_filter);
+            }
             else
+            {
                 secure_strcpy(hint, sizeof(hint), "The search covers this folder only.");
+            }
         }
         ZUILabelEllipsized(ctx, title, text_width, kSecondary, ZUIFontSize::Heading, "##pv_empty_title");
         ZUILabelEllipsized(ctx, hint, fminf(380.f, text_width), kSecondary, ZUIFontSize::Small, "##pv_empty_hint");
         if (m_listing_failed && (ZUIButton(ctx, "Retry##pv_retry_listing", ZPx(96.f), ZPx(Metrics::HeightControl), ZUIButtonKind::Secondary).Flags & ZUI_SignalClicked))
+        {
             RequestRefresh();
+        }
         if (m_listing_valid && filtered && (ZUIButton(ctx, "Clear filters##pv_clear_filters", ZPx(96.f), ZPx(Metrics::HeightControl), ZUIButtonKind::Secondary).Flags & ZUI_SignalClicked))
         {
             m_search[0] = m_selected_path[0] = m_last_click_path[0] = '\0';
@@ -840,8 +986,12 @@ namespace Tetragrama::Panels
                 snprintf(key, sizeof(key), "##pvc_%d", i);
                 const auto hash = ZUIHashStr(key, static_cast<uint32_t>(secure_strlen(key)));
                 for (auto* state : {&ctx->HotKey, &ctx->ActiveKey, &ctx->FocusKey, &ctx->SavedFocusKey})
+                {
                     if (*state == hash)
+                    {
                         *state = 0;
+                    }
+                }
                 if (ctx->TooltipHoverKey == hash)
                 {
                     ctx->TooltipHoverKey  = 0;
@@ -857,13 +1007,17 @@ namespace Tetragrama::Panels
                 snprintf(key, sizeof(key), "##pvgctx_%d", i);
                 const auto popup_hash = ZUIHashStr(key, static_cast<uint32_t>(secure_strlen(key)));
                 if (ctx->PendingPopupKey == popup_hash)
+                {
                     ctx->PendingPopupKey = 0;
+                }
                 for (uint32_t popup = 0; popup < ctx->PopupStackSize; ++popup)
+                {
                     if (ctx->PopupStack[popup].Key == popup_hash)
                     {
                         ctx->PopupStackSize = popup;
                         break;
                     }
+                }
             }
             m_reset_grid_input = false;
         }
@@ -873,12 +1027,16 @@ namespace Tetragrama::Panels
         int      nvis             = 0;
         bool     selected_visible = false;
         for (int i = 0; i < m_nentries; ++i)
+        {
             if (PassesFilters(m_entries[i], m_search, m_type_filter))
             {
                 vis[nvis++] = static_cast<uint16_t>(i);
                 if (!selected_visible && m_selected_path[0])
+                {
                     selected_visible = secure_strcmp(m_selected_path, m_entries[i].full_path) == 0;
+                }
             }
+        }
         if (!selected_visible && m_selected_path[0])
         {
             m_selected_path[0] = m_last_click_path[0] = '\0';
@@ -888,7 +1046,9 @@ namespace Tetragrama::Panels
         if (m_reset_grid_scroll)
         {
             if (auto* scroll = ZUIStateGetOrInsert(&ctx->StateStore, ZUIHashStr("##pv_grid_scroll", 16)))
+            {
                 scroll->ScrollY = scroll->ScrollYTarget = 0.f;
+            }
             m_reset_grid_scroll = false;
         }
         ZUIBox* grid_scroll    = ZUIBeginScrollRegion(ctx, "##pv_grid_scroll", ZFill(), ZFill());
@@ -911,9 +1071,13 @@ namespace Tetragrama::Panels
         ZENGINE_PROFILE_VALUE("ThumbnailProfile.BuiltCards", std::max(0, std::min(nvis, last_row * col_count) - first_row * col_count));
         ZENGINE_PROFILE_VALUE("ThumbnailProfile.ScrollY", scroll_y);
         if (nvis)
+        {
             ZUISpacer(ctx, kTop);
+        }
         if (first_row)
+        {
             ZUISpacer(ctx, first_row * kPitchY);
+        }
 
         // HOT PATH — O(entries) filtering, O(visible tiles) boxes, no heap.
         // One overscan row on each side avoids gaps during smooth scrolling.
@@ -928,7 +1092,9 @@ namespace Tetragrama::Panels
             {
                 int ei = r * col_count + c;
                 if (ei >= nvis)
+                {
                     break;
+                }
                 else
                 {
                     const int    entry_index = vis[ei];
@@ -978,7 +1144,9 @@ namespace Tetragrama::Panels
                         kind                = "Script";
                         const float blue[4] = ZUI_TOKEN(ZEngine::UI::Tokens::AccentBlue);
                         for (int k = 0; k < 4; ++k)
+                        {
                             strip[k] = blue[k];
+                        }
                     }
                     else if (ZEngine::Helpers::secure_strcmp(category, "Materials") == 0 || ZEngine::Helpers::secure_strcmp(category, "Shaders") == 0)
                     {
@@ -986,7 +1154,9 @@ namespace Tetragrama::Panels
                         kind                 = ZEngine::Helpers::secure_strcmp(category, "Materials") == 0 ? "Material" : "Shader";
                         const float green[4] = ZUI_TOKEN(ZEngine::UI::Tokens::AccentGreen);
                         for (int k = 0; k < 4; ++k)
+                        {
                             strip[k] = green[k];
+                        }
                     }
 
                     bool                                     fully_transparent = false;
@@ -1081,7 +1251,9 @@ namespace Tetragrama::Panels
                         ZUISetTooltip(ctx, card_sig, explanation);
                     }
                     else
+                    {
                         ZUISetTooltip(ctx, card_sig, e.name);
+                    }
 
                     // Single-click → select
                     if (card_sig.Flags & ZUI_SignalClicked)
@@ -1107,7 +1279,9 @@ namespace Tetragrama::Panels
 
                     // Drag source for files
                     if (!e.is_dir)
+                    {
                         ZUIBeginDragSource(ctx, card, e.full_path, (uint32_t) ZEngine::Helpers::secure_strlen(e.full_path), ZUIDragPayloadKind::VFSPath);
+                    }
 
                     // Right-click context menu — unique key per cached entry, so
                     // opening one card's menu doesn't also open every other card's.
@@ -1121,7 +1295,9 @@ namespace Tetragrama::Panels
 
                         const auto path = VFSPath::Parse(e.full_path);
                         if (path.Succeeded())
+                        {
                             DrawItemMenu(ctx, path.Value(), e.is_dir);
+                        }
                         ZUIEndPopup(ctx);
                     }
                 }
@@ -1132,11 +1308,17 @@ namespace Tetragrama::Panels
         }
 
         if (last_row < row_count)
+        {
             ZUISpacer(ctx, (row_count - last_row) * kPitchY);
+        }
         if (nvis)
+        {
             ZUISpacer(ctx, kBottom);
+        }
         else if (m_listing_valid || m_listing_failed || m_grid_listing.GetStatus() == DirectoryListing::Status::Loading)
+        {
             DrawEmptyState(ctx, pw);
+        }
         ZUIEndScrollRegion(ctx);
 
         // Right-click on empty grid space → New File / New Folder. Cards sit deeper
@@ -1158,17 +1340,25 @@ namespace Tetragrama::Panels
         m_modal_error[0] = '\0';
         m_modal_opened = m_modal_input_pending = false;
         if (modal == Modal::CreateFile || modal == Modal::CreateFolder)
+        {
             secure_strcpy(m_modal_buf, sizeof(m_modal_buf), modal == Modal::CreateFile ? "NewFile.txt" : "NewFolder");
+        }
         else
+        {
             target.CopyFilename(m_modal_buf, sizeof(m_modal_buf));
+        }
     }
 
     void ProjectViewPanel::DrawCreateMenu(ZUIContext* ctx, const VFSPath& parent)
     {
         if (ZUIMenuItemEx(ctx, "New File", nullptr, false, true, static_cast<int>(ZUIIcon::Plus)))
+        {
             OpenItemModal(Modal::CreateFile, parent, false);
+        }
         if (ZUIMenuItemEx(ctx, "New Folder", nullptr, false, true, static_cast<int>(ZUIIcon::Folder)))
+        {
             OpenItemModal(Modal::CreateFolder, parent, true);
+        }
     }
 
     void ProjectViewPanel::DrawItemMenu(ZUIContext* ctx, const VFSPath& target, bool is_dir)
@@ -1176,15 +1366,23 @@ namespace Tetragrama::Panels
         if (is_dir)
         {
             if (ZUIMenuItemEx(ctx, "Open", nullptr))
+            {
                 NavigateTo(target);
+            }
             if (ZUIMenuItemEx(ctx, "New Folder", nullptr, false, true, static_cast<int>(ZUIIcon::Folder)))
+            {
                 OpenItemModal(Modal::CreateFolder, target, true);
+            }
             ZUISeparator(ctx);
         }
         if (ZUIMenuItemEx(ctx, "Rename", "F2"))
+        {
             OpenItemModal(Modal::RenameItem, target, is_dir);
+        }
         if (ZUIMenuItemEx(ctx, "Delete", "Del", false, true, static_cast<int>(ZUIIcon::X)))
+        {
             OpenItemModal(Modal::DeleteItem, target, is_dir);
+        }
     }
 
     void ProjectViewPanel::UpdateNavigationAfterMutation(const VFSPath& source, const VFSPath* destination)
@@ -1204,21 +1402,29 @@ namespace Tetragrama::Panels
         {
             const auto path = VFSPath::Parse(m_history[(m_history_start + i) % kHistoryCapacity]);
             if (path.Failed())
+            {
                 continue;
+            }
             auto updated = path;
             if (source.IsPrefixOf(path.Value()))
             {
                 if (!destination)
+                {
                     continue;
+                }
                 updated = RebasePath(path.Value(), source, *destination);
                 if (updated.Failed())
+                {
                     continue;
+                }
             }
             auto& slot = m_history[(m_history_start + kept) % kHistoryCapacity];
             // The source may be this same slot; copy from the parsed value instead.
             secure_memcpy(slot, sizeof(slot), updated.Value().CStr(), updated.Value().Length() + 1);
             if (i <= m_history_cursor)
+            {
                 cursor = kept;
+            }
             ++kept;
         }
         m_history_count  = kept;
@@ -1240,7 +1446,9 @@ namespace Tetragrama::Panels
             return false;
         };
         if (!vfs)
+        {
             return fail("Filesystem unavailable; try again");
+        }
         const auto* editor = m_layer && m_layer->CurrentApp ? static_cast<const Tetragrama::Editor*>(m_layer->CurrentApp) : nullptr;
         if (editor && !editor->SourceMutationsAllowed())
         {
@@ -1248,33 +1456,51 @@ namespace Tetragrama::Panels
         }
         const bool creating = m_modal == Modal::CreateFile || m_modal == Modal::CreateFolder;
         if (m_modal == Modal::None || !m_modal_target.IsValid() || (!creating && m_modal_target.IsRoot()))
+        {
             return fail("This target cannot be changed");
+        }
         const auto source_stat = vfs->Stat(m_modal_target);
         if (source_stat.Failed())
+        {
             return fail("Target unavailable; refresh and try again");
+        }
         if (source_stat.Value().IsDirectory != (creating || m_modal_is_dir))
+        {
             return fail("Target changed; refresh and try again");
+        }
 
         VFSResult<void> result      = VFSResult<void>::Fail(VFSError::Unsupported);
         VFSPath         destination = {};
         if (m_modal == Modal::DeleteItem)
+        {
             result = m_modal_is_dir ? vfs->RemoveAll(m_modal_target) : vfs->Remove(m_modal_target);
+        }
         else
         {
             if (const auto* error = NameError(m_modal_buf))
+            {
                 return fail(error);
+            }
             const auto parent = creating ? m_modal_target : m_modal_target.Parent();
             const auto path   = parent.Append(m_modal_buf);
             if (path.Failed() || path.Value().Parent() != parent)
+            {
                 return fail("Name or path is too long");
+            }
             destination = path.Value();
             if (!creating && destination == m_modal_target)
+            {
                 return true; // Unchanged name is a successful no-op, not a replace.
+            }
             const auto existing = vfs->Stat(destination);
             if (existing.Succeeded())
+            {
                 return fail("A file or folder with this name already exists");
+            }
             if (existing.Error() != VFSError::NotFound)
+            {
                 return fail("Cannot check this name; check permissions");
+            }
             if (m_modal == Modal::CreateFile)
             {
                 auto opened = vfs->Open(destination, VFSOpenFlags::Write | VFSOpenFlags::Create | VFSOpenFlags::Exclusive);
@@ -1285,23 +1511,35 @@ namespace Tetragrama::Panels
                     vfs->Close(opened.Value());
                 }
                 else
+                {
                     result = VFSResult<void>::Fail(opened.Error());
+                }
             }
             else if (m_modal == Modal::CreateFolder)
+            {
                 result = vfs->CreateDirExclusive(destination);
+            }
             else if (m_modal == Modal::RenameItem)
+            {
                 result = vfs->RenameNoReplace(m_modal_target, destination);
+            }
         }
         if (result.Failed())
         {
             if (result.Error() == VFSError::AlreadyExists)
+            {
                 return fail("A file or folder with this name already exists");
+            }
             if (result.Error() == VFSError::Unsupported)
+            {
                 return fail("This filesystem does not support the operation");
+            }
             return fail(m_modal == Modal::DeleteItem ? "Delete failed " ZUI_GLYPH_EMDASH " check permissions" : m_modal == Modal::RenameItem ? "Rename failed " ZUI_GLYPH_EMDASH " check permissions or name conflict" : "Operation failed " ZUI_GLYPH_EMDASH " check name or permissions");
         }
         if (!creating)
+        {
             UpdateNavigationAfterMutation(m_modal_target, m_modal == Modal::RenameItem ? &destination : nullptr);
+        }
         RequestRefresh();
         return true;
     }
@@ -1310,7 +1548,9 @@ namespace Tetragrama::Panels
     void ProjectViewPanel::DrawModals(ZUIContext* ctx, IVFSContext* vfs)
     {
         if (m_modal == Modal::None)
+        {
             return;
+        }
         constexpr float width       = 288.f;
         constexpr float padding     = Metrics::Space16 + 1.f; // Inside border.
         constexpr float inner_width = width - 2.f * padding;
@@ -1347,9 +1587,13 @@ namespace Tetragrama::Panels
         ZUIBoxSetColorArr(popup, panel_color);
         ZUIBoxSetCornerRadius(popup, Metrics::Radius6);
         for (float& value : popup->Padding)
+        {
             value = padding;
+        }
         for (int c = 0; c < 4; ++c)
+        {
             popup->BorderColor[c] = kStrong[c];
+        }
 
         const bool     deleting     = m_modal == Modal::DeleteItem;
         const char*    action       = deleting ? "Delete##pvd" : m_modal == Modal::RenameItem ? "Rename##pvr" : "Create##pvc";
@@ -1372,7 +1616,9 @@ namespace Tetragrama::Panels
             snprintf(title, sizeof(title), "Delete " ZUI_GLYPH_LQUOTE "%s" ZUI_GLYPH_RQUOTE "?", name);
         }
         else
+        {
             secure_strcpy(title, sizeof(title), m_modal == Modal::RenameItem ? "Rename" : m_modal == Modal::CreateFile ? "New File" : "New Folder");
+        }
         ZUILabelEllipsized(ctx, title, inner_width, kText, ZUIFontSize::Heading, "##pv_modal_title");
 
         ZUIBox* field = nullptr;
@@ -1382,13 +1628,17 @@ namespace Tetragrama::Panels
             body->Gap  = 0.f;
             ZUILabelTight(ctx, m_modal_is_dir ? "This folder and everything in it will be deleted." : "This file will be deleted. This cannot be undone.", kSecondary, ZUIFontSize::Body, "##pv_modal_body_1");
             if (m_modal_is_dir)
+            {
                 ZUILabelTight(ctx, "This cannot be undone.", kSecondary, ZUIFontSize::Body, "##pv_modal_body_2");
+            }
             ZUIEndColumn(ctx);
         }
         else
         {
             if (ZUITextField(ctx, "##pv_mi", m_modal_buf, sizeof(m_modal_buf), inner_width))
+            {
                 m_modal_error[0] = '\0';
+            }
             field          = content->LastChild;
             field->Size[1] = ZPx(Metrics::HeightField);
             if (m_modal_input_pending)
@@ -1414,7 +1664,9 @@ namespace Tetragrama::Panels
             {
                 field->Flags = field->Flags | ZUI_CustomFocusBorder;
                 for (int c = 0; c < 4; ++c)
+                {
                     field->BorderColor[c] = error[c];
+                }
             }
             ZUILabelEllipsized(ctx, m_modal_error, inner_width, error, ZUIFontSize::Small, "##pv_modal_error");
         }
@@ -1424,10 +1676,14 @@ namespace Tetragrama::Panels
         const bool cancel     = (ZUIButton(ctx, cancel_key, ZPx(84.f), ZPx(Metrics::HeightControl), ZUIButtonKind::Secondary).Flags & ZUI_SignalClicked) != 0;
         const bool can_submit = deleting || m_modal_buf[0];
         if (!can_submit)
+        {
             ZUIBeginDisabled(ctx);
+        }
         const bool clicked = (ZUIButton(ctx, action, ZPx(84.f), ZPx(Metrics::HeightControl), ZUIButtonKind::Primary).Flags & ZUI_SignalClicked) != 0;
         if (!can_submit)
+        {
             ZUIEndDisabled(ctx);
+        }
         const bool confirm = can_submit && ctx->EnterPressed && ctx->FocusKey != ZUIHashStr(cancel_key, sizeof(cancel_key) - 1) && !ctx->CtrlDown && !ctx->AltDown && !ctx->ShiftDown;
         ZUIEndRow(ctx);
 
@@ -1447,7 +1703,9 @@ namespace Tetragrama::Panels
             {
                 child_height = 0.f;
                 for (const auto* line = child->FirstChild; line; line = line->NextSib)
+                {
                     child_height += line->Size[1].Value;
+                }
             }
             height += child_height;
             ++count;
@@ -1470,9 +1728,13 @@ namespace Tetragrama::Panels
         const bool has_selection                = m_selected_path[0] != '\0';
         char       count[64]                    = {};
         if (m_truncated)
+        {
             snprintf(count, sizeof(count), "%d+ items%s", kMaxEntries, has_selection ? " (1 selected)" : "");
+        }
         else
+        {
             snprintf(count, sizeof(count), "%d item%s%s", visible_count, visible_count == 1 ? "" : "s", has_selection ? " (1 selected)" : "");
+        }
         const auto* count_label = ZUILabelTight(ctx, count, m_truncated ? orange : kSecondary, ZUIFontSize::Small, "##pv_status_count");
         auto*       fill        = ZUIPushBox(ctx, "##pv_st_fill", 12, ZUI_None);
         fill->Size[0]           = ZFill();
@@ -1485,7 +1747,9 @@ namespace Tetragrama::Panels
             constexpr char caption[] = "Thumbnail size";
             float          extent[2] = {};
             if (const auto* font = ctx->GetFont(ZUIFontSize::Small); font && font->Glyphs)
+            {
                 ZUIMeasureText(font, caption, sizeof(caption) - 1, extent);
+            }
             const float available = std::isfinite(width) ? fmaxf(width - 2.f * Metrics::Space12 - 5.f * Metrics::Space10 - count_label->Size[0].Value - 12.f - extent[0] - 56.f, 0.f) : 0.f;
             ZUILabelEllipsized(ctx, m_selected_path, available, kSecondary, ZUIFontSize::Small, "##pv_status_path");
         }
@@ -1546,7 +1810,9 @@ namespace Tetragrama::Panels
             {
                 auto* scroll = ZUIStateGetOrInsert(&ctx->StateStore, ZUIHashStr("##pv_src_scroll", 15));
                 if (scroll)
+                {
                     scroll->ScrollY = scroll->ScrollYTarget = 0.f;
+                }
             }
             ZUIEndRow(ctx);
 
@@ -1576,7 +1842,9 @@ namespace Tetragrama::Panels
             }
 
             if (vfs)
+            {
                 DrawSourcesTree(ctx, vfs);
+            }
 
             ZUIEndScrollRegion(ctx);
             ZUIEndColumn(ctx);
@@ -1608,7 +1876,9 @@ namespace Tetragrama::Panels
             m_current_dir.CopyFilename(folder, sizeof(folder));
             snprintf(placeholder, sizeof(placeholder), "Search %s", m_current_dir.IsRoot() ? "Content" : folder);
             if (ZUISearchBox(ctx, "##pv_search", m_search, sizeof(m_search), placeholder, ZFill(), true))
+            {
                 m_reset_grid_scroll = true;
+            }
             ZUIEndRow(ctx);
             DrawFilters(ctx);
 

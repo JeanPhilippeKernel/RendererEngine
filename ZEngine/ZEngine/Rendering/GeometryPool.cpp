@@ -41,9 +41,13 @@ namespace ZEngine::Rendering
                 // Unlink and return the matched node.
                 GeometryPool::FreeNode* next       = cur->Next;
                 if (prev)
+                {
                     prev->Next = next;
+                }
                 else
+                {
                     head = next;
+                }
                 pool.Free(cur);
 
                 if (rem_size > 0)
@@ -55,9 +59,13 @@ namespace ZEngine::Rendering
                     rem->Size   = rem_size;
                     rem->Next   = next;
                     if (prev)
+                    {
                         prev->Next = rem;
+                    }
                     else
+                    {
                         head = rem;
+                    }
                 }
                 return true;
             }
@@ -86,9 +94,13 @@ namespace ZEngine::Rendering
 
         node->Next = cur;
         if (prev)
+        {
             prev->Next = node;
+        }
         else
+        {
             head = node;
+        }
 
         // Merge with the next node if adjacent.
         if (node->Next && node->Offset + node->Size == node->Next->Offset)
@@ -133,7 +145,9 @@ namespace ZEngine::Rendering
         if (!vtx_from_free)
         {
             if (VtxCursor + vtx_bytes > VtxCapacity)
+            {
                 return false;
+            }
             vtx_offset  = VtxCursor;
             VtxCursor  += vtx_bytes;
         }
@@ -143,9 +157,13 @@ namespace ZEngine::Rendering
             if (IdxCursor + idx_bytes > IdxCapacity)
             {
                 if (!vtx_from_free)
+                {
                     VtxCursor -= vtx_bytes;
+                }
                 else
+                {
                     InsertAndMerge(FreeVtxHead, FreeNodePool, vtx_offset, vtx_bytes);
+                }
                 return false;
             }
             idx_offset  = IdxCursor;
@@ -178,15 +196,21 @@ namespace ZEngine::Rendering
     {
         VkDeviceSize total_capacity = VtxCapacity + IdxCapacity;
         if (total_capacity == 0)
+        {
             return 0.f;
+        }
 
         VkDeviceSize free_vtx = 0;
         for (const FreeNode* n = FreeVtxHead; n; n = n->Next)
+        {
             free_vtx += n->Size;
+        }
 
         VkDeviceSize free_idx = 0;
         for (const FreeNode* n = FreeIdxHead; n; n = n->Next)
+        {
             free_idx += n->Size;
+        }
 
         return static_cast<float>(free_vtx + free_idx) / static_cast<float>(total_capacity);
     }

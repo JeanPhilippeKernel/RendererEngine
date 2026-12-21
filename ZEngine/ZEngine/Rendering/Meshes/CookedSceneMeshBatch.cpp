@@ -33,10 +33,14 @@ namespace ZEngine::Rendering::Meshes
         }
         static_assert(alignof(uuids::uuid) <= alignof(std::max_align_t));
         if (meshes.size() > std::numeric_limits<size_t>::max() / sizeof(uuids::uuid))
+        {
             return false;
+        }
         auto* copy = meshes.empty() ? nullptr : static_cast<uuids::uuid*>(route.Allocate(meshes.size() * sizeof(uuids::uuid)));
         if (!meshes.empty() && !copy)
+        {
             return false;
+        }
         if (copy)
         {
             std::uninitialized_copy(meshes.begin(), meshes.end(), copy);
@@ -69,7 +73,9 @@ namespace ZEngine::Rendering::Meshes
     void CookedSceneMeshBatch::Cancel() noexcept
     {
         if (m_state != State::Pending)
+        {
             return;
+        }
         m_after_drain = State::Cancelled;
         if (m_upload.Serial)
         {
@@ -95,7 +101,9 @@ namespace ZEngine::Rendering::Meshes
             return m_state;
         }
         if (m_state != State::Pending)
+        {
             return m_state;
+        }
         Managers::CookedCpuClosureCache::Result               assets = {};
         RenderResourceManager::SceneResourcePreparationResult scene  = {};
         if (!m_lease.Poll(&assets) || assets.StateValue != Managers::CookedCpuClosureCache::State::Ready || !assets.Assets || !m_manager->PollSceneResourcePreparation(m_scene, &scene) || !scene.Cooked || scene.State != RenderResourceManager::SceneResourcePreparationState::Preparing)
@@ -107,7 +115,9 @@ namespace ZEngine::Rendering::Meshes
         {
             const auto result = m_manager->PollCookedMeshUpload(m_upload);
             if (result.State == RenderResourceManager::CookedMeshUploadState::Pending)
+            {
                 return m_state;
+            }
             if (result.State != RenderResourceManager::CookedMeshUploadState::Ready)
             {
                 Fail();
@@ -126,7 +136,9 @@ namespace ZEngine::Rendering::Meshes
                 return m_state;
             }
             if (++m_cursor == m_count)
+            {
                 m_state = State::Ready;
+            }
             return m_state;
         }
         switch (m_staging.State())
@@ -136,18 +148,24 @@ namespace ZEngine::Rendering::Meshes
                 Managers::CookedCpuClosureCache::Lease retained = {};
                 const Cook::CookAssetIdentity          identity = {Cook::CookAssetKind::Mesh, m_meshes[m_cursor]};
                 if (!m_lease.Retain(&retained) || !m_staging.Capture(std::move(retained), identity) || !m_staging.Prepare(*m_manager))
+                {
                     Fail();
+                }
                 break;
             }
             case CookedMeshStaging::Phase::Staging:
                 if (!m_staging.StageOne())
+                {
                     Fail();
+                }
                 break;
             case CookedMeshStaging::Phase::Staged:
             {
                 const auto admission = m_manager->RecordCookedMeshUpload(frame_index, m_staging, *m_metadata, &m_upload);
                 if (admission == RenderResourceManager::CookedMeshAdmission::Failed)
+                {
                     Fail();
+                }
                 break;
             }
             default:
@@ -174,7 +192,9 @@ namespace ZEngine::Rendering::Meshes
     bool CookedSceneMeshBatch::Reset() noexcept
     {
         if (m_upload.Serial)
+        {
             return false;
+        }
         m_staging.Reset();
         if (m_meshes)
         {

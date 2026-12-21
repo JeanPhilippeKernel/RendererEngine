@@ -19,7 +19,9 @@ namespace ZEngine::Rendering::Materials
             for (uint32_t request_index = 0; request_index < request_count; ++request_index)
             {
                 if (requests[request_index].Template == candidate.Template && requests[request_index].Variant == candidate.Variant)
+                {
                     return true;
+                }
             }
             return false;
         }
@@ -29,7 +31,9 @@ namespace ZEngine::Rendering::Materials
     {
         m_maximum_inline_parameter_bytes = maximum_push_constant_bytes < kMaxMaterialInlineParameterBytes ? maximum_push_constant_bytes : kMaxMaterialInlineParameterBytes;
         for (uint32_t context_index = 0; context_index < static_cast<uint32_t>(PassContext::COUNT); ++context_index)
+        {
             m_recipes[context_index] = {};
+        }
     }
 
     uint32_t MaterialSystem::GetMaximumInlineParameterBytes() const
@@ -40,10 +44,14 @@ namespace ZEngine::Rendering::Materials
     bool MaterialSystem::CreateInstance(const MaterialTemplate* material_template, MaterialPermutationMask active_permutations, const void* inline_parameters, uint32_t inline_parameter_byte_count, uint32_t external_parameter_index, MaterialInstance* out_instance) const
     {
         if (!out_instance || !material_template)
+        {
             return false;
+        }
 
         if (material_template->PushConstantSize <= m_maximum_inline_parameter_bytes)
+        {
             return out_instance->InitializeInline(material_template, active_permutations, inline_parameters, inline_parameter_byte_count, m_maximum_inline_parameter_bytes);
+        }
 
         return out_instance->InitializeExternal(material_template, active_permutations, external_parameter_index, m_maximum_inline_parameter_bytes);
     }
@@ -63,7 +71,9 @@ namespace ZEngine::Rendering::Materials
     bool MaterialSystem::RegisterGraphicsPrewarmRecipe(PassContext context, const MaterialGraphicsPrewarmRecipe& recipe)
     {
         if (!IsPassContextValid(context) || !recipe.BuildCreateInfo)
+        {
             return false;
+        }
 
         m_recipes[static_cast<uint32_t>(context)] = recipe;
         return true;
@@ -81,13 +91,17 @@ namespace ZEngine::Rendering::Materials
         {
             const MaterialInstance& material = materials[material_index];
             if (!material.Template)
+            {
                 continue;
+            }
 
             for (uint32_t context_index = 0; context_index < contexts.size(); ++context_index)
             {
                 const PassContext context = contexts[context_index];
                 if (!IsPassContextValid(context))
+                {
                     continue;
+                }
 
                 ++result.CandidateCount;
                 const MaterialPrewarmRequest candidate = {
@@ -95,7 +109,9 @@ namespace ZEngine::Rendering::Materials
                     .Variant  = ResolveVariantKey(material, context),
                 };
                 if (IsDuplicateRequest(out_requests, request_count, candidate))
+                {
                     continue;
+                }
 
                 if (request_count == capacity)
                 {
@@ -108,7 +124,9 @@ namespace ZEngine::Rendering::Materials
         }
 
         if (out_result)
+        {
             *out_result = result;
+        }
         return request_count;
     }
 

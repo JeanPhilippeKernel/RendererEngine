@@ -41,11 +41,15 @@ namespace ZEngine::Core
 #elif defined(__APPLE__)
         uint32_t size = 0;
         if (_NSGetExecutablePath(nullptr, &size) != -1 || size == 0)
+        {
             return {};
+        }
 
         std::vector<char> buffer(size);
         if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+        {
             return {};
+        }
         return std::filesystem::path(buffer.data());
 #elif defined(__linux__)
         std::vector<char> buffer(1024);
@@ -66,10 +70,14 @@ namespace ZEngine::Core
     EngineAssetRootResolution ResolveEngineAssetRoot(const std::filesystem::path& executable_path, const std::filesystem::path& override_root)
     {
         if (!override_root.empty())
+        {
             return {.Root = NormalizePath(override_root)};
+        }
 
         if (executable_path.empty())
+        {
             return {.Diagnostic = "Unable to determine the executable path while resolving the engine asset package. Set ZENGINE_ASSET_ROOT to the ZodiacEngine directory."};
+        }
 
         return {.Root = NormalizePath(executable_path.parent_path() / kEngineAssetDirectory)};
     }
@@ -83,7 +91,9 @@ namespace ZEngine::Core
     EngineAssetRootResolution ValidateEngineAssetRoot(const std::filesystem::path& root)
     {
         if (root.empty())
+        {
             return {.Diagnostic = "Engine asset root is empty"};
+        }
 
         EngineAssetRootResolution result = {.Root = NormalizePath(root)};
         std::error_code           error;

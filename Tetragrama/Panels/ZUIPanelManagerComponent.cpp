@@ -114,7 +114,9 @@ namespace Tetragrama::Panels
             }
         }
         if (!settings_ok)
+        {
             snprintf(layout_path, sizeof(layout_path), "zui_layout.ini");
+        }
 
         Manager.SetLayoutPath(layout_path);
         // Legacy title-based layouts cannot disambiguate extension views with equal titles.

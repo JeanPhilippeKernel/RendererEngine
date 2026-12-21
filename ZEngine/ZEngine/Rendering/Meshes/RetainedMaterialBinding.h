@@ -2,6 +2,7 @@
 #include <ZEngine/Core/Hash/SHA256.h>
 #include <ZEngine/Rendering/Meshes/Mesh.h>
 #include <ZEngine/Rendering/Textures/Texture.h>
+#include <uuid.h>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -41,10 +42,12 @@ namespace ZEngine::Rendering::Meshes
         };
         const Core::Maths::Vec4f* vectors[] = {&material.AmbientColor, &material.EmissiveColor, &material.AlbedoColor, &material.SpecularColor, &material.RoughnessColor, &material.Factors};
         for (const auto* vector : vectors)
+        {
             for (uint32_t axis = 0; axis < 4; ++axis)
             {
                 append32(std::bit_cast<uint32_t>((*vector)[axis]));
             }
+        }
         const uint32_t maps[] = {material.AlbedoMap, material.EmissiveMap, material.NormalMap, material.OpacityMap, material.SpecularMap};
         for (const auto map : maps)
         {

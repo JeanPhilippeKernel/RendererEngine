@@ -15,7 +15,9 @@ namespace ZEngine::ECS
     void ActorManager::Destroy(ActorHandle handle)
     {
         if (!m_handles.IsLive(handle))
+        {
             return;
+        }
 
         Actor** ptr = m_handles.Access(handle);
         if (ptr && *ptr)
@@ -31,7 +33,9 @@ namespace ZEngine::ECS
                 actor->OnDestroy();
             }
             if (m_scene->IsAlive(actor->m_entity_id))
+            {
                 m_scene->DestroyEntity(actor->m_entity_id);
+            }
             // Actor memory is arena-owned — no delete; destructor is called explicitly
             actor->~Actor();
         }
@@ -42,7 +46,9 @@ namespace ZEngine::ECS
     Actor* ActorManager::Access(ActorHandle handle)
     {
         if (!m_handles.IsLive(handle))
+        {
             return nullptr;
+        }
         Actor** ptr = m_handles.Access(handle);
         return ptr ? *ptr : nullptr;
     }
@@ -50,7 +56,9 @@ namespace ZEngine::ECS
     const Actor* ActorManager::Access(ActorHandle handle) const
     {
         if (!m_handles.IsLive(handle))
+        {
             return nullptr;
+        }
         Actor** ptr = const_cast<Helpers::HandleManager<Actor*>&>(m_handles).Access(handle);
         return ptr ? *ptr : nullptr;
     }
@@ -67,7 +75,9 @@ namespace ZEngine::ECS
         {
             ActorHandle h = m_handles.ToHandle(i);
             if (!m_handles.IsLive(h))
+            {
                 continue;
+            }
             Actor** ptr = m_handles.Access(h);
             if (ptr && *ptr && !(*ptr)->m_editor_proxy)
             {
@@ -83,7 +93,9 @@ namespace ZEngine::ECS
         {
             ActorHandle slot = const_cast<Helpers::HandleManager<Actor*>&>(m_handles).ToHandle(i);
             if (!m_handles.IsLive(slot))
+            {
                 continue;
+            }
             Actor** ptr = const_cast<Helpers::HandleManager<Actor*>&>(m_handles).Access(slot);
             if (ptr && *ptr && (*ptr)->m_entity_id == id)
             {
@@ -113,7 +125,9 @@ namespace ZEngine::ECS
         {
             ActorHandle h = m_handles.ToHandle(static_cast<uint32_t>(i));
             if (m_handles.IsLive(h))
+            {
                 Destroy(h);
+            }
         }
         m_scene = nullptr;
         m_arena = nullptr;
@@ -127,7 +141,9 @@ namespace ZEngine::ECS
         {
             ActorHandle h = m_handles.ToHandle(static_cast<uint32_t>(i));
             if (m_handles.IsLive(h))
+            {
                 Destroy(h);
+            }
         }
     }
 } // namespace ZEngine::ECS

@@ -31,7 +31,9 @@ namespace ZEngine::Importers
     bool AssimpImporter::CanImport(const char* extension) const
     {
         if (!extension)
+        {
             return false;
+        }
         return secure_strcmp(extension, "obj") == 0;
     }
 
@@ -43,9 +45,13 @@ namespace ZEngine::Importers
         char            native[MAX_FILE_PATH_COUNT] = {};
         const char*     working_space               = Managers::AssetManager::Instance() ? Managers::AssetManager::Instance()->CurrentWorkingSpacePath : "";
         if (working_space && working_space[0] != '\0')
+        {
             path.ResolveNative(working_space, native, sizeof(native));
+        }
         else
+        {
             path.ToNative(native, sizeof(native));
+        }
 
         Assimp::Importer importer{};
         const aiScene*   scene = importer.ReadFile(native, kDefaultFlags);
@@ -84,7 +90,9 @@ namespace ZEngine::Importers
         {
             Managers::AssetManager::IngestTextures(std::move(textures));
             for (size_t i = 0; i < materials.size(); ++i)
+            {
                 Managers::AssetManager::IngestMaterial(std::move(materials[i]));
+            }
             if (!Managers::AssetManager::IngestMesh(std::move(mesh), std::move(hierarchies)))
             {
                 Arena.Clear();
@@ -103,7 +111,9 @@ namespace ZEngine::Importers
         if (mesh_path.Failed() || !filename || !filename[0])
         {
             if (on_error)
+            {
                 on_error(context, fmt::format("Invalid import configuration (VFS error {})", static_cast<uint32_t>(mesh_path.Failed() ? mesh_path.Error() : Core::VFS::VFSError::InvalidPath)));
+            }
             return;
         }
         // The caller's arena is sized only for a few short path strings (#760) — carve a
@@ -128,13 +138,21 @@ namespace ZEngine::Importers
 
         uint32_t flags             = aiProcess_Triangulate | aiProcess_SortByPType;
         if (config.Options.MergeVertices)
+        {
             flags |= aiProcess_JoinIdenticalVertices;
+        }
         if (config.Options.FlipUVs)
+        {
             flags |= aiProcess_FlipUVs;
+        }
         if (config.Options.NormalsMode == 1)
+        {
             flags |= aiProcess_GenNormals;
+        }
         else if (config.Options.NormalsMode == 2)
+        {
             flags |= aiProcess_GenSmoothNormals;
+        }
 
         Assimp::Importer importer{};
         const aiScene*   scene = importer.ReadFile(filename, flags);
@@ -142,12 +160,16 @@ namespace ZEngine::Importers
         if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || !scene->mRootNode)
         {
             if (on_error)
+            {
                 on_error(context, importer.GetErrorString());
+            }
         }
         else
         {
             if (on_progress)
+            {
                 on_progress(context, 0.2f);
+            }
 
             std::random_device    rd;
             std::mt19937          generator(rd());
@@ -169,14 +191,18 @@ namespace ZEngine::Importers
                 if (identity.Failed())
                 {
                     if (on_error)
+                    {
                         on_error(context, fmt::format("Failed to read mesh metadata (VFS error {})", static_cast<uint32_t>(identity.Error())));
+                    }
                     Arena.Clear();
                     return;
                 }
             }
 
             if (on_progress)
+            {
                 on_progress(context, 0.4f);
+            }
 
             // Apply scale
             if (config.Options.UniformScale != 1.0f)
@@ -208,7 +234,9 @@ namespace ZEngine::Importers
                     if (mat_path.Failed())
                     {
                         if (on_error)
+                        {
                             on_error(context, fmt::format("Invalid material output '{}' (VFS error {})", mat_filename, static_cast<uint32_t>(mat_path.Error())));
+                        }
                         Arena.Clear();
                         return;
                     }
@@ -216,7 +244,9 @@ namespace ZEngine::Importers
                     if (identity.Failed())
                     {
                         if (on_error)
+                        {
                             on_error(context, fmt::format("Failed to read material metadata (VFS error {})", static_cast<uint32_t>(identity.Error())));
+                        }
                         Arena.Clear();
                         return;
                     }
@@ -229,7 +259,9 @@ namespace ZEngine::Importers
                     if (copy.Failed())
                     {
                         if (on_error)
+                        {
                             on_error(context, fmt::format("Failed to copy texture files (VFS error {})", static_cast<uint32_t>(copy.Error())));
+                        }
                         Arena.Clear();
                         return;
                     }
@@ -237,7 +269,9 @@ namespace ZEngine::Importers
                     if (metadata.Failed())
                     {
                         if (on_error)
+                        {
                             on_error(context, fmt::format("Failed to persist texture metadata (VFS error {})", static_cast<uint32_t>(metadata.Error())));
+                        }
                         Arena.Clear();
                         return;
                     }
@@ -245,7 +279,9 @@ namespace ZEngine::Importers
             }
             CreateHierachy(arena, scene, gen, hierarchies, mesh, materials);
             if (on_progress)
+            {
                 on_progress(context, 0.7f);
+            }
 
             std::vector<AssetImporterOutput> outputs;
             outputs.reserve(1 + materials.size());
@@ -255,7 +291,9 @@ namespace ZEngine::Importers
                     const auto message = fmt::format("Failed to write '{}/{}' (VFS error {})", directory, filename, static_cast<uint32_t>(result.Error()));
                     ZENGINE_CORE_ERROR("[AssimpImporter] {}", message)
                     if (on_error)
+                    {
                         on_error(context, message);
+                    }
                     return false;
                 }
                 outputs.push_back(std::move(result.Value()));
@@ -263,24 +301,34 @@ namespace ZEngine::Importers
             };
             bool serialized = true;
             if (config.Options.ImportMaterials)
+            {
                 for (size_t i = 0; i < materials.size(); ++i)
+                {
                     if (!append_output(AssetCodec::SerializeMaterialAssetFile(arena, materials[i], config, i), config.OutputMaterialPath.c_str(), fmt::format("{}/{}", config.AssetName.c_str(), AssetCodec::MaterialOutputFilename(materials[i], i))))
                     {
                         serialized = false;
                         break;
                     }
+                }
+            }
 
             // The mesh is the last published artifact: failed dependencies leave
             // the previous mesh untouched, without a multi-file transaction layer.
             if (serialized)
+            {
                 serialized = append_output(AssetCodec::SerializeMeshAssetFile(arena, mesh, hierarchies, config), config.OutputAssetsPath.c_str(), config.OutputAssetFile.c_str());
+            }
             if (serialized)
             {
                 std::rotate(outputs.begin(), outputs.end() - 1, outputs.end());
                 if (on_progress)
+                {
                     on_progress(context, 1.0f);
+                }
                 if (on_complete)
+                {
                     on_complete(context, {outputs.data(), outputs.size()});
+                }
             }
         }
 
@@ -600,7 +648,9 @@ namespace ZEngine::Importers
                 sub_mesh.MaterialUUID                = materials[material_id].MaterialUUID;
             }
             else
+            {
                 sub_mesh.MaterialUUID = {};
+            }
         }
 
         for (uint32_t child = 0; child < node->mNumChildren; ++child)

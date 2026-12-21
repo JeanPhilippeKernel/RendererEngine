@@ -430,7 +430,9 @@ namespace Tetragrama
         identity.Value         = GenerateEntityUUID();
         actor->AddComponent<UUIDComponent>(identity);
         if (!SelectActor(actors, handle))
+        {
             ZENGINE_CORE_WARN("[Editor] The actor was created but its selection request could not be queued")
+        }
         MarkDirty(true);
         return handle;
     }

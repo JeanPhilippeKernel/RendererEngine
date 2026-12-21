@@ -8,7 +8,9 @@ namespace ZEngine::Rendering::Renderers
     void ToneMappingPass::CancelPendingCapture()
     {
         if (m_capture.Context && m_capture.Cancelled)
+        {
             m_capture.Cancelled(m_capture.Context);
+        }
         m_capture = {};
     }
     void ToneMappingPass::SetUseCompositedSceneColor(bool enabled)
@@ -19,12 +21,16 @@ namespace ZEngine::Rendering::Renderers
     bool ToneMappingPass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
         if (!device || !res_builder)
+        {
             return false;
+        }
 
         const uint32_t width  = frame_context.RenderWidth != 0 ? frame_context.RenderWidth : device->SwapchainPtr->SwapchainImageWidth;
         const uint32_t height = frame_context.RenderHeight != 0 ? frame_context.RenderHeight : device->SwapchainPtr->SwapchainImageHeight;
         if (width == 0 || height == 0)
+        {
             return false;
+        }
 
         res_builder->ReadTexture(m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName, "SceneColor");
         const auto target = DescribeSceneTarget(SceneRenderTarget::Color, width, height);
@@ -38,7 +44,9 @@ namespace ZEngine::Rendering::Renderers
             };
             const auto capture = res_builder->DeclareImageReadback("SceneColorCapture", output, region, m_capture.Complete, m_capture.Context, VkDeviceSize(width) * height * 4, m_capture.Cancelled, true);
             if (!capture.Valid() && m_capture.Cancelled)
+            {
                 m_capture.Cancelled(m_capture.Context);
+            }
             m_capture = {};
         }
         return true;
@@ -62,11 +70,15 @@ namespace ZEngine::Rendering::Renderers
     void ToneMappingPass::Prepare(Hardwares::VulkanDevicePtr const device, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderGraphResourceInspectorPtr res_inspector, RenderPasses::RenderPass* const pass)
     {
         if (!device || !res_inspector || !pass)
+        {
             return;
+        }
 
         const Textures::TextureHandle scene_color = res_inspector->GetRenderTarget(m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
         if (!scene_color.Valid())
+        {
             return;
+        }
 
         auto* const graphic_pass = static_cast<RenderPasses::GraphicPass*>(pass);
         graphic_pass->SetTexture("SceneColor", scene_color);
@@ -76,11 +88,15 @@ namespace ZEngine::Rendering::Renderers
     void ToneMappingPass::Execute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr res_inspector, Rendering::Scenes::SceneDataPtr const scene, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const framebuffer, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!pass || !command_buffer || !framebuffer || framebuffer->Handle == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         auto* const graphic_pass = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(graphic_pass, framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, res_inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }

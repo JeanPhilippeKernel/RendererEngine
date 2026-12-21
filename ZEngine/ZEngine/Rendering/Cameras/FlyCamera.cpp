@@ -18,9 +18,13 @@ namespace ZEngine::Rendering::Cameras
     static inline float WrapAngle(float a)
     {
         while (a > PI<float>)
+        {
             a -= 2.0f * PI<float>;
+        }
         while (a < -PI<float>)
+        {
             a += 2.0f * PI<float>;
+        }
         return a;
     }
 
@@ -84,10 +88,14 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::SetViewportSize(float logicalW, float logicalH)
     {
         if (!std::isfinite(logicalW) || !std::isfinite(logicalH) || logicalW <= 0.0f || logicalH <= 0.0f)
+        {
             return;
+        }
 
         if (m_logicalW == logicalW && m_logicalH == logicalH)
+        {
             return;
+        }
 
         m_logicalW  = logicalW;
         m_logicalH  = logicalH;
@@ -112,9 +120,13 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::SetProjectionType(CameraType type)
     {
         if (type != CameraType::PERSPECTIVE && type != CameraType::ORTHOGRAPHIC)
+        {
             return;
+        }
         if (Type == type)
+        {
             return;
+        }
 
         // Preserve the apparent vertical scale at the current orbit distance
         // when entering an orthographic view.
@@ -198,7 +210,9 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::OnUpdate(float dt)
     {
         if (dt <= 0.0f)
+        {
             return;
+        }
         dt = std::min(dt, kMaxDt);
 
         // Pan transitions — checked every frame regardless of current state.
@@ -220,7 +234,9 @@ namespace ZEngine::Rendering::Cameras
             {
                 const Scenes::SceneRaycastHit hit = Hooks.Raycast(Hooks.Context, Position, GetForward(), m_orbitDist * 2.0f);
                 if (hit.Hit && std::isfinite(hit.Distance) && hit.Distance > 0.0f)
+                {
                     pivotDist = hit.Distance;
+                }
             }
             m_orbitPivot      = Position + GetForward() * pivotDist;
             m_orbitDist       = clamp((Position - m_orbitPivot).magnitude(), Settings.MinOrbitDistance, Settings.MaxOrbitDistance);
@@ -257,9 +273,13 @@ namespace ZEngine::Rendering::Cameras
         ApplyGroundConstraint();
 
         if (m_projDirty)
+        {
             RecalculateProjection();
+        }
         if (m_viewDirty)
+        {
             RecalculateView();
+        }
 
         Input.FlushDeltas();
     }
@@ -384,7 +404,9 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::FocusOn(Vec3f center, float radius)
     {
         if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) || !std::isfinite(radius) || radius <= 0.0f)
+        {
             return;
+        }
 
         float fovRad      = radians(Settings.FOV);
         float distance    = (radius / tanf(fovRad * 0.5f)) * 1.5f;
@@ -435,14 +457,18 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::SaveBookmark(int slot)
     {
         if (slot < 0 || slot >= 9)
+        {
             return;
+        }
         m_bookmarks[slot] = {true, Position, Pitch, Yaw};
     }
 
     void FlyCamera::RecallBookmark(int slot)
     {
         if (slot < 0 || slot >= 9 || !m_bookmarks[slot].Valid)
+        {
             return;
+        }
         const auto& bm    = m_bookmarks[slot];
         m_animStartPos    = Position;
         m_animEndPos      = ConstrainPositionToGround(bm.Pos);
@@ -495,17 +521,29 @@ namespace ZEngine::Rendering::Cameras
         Vec3f dir = {};
 
         if (Input.Keys[GLFW_KEY_W])
+        {
             dir += fwd;
+        }
         if (Input.Keys[GLFW_KEY_S])
+        {
             dir -= fwd;
+        }
         if (Input.Keys[GLFW_KEY_D])
+        {
             dir += rgt;
+        }
         if (Input.Keys[GLFW_KEY_A])
+        {
             dir -= rgt;
+        }
         if (Input.Keys[GLFW_KEY_E])
+        {
             dir += up;
+        }
         if (Input.Keys[GLFW_KEY_Q])
+        {
             dir -= up;
+        }
 
         float mag = dir.magnitude();
         return mag > 0.0001f ? dir / mag : dir;
@@ -533,7 +571,9 @@ namespace ZEngine::Rendering::Cameras
                 has_hit = true;
             }
             if (has_hit)
+            {
                 return clamp(closest * 0.5f, Settings.MinMoveSpeed, Settings.MaxMoveSpeed);
+            }
         }
         return fallback_speed;
     }
@@ -545,7 +585,9 @@ namespace ZEngine::Rendering::Cameras
             const Vec3f                   fwd = GetForward();
             const Scenes::SceneRaycastHit hit = Hooks.Raycast(Hooks.Context, m_orbitPivot, -fwd, desired);
             if (hit.Hit && std::isfinite(hit.Distance) && hit.Distance > 0.0f && hit.Distance < desired)
+            {
                 return std::max(hit.Distance * 0.9f, Settings.MinOrbitDistance);
+            }
         }
         return desired;
     }
@@ -553,18 +595,24 @@ namespace ZEngine::Rendering::Cameras
     Vec3f FlyCamera::ConstrainPositionToGround(Vec3f position) const
     {
         if (!Hooks.GetGroundConstraint)
+        {
             return position;
+        }
 
         Vec3f center = {};
         float radius = 0.0f;
         if (!Hooks.GetGroundConstraint(Hooks.Context, center, radius) || !std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) || !std::isfinite(radius) || radius <= 0.0f)
+        {
             return position;
+        }
 
         const Vec3f relative         = position - center;
         const float distance_squared = dot(relative, relative);
         const float radius_squared   = radius * radius;
         if (!std::isfinite(distance_squared) || !std::isfinite(radius_squared) || distance_squared >= radius_squared)
+        {
             return position;
+        }
 
         const float distance  = sqrtf(distance_squared);
         const Vec3f direction = distance > 1.0e-5f ? relative / distance : Vec3f(0.0f, 1.0f, 0.0f);
@@ -586,24 +634,36 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::HandleCommands()
     {
         if (Input.ToggleProjectionRequested)
+        {
             SetProjectionType(Type == CameraType::PERSPECTIVE ? CameraType::ORTHOGRAPHIC : CameraType::PERSPECTIVE);
+        }
 
         if (Input.AxisViewRequested != FlyCameraAxisView::None)
+        {
             SetAxisView(Input.AxisViewRequested);
+        }
 
         Vec3f center = {};
         float radius = 0.0f;
         if (Input.FrameSelectionRequested && Hooks.GetSelectionBounds && Hooks.GetSelectionBounds(Hooks.Context, center, radius))
+        {
             FocusOn(center, radius);
+        }
         if (Input.FrameAllRequested && Hooks.GetSceneBounds && Hooks.GetSceneBounds(Hooks.Context, center, radius))
+        {
             FocusOn(center, radius);
+        }
 
         if (Input.BookmarkSlotRequested >= 0 && Input.BookmarkSlotRequested < 9)
         {
             if (Input.SaveBookmarkRequested)
+            {
                 SaveBookmark(Input.BookmarkSlotRequested);
+            }
             else
+            {
                 RecallBookmark(Input.BookmarkSlotRequested);
+            }
         }
 
         Input.ClearCommands();
@@ -612,7 +672,9 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::ApplyLookDelta(float speed)
     {
         if (Input.MouseDeltaX == 0.0f && Input.MouseDeltaY == 0.0f)
+        {
             return;
+        }
 
         const float yaw_sign = GetUp().y < 0.0f ? -1.0f : 1.0f;
         Yaw                  = WrapAngle(Yaw - yaw_sign * (Input.MouseDeltaX / m_logicalW) * PI<float> * speed);
@@ -660,9 +722,13 @@ namespace ZEngine::Rendering::Cameras
     void FlyCamera::UpdateMatrices()
     {
         if (m_projDirty)
+        {
             RecalculateProjection();
+        }
         if (m_viewDirty)
+        {
             RecalculateView();
+        }
     }
 
 } // namespace ZEngine::Rendering::Cameras

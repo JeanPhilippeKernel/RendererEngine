@@ -12,7 +12,9 @@ namespace Tetragrama
     bool EditorCookedSceneRequest::Begin(ZEngine::Helpers::Scope<EditorSceneCandidate>& candidate, ZEngine::Managers::CookedCpuClosureCache::Lease&& assets, ZEngine::ECS::SceneRequestId request, uint64_t generation, const ZEngine::Rendering::Scenes::SceneInitialView& view, ZEngine::Core::Memory::IAllocationRoute& route, ZEngine::Core::Memory::TLSFSlab& metadata, ZEngine::Rendering::RenderResourceManager& resources, ZEngine::Hardwares::VulkanDevice& device, ZEngine::Rendering::CookedSceneGpuMailbox& mailbox, uint32_t max_textures, bool pause_after_mesh_record)
     {
         if (!candidate || m_candidate || !m_request.Begin(candidate->Instance(), candidate->Render(), candidate->ResourcePreparation(), candidate->RequiredMeshes(), std::move(assets), request, generation, view, route, metadata, resources, device, mailbox, max_textures, pause_after_mesh_record))
+        {
             return false;
+        }
         m_candidate = std::move(candidate);
         return true;
     }
@@ -41,7 +43,9 @@ namespace Tetragrama
     bool EditorCookedSceneRequest::Take(ZEngine::Helpers::Scope<EditorSceneCandidate>* output)
     {
         if (!output || *output || !m_request.TakeReady())
+        {
             return false;
+        }
         *output = std::move(m_candidate);
         return true;
     }
@@ -49,7 +53,9 @@ namespace Tetragrama
     bool EditorCookedSceneRequest::Reset() noexcept
     {
         if (!m_request.Reset())
+        {
             return false;
+        }
         m_candidate.reset();
         return true;
     }

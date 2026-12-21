@@ -32,11 +32,17 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
 
             VkImageSubresourceRange image_range = requested_range;
             if (image_range.aspectMask == 0)
+            {
                 image_range.aspectMask = image->Specification.ImageAspectFlag;
+            }
             if (image_range.levelCount == 0)
+            {
                 image_range.levelCount = image->Specification.MipLevelCount;
+            }
             if (image_range.layerCount == 0)
+            {
                 image_range.layerCount = image->Specification.LayerCount;
+            }
             if (image_range.levelCount != 1 || image_range.baseMipLevel >= image->Specification.MipLevelCount || image_range.baseArrayLayer >= image->Specification.LayerCount || image_range.layerCount > image->Specification.LayerCount - image_range.baseArrayLayer || (image_range.aspectMask & image->Specification.ImageAspectFlag) != image_range.aspectMask)
             {
                 return false;
@@ -44,9 +50,13 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
 
             VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
             if (image->Specification.BufferUsageType == ImageBufferUsageType::SINGLE_3D_IMAGE)
+            {
                 view_type = VK_IMAGE_VIEW_TYPE_3D;
+            }
             else if (image->Specification.BufferUsageType == ImageBufferUsageType::CUBEMAP || image_range.layerCount > 1)
+            {
                 view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            }
 
             *out_info             = image->GetDescriptorImageInfo();
             out_info->sampler     = VK_NULL_HANDLE;
@@ -108,7 +118,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
             for (uint32_t index = 0; index < record_count; ++index)
             {
                 if (Helpers::secure_strcmp(records[index].Name, name) == 0)
+                {
                     return true;
+                }
             }
             return false;
         }
@@ -116,7 +128,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         bool AreDescriptorReplayRecordsCompatible(const DescriptorReplayRecord* records, uint32_t record_count, Shaders::Shader* shader)
         {
             if (!shader)
+            {
                 return false;
+            }
 
             for (uint32_t index = 0; index < record_count; ++index)
             {
@@ -559,11 +573,7 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
             }
         }
         m_descriptor_preparation.Begin(frame, shader ? shader->Generation : UINT32_MAX);
-        if (!m_device || !m_device->SwapchainPtr || frame >= m_device->SwapchainPtr->BufferredFrameCount || !shader)
-        {
-            m_descriptor_preparation.Reject();
-        }
-        else if (!m_descriptor_bank.Prepare(m_device, pipeline->Shader))
+        if (!m_device || !m_device->SwapchainPtr || frame >= m_device->SwapchainPtr->BufferredFrameCount || !shader || !m_descriptor_bank.Prepare(m_device, shader))
         {
             m_descriptor_preparation.Reject();
         }
@@ -778,13 +788,17 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         DescriptorWriteScope attempt{m_descriptor_preparation};
         auto                 validity_output = ValidateInput(key_name, DescriptorReplayKind::DynamicUniform);
         if (!validity_output.first)
+        {
             return;
+        }
 
         const auto& spec     = validity_output.second;
         auto*       pipeline = GetPipeline();
         auto*       shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return;
+        }
         const auto set_array = PrepareDescriptorSets(spec.Set);
         if (set_array.empty())
         {
@@ -847,13 +861,17 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
 
         auto validity_output = ValidateInput(key_name, DescriptorReplayKind::StorageBuffer);
         if (!validity_output.first)
+        {
             return;
+        }
 
         const auto& spec     = validity_output.second;
         auto*       pipeline = GetPipeline();
         auto*       shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return;
+        }
         const auto set_array = PrepareDescriptorSets(spec.Set);
         if (set_array.empty())
         {
@@ -895,13 +913,17 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
 
         auto validity_output = ValidateInput(key_name, DescriptorReplayKind::StorageBuffer);
         if (!validity_output.first)
+        {
             return;
+        }
 
         const auto& spec     = validity_output.second;
         auto*       pipeline = GetPipeline();
         auto*       shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return;
+        }
         const auto set_array = PrepareDescriptorSets(spec.Set);
         if (set_array.empty() || frame_index >= set_array.size())
         {
@@ -1047,7 +1069,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         DescriptorWriteScope attempt{m_descriptor_preparation};
         auto                 validity_output = ValidateInput(key_name, DescriptorReplayKind::Texture);
         if (!validity_output.first)
+        {
             return;
+        }
 
         const auto& spec = validity_output.second;
         if (spec.DescriptorTypeValue != DescriptorType::COMBINED_IMAGE_SAMPLER && spec.DescriptorTypeValue != DescriptorType::SAMPLED_IMAGE)
@@ -1059,7 +1083,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         auto* pipeline = GetPipeline();
         auto* shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return;
+        }
         const auto set_array = PrepareDescriptorSets(spec.Set);
         if (set_array.empty())
         {
@@ -1090,7 +1116,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         }
         VkDescriptorImageInfo image_info = img_buf->GetDescriptorImageInfo();
         if (image_layout != VK_IMAGE_LAYOUT_MAX_ENUM)
+        {
             image_info.imageLayout = image_layout;
+        }
         if (!image_info.imageView || (vk_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && !image_info.sampler) || (image_info.imageLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && image_info.imageLayout != VK_IMAGE_LAYOUT_GENERAL && image_info.imageLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && image_info.imageLayout != VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL))
         {
             ZENGINE_CORE_ERROR("SetTexture: invalid sampled descriptor contents for '{}'", key_name)
@@ -1249,7 +1277,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         auto* pipeline = GetPipeline();
         auto* shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return;
+        }
         const auto set_array = PrepareDescriptorSets(spec.Set);
         if (set_array.empty())
         {
@@ -1299,7 +1329,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         DescriptorWriteScope attempt{m_descriptor_preparation};
         auto                 validity_output = ValidateInput(key_name, DescriptorReplayKind::TextureArray);
         if (!validity_output.first)
+        {
             return;
+        }
 
         const auto& binding_spec = validity_output.second;
         ZENGINE_VALIDATE_ASSERT(binding_spec.DescriptorTypeValue == Specifications::DescriptorType::SAMPLED_IMAGE, "UseTextureArray: binding is not a SAMPLED_IMAGE array — use SetSampler() for samplers")
@@ -1307,7 +1339,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         auto* pipeline = GetPipeline();
         auto* shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return;
+        }
         const auto set_array = PrepareDescriptorSets(binding_spec.Set);
         if (set_array.empty())
         {
@@ -1346,14 +1380,22 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
             auto texture = m_device->GlobalTextures.Access(input);
 
             if (width == 0)
+            {
                 width = texture->Width;
+            }
             else
+            {
                 ZENGINE_VALIDATE_ASSERT(width == texture->Width, "Render Target Width is invalid for Framebuffer creation")
+            }
 
             if (height == 0)
+            {
                 height = texture->Height;
+            }
             else
+            {
                 ZENGINE_VALIDATE_ASSERT(height == texture->Height, "Render Target Height is invalid for Framebuffer creation")
+            }
 
             RenderTargets.push(input.Index);
         }
@@ -1363,14 +1405,22 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
             auto texture = m_device->GlobalTextures.Access(output);
 
             if (width == 0)
+            {
                 width = texture->Width;
+            }
             else
+            {
                 ZENGINE_VALIDATE_ASSERT(width == texture->Width, "Render Target Width is invalid for Framebuffer creation")
+            }
 
             if (height == 0)
+            {
                 height = texture->Height;
+            }
             else
+            {
                 ZENGINE_VALIDATE_ASSERT(height == texture->Height, "Render Target Height is invalid for Framebuffer creation")
+            }
 
             RenderTargets.push(output.Index);
         }
@@ -1400,7 +1450,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         auto* pipeline = GetPipeline();
         auto* shader   = pipeline ? pipeline->Shader : nullptr;
         if (!shader)
+        {
             return {false, {}};
+        }
         auto binding_spec = shader->GetLayoutBindingSpecification(key);
         if ((binding_spec.Set == 0xFFFFFFFF) && (binding_spec.Binding == 0xFFFFFFFF))
         {
@@ -1481,9 +1533,13 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
                     break;
                 case DescriptorReplayKind::StorageBuffer:
                     if (record.FrameIndex == UINT32_MAX)
+                    {
                         SetStorageBuffer(record.Name, record.Buffer);
+                    }
                     else
+                    {
                         SetStorageBufferForFrame(record.Name, record.FrameIndex, record.Buffer);
+                    }
                     break;
                 case DescriptorReplayKind::Texture:
                 case DescriptorReplayKind::StorageImage:
@@ -1579,13 +1635,17 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
     {
         ReleaseDescriptorStorage();
         if (Pipeline)
+        {
             Pipeline->Dispose();
+        }
     }
 
     void ComputePass::Bake()
     {
         if (Pipeline)
+        {
             Pipeline->Bake();
+        }
     }
 
     bool ComputePass::Verify()

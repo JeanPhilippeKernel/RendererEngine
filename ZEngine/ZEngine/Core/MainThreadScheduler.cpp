@@ -33,7 +33,9 @@ namespace ZEngine::Core
         MainThreadTask batch[MAX_TASKS] = {};
         uint32_t       count            = 0;
         while (count < MAX_TASKS && s_queue->pop(batch[count]))
+        {
             ++count;
+        }
 
         for (uint32_t i = 0; i < count; ++i)
         {

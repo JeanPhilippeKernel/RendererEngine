@@ -12,20 +12,28 @@ namespace ZEngine::UI
     static bool DescendantOf(const ZUIBox* box, const ZUIBox* ancestor)
     {
         for (; box; box = box->Parent)
+        {
             if (box == ancestor)
+            {
                 return true;
+            }
+        }
         return false;
     }
 
     static bool PointInHitBox(const float pt[2], const ZUIBox* box)
     {
         if (box->ScreenMax[0] <= box->ScreenMin[0] || box->ScreenMax[1] <= box->ScreenMin[1])
+        {
             return false;
+        }
         for (int axis = 0; axis < 2; ++axis)
         {
             const float pad = fmaxf(0.f, (box->MinHitSize[axis] - (box->ScreenMax[axis] - box->ScreenMin[axis])) * 0.5f);
             if (!(pt[axis] >= box->ScreenMin[axis] - pad && pt[axis] <= box->ScreenMax[axis] + pad))
+            {
                 return false;
+            }
         }
         return true;
     }
@@ -34,7 +42,9 @@ namespace ZEngine::UI
     {
         ZUIPointerQuery query = {};
         if (!ctx || !ctx->Root || !point || !std::isfinite(point[0]) || !std::isfinite(point[1]))
+        {
             return query;
+        }
         bool          hot_exact = false;
         const ZUIBox* box       = ctx->Root;
         uint32_t      visited   = 0;
@@ -45,8 +55,12 @@ namespace ZEngine::UI
             // Clipped-away tabs/widgets must not steal clicks or drops from
             // neighboring controls even though their layout rect still exists.
             for (const ZUIBox* parent = box->Parent; parent && under_cursor; parent = parent->Parent)
+            {
                 if ((parent->Flags & ZUI_ClipChildren) && !PointInBox(point, parent))
+                {
                     under_cursor = false;
+                }
+            }
 
             if (under_cursor)
             {
@@ -59,10 +73,16 @@ namespace ZEngine::UI
                 for (const ZUIBox* p = box; p && (!inside_modal || !inside_popup); p = p->Parent)
                 {
                     if (p == ctx->ModalBox)
+                    {
                         inside_modal = true;
+                    }
                     for (uint32_t pi = 0; pi < ctx->PopupStackSize && !inside_popup; ++pi)
+                    {
                         if (p == ctx->PopupStack[pi].Box)
+                        {
                             inside_popup = true;
+                        }
+                    }
                 }
 
                 bool can_hover = (!ctx->ModalBox || inside_modal || inside_popup) && (!ctx->PopupStackSize || inside_popup);
@@ -93,11 +113,15 @@ namespace ZEngine::UI
             // FirstChild/NextSib/Parent give the same paint-order DFS without
             // allocating MaxBoxesPerFrame pointers on every query.
             if (box->FirstChild)
+            {
                 box = box->FirstChild;
+            }
             else
             {
                 while (box != ctx->Root && !box->NextSib)
+                {
                     box = box->Parent;
+                }
                 box = box == ctx->Root ? nullptr : box->NextSib;
             }
         }
@@ -133,9 +157,13 @@ namespace ZEngine::UI
                 // hi == 0 and the upper clamp correctly prevents any scroll accumulation.
                 auto  clampScroll = [](float v, float lo, float hi) {
                     if (v < lo)
+                    {
                         v = lo;
+                    }
                     if (v > hi)
+                    {
                         v = hi;
+                    }
                     return v;
                 };
 
@@ -145,9 +173,13 @@ namespace ZEngine::UI
                 if (ctx->ScrollDelta != 0.f)
                 {
                     if (new_scroll_axis == ZUIAxis::X)
+                    {
                         ps->ScrollXTarget = clampScroll(ps->ScrollXTarget - ctx->ScrollDelta * ctx->Style.MouseScrollSpeed, 0.f, max_x);
+                    }
                     else
+                    {
                         ps->ScrollYTarget = clampScroll(ps->ScrollYTarget - ctx->ScrollDelta * ctx->Style.MouseScrollSpeed, 0.f, max_y);
+                    }
                     changed = true;
                 }
 
@@ -186,7 +218,9 @@ namespace ZEngine::UI
                 }
 
                 if (changed)
+                {
                     ps->ScrollbarShowTimer = 0.5f; // show scrollbar for 500ms after any scroll input
+                }
             }
         }
 
@@ -219,9 +253,13 @@ namespace ZEngine::UI
         {
             ctx->ActiveKey = ctx->HotKey;
             if (hot_box && !(hot_box->Flags & ZUI_NoKeyboardFocus))
+            {
                 ctx->FocusKey = hot_box->Key;
+            }
             else if (hot_box && !(hot_box->Flags & ZUI_Scrollable))
+            {
                 ctx->FocusKey = 0;
+            }
         }
         // Clear keyboard focus when the user clicks empty space (no widget under cursor).
         // Mirrors VS Code/ImGui: section header border, text field cursor, etc. all clear.
@@ -251,15 +289,21 @@ namespace ZEngine::UI
             ctx->TooltipHoverTime = 0.f;
         }
         else
+        {
             ctx->TooltipHoverTime = fminf(0.4f, ctx->TooltipHoverTime + fmaxf(ctx->DeltaTime, 0.f));
+        }
     }
 
     void ZUIFocusPass(ZUIContext* ctx)
     {
         if (!ctx->Root)
+        {
             return;
+        }
         if (!ctx->FocusKey && !ctx->TabPressed && !ctx->ShiftTabPressed && !ctx->PopupStackSize && !ctx->ModalBox && !ctx->FocusTrapKey)
+        {
             return;
+        }
         ZUIBox*        trap         = ctx->PopupStackSize ? ctx->PopupStack[ctx->PopupStackSize - 1].Box : ctx->ModalBox;
         const uint64_t trap_key     = trap ? trap->Key : 0;
         const bool     leaving_trap = ctx->FocusTrapKey && !trap_key;
@@ -269,14 +313,20 @@ namespace ZEngine::UI
             // popup. Returning to that overlay restores its opener, not its
             // first control (the outer SavedFocusKey belongs to the window).
             if (trap_key && ctx->FocusTrapKey)
+            {
                 for (uint32_t i = ctx->PopupStackSize; i < ZUIContext::kMaxPopupDepth; ++i)
+                {
                     if (ctx->PopupStack[i].Key == ctx->FocusTrapKey)
                     {
                         ctx->FocusKey = ctx->PopupStack[i].OwnerFocusKey;
                         break;
                     }
+                }
+            }
             if (!ctx->FocusTrapKey && trap_key)
+            {
                 ctx->SavedFocusKey = ctx->FocusKey;
+            }
             else if (!trap_key)
             {
                 ctx->FocusKey      = ctx->SavedFocusKey;
@@ -305,45 +355,63 @@ namespace ZEngine::UI
             for (auto* p = box; p && eligible; p = p->Parent)
             {
                 if (!scope && (p->Flags & ZUI_NavScope))
+                {
                     scope = p;
+                }
                 if (p->Flags & ZUI_Disabled)
+                {
                     eligible = false;
+                }
                 if (p->Flags & ZUI_ClipChildren)
+                {
                     for (int axis = 0; axis < 2; ++axis)
                     {
                         lo[axis] = fmaxf(lo[axis], p->ScreenMin[axis]);
                         hi[axis] = fminf(hi[axis], p->ScreenMax[axis]);
                     }
+                }
             }
             eligible = eligible && hi[0] > lo[0] && hi[1] > lo[1];
             if (eligible && count < ctx->MaxBoxesPerFrame)
             {
                 entries[count++] = {box, scope};
                 if (box->Key == ctx->FocusKey)
+                {
                     focused = box;
+                }
             }
             if (box->FirstChild)
+            {
                 box = box->FirstChild;
+            }
             else
             {
                 while (box && !box->NextSib)
+                {
                     box = box->Parent;
+                }
                 if (box)
+                {
                     box = box->NextSib;
+                }
             }
         }
 
         // Esc dismisses menus first. Modals retain their focus trap until closed.
         if (ctx->EscapePressed && !trap && !leaving_trap)
+        {
             ctx->FocusKey = 0;
+        }
         const bool tab  = ctx->TabPressed || ctx->ShiftTabPressed;
         ZUIBox*    list = nullptr;
         for (auto* p = focused; p; p = p->Parent)
+        {
             if (p->Flags & ZUI_NavList)
             {
                 list = p;
                 break;
             }
+        }
         const bool arrows      = ((trap && ctx->PopupStackSize) || (list && !ctx->TextInputActive)) && (ctx->ArrowDownPressed || ctx->ArrowUpPressed);
         const bool needs_first = trap && !focused && !(ctx->EnterPressed && ctx->TextInputActive);
         if (count && (tab || arrows || needs_first))
@@ -354,15 +422,23 @@ namespace ZEngine::UI
                 const uint32_t ao = a.Scope ? a.Scope->NavOrder : 0;
                 const uint32_t bo = b.Scope ? b.Scope->NavOrder : 0;
                 if (ao != bo)
+                {
                     return ao < bo;
+                }
                 const uint64_t ak = a.Scope ? a.Scope->Key : 0;
                 const uint64_t bk = b.Scope ? b.Scope->Key : 0;
                 if (ak != bk)
+                {
                     return ak < bk;
+                }
                 if (a.Box->ScreenMin[1] != b.Box->ScreenMin[1])
+                {
                     return a.Box->ScreenMin[1] < b.Box->ScreenMin[1];
+                }
                 if (a.Box->ScreenMin[0] != b.Box->ScreenMin[0])
+                {
                     return a.Box->ScreenMin[0] < b.Box->ScreenMin[0];
+                }
                 return a.Box->Key < b.Box->Key;
             });
             for (uint32_t start = 0; start < count;)
@@ -376,19 +452,29 @@ namespace ZEngine::UI
                 }
                 std::sort(entries + start, entries + end, [](const Entry& a, const Entry& b) {
                     if (a.Box->ScreenMin[0] != b.Box->ScreenMin[0])
+                    {
                         return a.Box->ScreenMin[0] < b.Box->ScreenMin[0];
+                    }
                     return a.Box->Key < b.Box->Key;
                 });
                 start = end;
             }
             uint32_t nav_count = 0;
             for (uint32_t i = 0; i < count; ++i)
+            {
                 if (!arrows || !list || DescendantOf(entries[i].Box, list))
+                {
                     entries[nav_count++] = entries[i];
+                }
+            }
             int index = -1;
             for (uint32_t i = 0; i < nav_count; ++i)
+            {
                 if (entries[i].Box == focused)
+                {
                     index = (int) i;
+                }
+            }
             const bool reverse = ctx->ShiftTabPressed || (arrows && ctx->ArrowUpPressed);
             if (nav_count)
             {
@@ -396,24 +482,36 @@ namespace ZEngine::UI
                 {
                     index = reverse ? (int) nav_count - 1 : 0;
                     if (!trap)
+                    {
                         for (uint32_t i = 0; i < nav_count; ++i)
+                        {
                             if (entries[i].Scope && entries[i].Scope->Key == ctx->PreferredFocusScope)
                             {
                                 index = (int) i;
                                 if (!reverse)
+                                {
                                     break;
+                                }
                             }
+                        }
+                    }
                 }
                 else if (tab || arrows)
+                {
                     index = (index + (reverse ? (int) nav_count - 1 : 1)) % (int) nav_count;
+                }
                 focused       = entries[index].Box;
                 ctx->FocusKey = focused->Key;
                 if (tab || arrows)
+                {
                     ctx->KeyboardFocus = true;
+                }
             }
         }
         else if (!focused)
+        {
             ctx->FocusKey = 0; // Removed, disabled or fully clipped control.
+        }
 
         if (focused && focused->Key == ctx->FocusKey && ctx->KeyboardFocus)
         {
@@ -421,12 +519,16 @@ namespace ZEngine::UI
             target->Flags = target->Flags | ZUI_KeyboardFocused;
         }
         if (focused && !trap)
+        {
             for (auto* p = focused; p; p = p->Parent)
+            {
                 if (p->Flags & ZUI_NavScope)
                 {
                     ctx->PreferredFocusScope = p->Key;
                     break;
                 }
+            }
+        }
         ZReleaseScratch(scratch);
     }
 
@@ -440,13 +542,21 @@ namespace ZEngine::UI
         {
             box->Flags = ZUIBoxFlags((box->Flags | ZUI_Disabled) & ~ZUI_Clickable);
             if (ctx->HotKey == box->Key)
+            {
                 ctx->HotKey = 0;
+            }
             if (ctx->ActiveKey == box->Key)
+            {
                 ctx->ActiveKey = 0;
+            }
             if (ctx->FocusKey == box->Key)
+            {
                 ctx->FocusKey = 0;
+            }
             if (auto* state = ZUIStateGetOrInsert(&ctx->StateStore, box->Key))
+            {
                 state->HotT = state->ActiveT = 0.f;
+            }
             return signal;
         }
 
@@ -482,7 +592,9 @@ namespace ZEngine::UI
         {
             signal.Flags |= ZUI_SignalKeyboardFocus;
             if ((box->Flags & ZUI_KeyboardActivate) && (ctx->EnterPressed || ctx->SpacePressed))
+            {
                 signal.Flags |= ZUI_SignalClicked;
+            }
         }
 
         // Animate hot/active

@@ -17,7 +17,9 @@ namespace ZEngine::Rendering::Renderers
         explicit RenderRecordingWorkers(uint32_t count) : m_count(std::clamp(count, 1u, MaxWorkers))
         {
             for (uint32_t i = 0; i < m_count; ++i)
+            {
                 m_workers[i].Thread = std::thread(&RenderRecordingWorkers::Run, this, i);
+            }
         }
 
         ~RenderRecordingWorkers()
@@ -42,19 +44,25 @@ namespace ZEngine::Rendering::Renderers
                 // Shutdown has joined every worker, so command-pool ownership
                 // can safely transfer to the caller for sequential fallback.
                 for (uint32_t i = 0; i < count; ++i)
+                {
                     tasks[i]();
+                }
                 return;
             }
             {
                 std::lock_guard lock(m_completion_mutex);
                 m_remaining = 0;
                 for (uint32_t i = 0; i < count; ++i)
+                {
                     m_remaining += bool(tasks[i]);
+                }
             }
             for (uint32_t i = 0; i < count; ++i)
             {
                 if (!tasks[i])
+                {
                     continue;
+                }
                 auto&           worker = m_workers[i];
                 std::lock_guard lock(worker.Mutex);
                 worker.Task = tasks[i];
@@ -67,7 +75,9 @@ namespace ZEngine::Rendering::Renderers
         void Shutdown()
         {
             if (m_stopped)
+            {
                 return;
+            }
             for (uint32_t i = 0; i < m_count; ++i)
             {
                 auto&           worker = m_workers[i];
@@ -76,7 +86,9 @@ namespace ZEngine::Rendering::Renderers
                 worker.CV.notify_one();
             }
             for (uint32_t i = 0; i < m_count; ++i)
+            {
                 m_workers[i].Thread.join();
+            }
             m_stopped = true;
         }
 
@@ -106,7 +118,9 @@ namespace ZEngine::Rendering::Renderers
                     std::unique_lock lock(worker.Mutex);
                     worker.CV.wait(lock, [&] { return worker.Stopping || bool(worker.Task); });
                     if (worker.Stopping)
+                    {
                         return;
+                    }
                     task        = worker.Task;
                     worker.Task = {};
                 }
@@ -116,7 +130,9 @@ namespace ZEngine::Rendering::Renderers
                 // still touch the batch's completion state after it returns.
                 std::lock_guard lock(m_completion_mutex);
                 if (--m_remaining == 0)
+                {
                     m_completion.notify_one();
+                }
             }
         }
     };

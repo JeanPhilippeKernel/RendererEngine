@@ -48,7 +48,9 @@ namespace ZEngine::Rendering::Renderers
     float RGTimestampDurationMilliseconds(uint64_t begin_timestamp, uint64_t end_timestamp, uint32_t valid_bits, float timestamp_period)
     {
         if (valid_bits == 0 || timestamp_period <= 0.0f)
+        {
             return 0.0f;
+        }
 
         const uint64_t timestamp_mask = valid_bits >= 64 ? UINT64_MAX : (UINT64_C(1) << valid_bits) - 1;
         const uint64_t elapsed_ticks  = (end_timestamp - begin_timestamp) & timestamp_mask;
@@ -169,15 +171,23 @@ namespace ZEngine::Rendering::Renderers
                 snapshot->ResourceStates.push(state);
 
                 for (const RGResourceVersion& version : resource.Versions)
+                {
                     snapshot->ResourceVersions.push(version);
+                }
                 for (const RGSubresourceState& subresource_state : resource.CompileSubresourceStates)
+                {
                     snapshot->CompileStates.push(subresource_state);
+                }
                 for (const RGSubresourceState& subresource_state : resource.RuntimeSubresourceStates)
+                {
                     snapshot->RuntimeStates.push(subresource_state);
+                }
             }
 
             for (const RGImportedResource& resource : graph.ImportedResources)
+            {
                 snapshot->ImportedResourceStates.push(resource);
+            }
         }
 
         void RestoreResourceRegistrationState(RGResource* resource, const RGResourceRegistrationState& state, const RGRegistrationSnapshot& snapshot)
@@ -202,40 +212,64 @@ namespace ZEngine::Rendering::Renderers
 
             resource->Versions.clear();
             for (uint32_t index = 0; index < state.VersionCount; ++index)
+            {
                 resource->Versions.push(snapshot.ResourceVersions[state.VersionOffset + index]);
+            }
             resource->CompileSubresourceStates.clear();
             for (uint32_t index = 0; index < state.CompileStateCount; ++index)
+            {
                 resource->CompileSubresourceStates.push(snapshot.CompileStates[state.CompileStateOffset + index]);
+            }
             resource->RuntimeSubresourceStates.clear();
             for (uint32_t index = 0; index < state.RuntimeStateCount; ++index)
+            {
                 resource->RuntimeSubresourceStates.push(snapshot.RuntimeStates[state.RuntimeStateOffset + index]);
+            }
         }
 
         void RollbackFailedPassRegistration(RenderGraph& graph, RGPass& pass, const RGRegistrationSnapshot& snapshot)
         {
             for (uint32_t index = 0; index < snapshot.ResourceCount; ++index)
+            {
                 RestoreResourceRegistrationState(&graph.Resources[index], snapshot.ResourceStates[index], snapshot);
+            }
             while (graph.Resources.size() > snapshot.ResourceCount)
+            {
                 graph.Resources.pop();
+            }
 
             graph.ResourceIndex.clear();
             for (uint32_t index = 0; index < graph.Resources.size(); ++index)
+            {
                 graph.ResourceIndex[graph.Resources[index].Name] = index;
+            }
 
             while (graph.ExportedResources.size() > snapshot.ExportedResourceCount)
+            {
                 graph.ExportedResources.pop();
+            }
             while (graph.ReadbackRequests.size() > snapshot.ReadbackRequestCount)
+            {
                 graph.ReadbackRequests.pop();
+            }
             while (graph.QueryReadbackRequests.size() > snapshot.QueryReadbackCount)
+            {
                 graph.QueryReadbackRequests.pop();
+            }
 
             for (uint32_t index = 0; index < snapshot.ImportedResourceCount; ++index)
+            {
                 graph.ImportedResources[index] = snapshot.ImportedResourceStates[index];
+            }
             while (graph.ImportedResources.size() > snapshot.ImportedResourceCount)
+            {
                 graph.ImportedResources.pop();
+            }
             graph.ImportedResourceIndex.clear();
             for (uint32_t index = 0; index < graph.ImportedResources.size(); ++index)
+            {
                 graph.ImportedResourceIndex[graph.ImportedResources[index].Name] = index;
+            }
 
             while (graph.QueryPools.size() > snapshot.QueryPoolCount)
             {
@@ -253,7 +287,9 @@ namespace ZEngine::Rendering::Renderers
             }
             graph.QueryPoolIndex.clear();
             for (uint32_t index = 0; index < graph.QueryPools.size(); ++index)
+            {
                 graph.QueryPoolIndex[graph.QueryPools[index].Name] = index;
+            }
 
             pass.Reads.clear();
             pass.Writes.clear();
@@ -270,30 +306,46 @@ namespace ZEngine::Rendering::Renderers
         void InitializeResourceVersions(RGResource& resource, Core::Memory::ArenaAllocator* arena)
         {
             if (resource.Versions.data())
+            {
                 resource.Versions.clear();
+            }
             else
+            {
                 resource.Versions.init(arena, 4);
+            }
             resource.Versions.push({});
 
             if (resource.CompileSubresourceStates.data())
+            {
                 resource.CompileSubresourceStates.clear();
+            }
             else
+            {
                 resource.CompileSubresourceStates.init(arena, 8);
+            }
             if (resource.RuntimeSubresourceStates.data())
+            {
                 resource.RuntimeSubresourceStates.clear();
+            }
             else
+            {
                 resource.RuntimeSubresourceStates.init(arena, 8);
+            }
         }
 
         uint32_t FindCurrentFrameContextSlot(const Hardwares::DeviceSwapchain* swapchain)
         {
             if (!swapchain || !swapchain->CurrentFrame)
+            {
                 return UINT32_MAX;
+            }
 
             for (uint32_t index = 0; index < swapchain->FrameContexts.size(); ++index)
             {
                 if (&swapchain->FrameContexts[index] == swapchain->CurrentFrame)
+                {
                     return index;
+                }
             }
             return UINT32_MAX;
         }
@@ -301,7 +353,9 @@ namespace ZEngine::Rendering::Renderers
         VkQueryPool GetCurrentQueryPool(const RenderGraph* graph, RGQueryHandle handle)
         {
             if (!graph || !graph->Device || !handle.Valid() || handle.Index >= graph->QueryPools.size())
+            {
                 return VK_NULL_HANDLE;
+            }
 
             const uint32_t frame_slot = FindCurrentFrameContextSlot(graph->Device->SwapchainPtr);
             const auto&    storage    = graph->QueryPools[handle.Index];
@@ -321,13 +375,19 @@ namespace ZEngine::Rendering::Renderers
         VkFramebuffer ResolveGraphFramebuffer(const Hardwares::VulkanDevice* device, const RGPass& pass)
         {
             if (!pass.Handle)
+            {
                 return VK_NULL_HANDLE;
+            }
             if (!pass.Handle->Specification.SwapchainAsRenderTarget)
+            {
                 return pass.Framebuffer ? pass.Framebuffer->Handle : VK_NULL_HANDLE;
+            }
 
             const auto* swapchain = device ? device->SwapchainPtr : nullptr;
             if (!swapchain || !swapchain->CurrentFrame)
+            {
                 return VK_NULL_HANDLE;
+            }
             const uint32_t image_index = swapchain->CurrentFrame->ImageIndex;
             return image_index < swapchain->SwapchainFramebuffers.size() ? swapchain->SwapchainFramebuffers[image_index] : VK_NULL_HANDLE;
         }
@@ -338,12 +398,16 @@ namespace ZEngine::Rendering::Renderers
             // that path does not enable occlusion-query inheritance. Keep query
             // writers on the graphics primary where the graph also resets them.
             if (!pass.IsActive() || !pass.Callback || !pass.RequiresRenderPass || !pass.Handle || !pass.QueryWrites.empty())
+            {
                 return false;
+            }
 
             if (IsGraphicPass(pass))
             {
                 if (!pass.Callback->SupportsSecondaryRecording())
+                {
                     return false;
+                }
                 return device->PhysicalDeviceSupportDynamicRendering || ResolveGraphFramebuffer(device, pass) != VK_NULL_HANDLE;
             }
             return pass.Handle->Specification.Type == Specifications::RenderPassType::COMPUTE;
@@ -407,7 +471,9 @@ namespace ZEngine::Rendering::Renderers
         void RecordGraphSecondary(RenderGraph* graph, RGPass& pass, uint8_t frame_index)
         {
             if (!graph || !CanRecordSecondary(graph->Device, pass) || pass.SecondaryWorker == UINT32_MAX)
+            {
                 return;
+            }
 
 #if ZENGINE_PROFILING
             auto       stage_start       = std::chrono::steady_clock::now();
@@ -415,7 +481,9 @@ namespace ZEngine::Rendering::Renderers
                 const auto   now        = std::chrono::steady_clock::now();
                 const double elapsed_ms = std::chrono::duration<double, std::milli>(now - stage_start).count();
                 if (elapsed_ms >= 1.0)
+                {
                     ZENGINE_PROFILE_VALUE(name, elapsed_ms);
+                }
                 stage_start = now;
             };
 #endif
@@ -473,7 +541,9 @@ namespace ZEngine::Rendering::Renderers
                     {
                         RGPass& pass = task.Graph->Passes[pass_index];
                         if (pass.SecondaryWorker == task.Worker)
+                        {
                             RecordGraphSecondary(task.Graph, pass, task.FrameIndex);
+                        }
                     }
                 }
             }
@@ -516,7 +586,9 @@ namespace ZEngine::Rendering::Renderers
         void AppendEscaped(Core::Containers::String& output, cstring value)
         {
             if (!value)
+            {
                 return;
+            }
             for (const char* current = value; *current; ++current)
             {
                 switch (*current)
@@ -609,7 +681,9 @@ namespace ZEngine::Rendering::Renderers
             {
                 const RGPass& pass = passes[pass_index];
                 if (!pass.QueryWrites.empty())
+                {
                     return true;
+                }
             }
             return false;
         }
@@ -623,12 +697,16 @@ namespace ZEngine::Rendering::Renderers
         {
             const uint32_t pass_index = order[order_index];
             if (pass_index >= passes.size() || !passes[pass_index].IsActive())
+            {
                 continue;
+            }
 
             RGPass& pass = passes[pass_index];
             pass.Queue   = pass.RequestedQueue;
             if ((pass.Queue == Rendering::QueueType::TRANSFER_QUEUE && !has_separate_transfer_queue) || (pass.Queue == Rendering::QueueType::COMPUTE_QUEUE && !has_separate_compute_queue))
+            {
                 pass.Queue = Rendering::QueueType::GRAPHIC_QUEUE;
+            }
 
             const bool isolate_current_pass  = isolate_atmosphere_view_passes && IsAtmosphereViewPass(pass.Name);
             const bool isolate_previous_pass = !out_batches.empty() && isolate_atmosphere_view_passes && IsAtmosphereViewPass(passes[order[out_batches.back().FirstPassOrder + out_batches.back().PassCount - 1]].Name);
@@ -654,12 +732,16 @@ namespace ZEngine::Rendering::Renderers
     {
         out_dependencies.clear();
         if (batches.size() == 0 || pass_dependencies.size() == 0)
+        {
             return;
+        }
 
         Array<uint32_t> batch_for_pass;
         batch_for_pass.init(scratch_arena, passes.size(), passes.size());
         for (uint32_t pass_index = 0; pass_index < passes.size(); ++pass_index)
+        {
             batch_for_pass[pass_index] = UINT32_MAX;
+        }
         for (uint32_t batch_index = 0; batch_index < batches.size(); ++batch_index)
         {
             const auto& batch = batches[batch_index];
@@ -667,7 +749,9 @@ namespace ZEngine::Rendering::Renderers
             {
                 const uint32_t order_index = batch.FirstPassOrder + pass_offset;
                 if (order_index < order.size() && order[order_index] < passes.size())
+                {
                     batch_for_pass[order[order_index]] = batch_index;
+                }
             }
         }
 
@@ -675,11 +759,15 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& dependency = pass_dependencies[dependency_index];
             if (dependency.From >= passes.size() || dependency.To >= passes.size() || !passes[dependency.From].IsActive() || !passes[dependency.To].IsActive())
+            {
                 continue;
+            }
             const uint32_t from_batch = batch_for_pass[dependency.From];
             const uint32_t to_batch   = batch_for_pass[dependency.To];
             if (from_batch == UINT32_MAX || to_batch == UINT32_MAX || from_batch == to_batch || batches[from_batch].Queue == batches[to_batch].Queue)
+            {
                 continue;
+            }
 
             bool already_recorded = false;
             for (const auto& existing : out_dependencies)
@@ -691,7 +779,9 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
             if (!already_recorded)
+            {
                 out_dependencies.push({from_batch, to_batch});
+            }
         }
     }
 
@@ -699,7 +789,9 @@ namespace ZEngine::Rendering::Renderers
     {
         out_transfers.clear();
         if (batches.size() == 0 || resource_count == 0)
+        {
             return;
+        }
 
         Array<uint32_t> batch_for_order;
         batch_for_order.init(scratch_arena, order.size(), order.size());
@@ -707,20 +799,28 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& batch = batches[batch_index];
             for (uint32_t i = 0; i < batch.PassCount; ++i)
+            {
                 batch_for_order[batch.FirstPassOrder + i] = batch_index;
+            }
         }
 
         Array<uint32_t> last_batch_for_resource;
         last_batch_for_resource.init(scratch_arena, resource_count, resource_count);
         for (uint32_t i = 0; i < resource_count; ++i)
+        {
             last_batch_for_resource[i] = UINT32_MAX;
+        }
 
         auto record_access = [&](const RGPassResource& access, uint32_t current_batch) {
             if (!access.Handle.Valid() || access.Handle.Index >= resource_count)
+            {
                 return;
+            }
             const uint32_t previous_batch = last_batch_for_resource[access.Handle.Index];
             if (previous_batch != UINT32_MAX && previous_batch != current_batch && batches[previous_batch].Queue != batches[current_batch].Queue)
+            {
                 out_transfers.push({access.Handle.Index, previous_batch, current_batch});
+            }
             last_batch_for_resource[access.Handle.Index] = current_batch;
         };
 
@@ -728,12 +828,18 @@ namespace ZEngine::Rendering::Renderers
         {
             const uint32_t pass_index = order[order_index];
             if (pass_index >= passes.size() || !passes[pass_index].IsActive())
+            {
                 continue;
+            }
             const uint32_t batch_index = batch_for_order[order_index];
             for (const auto& read : passes[pass_index].Reads)
+            {
                 record_access(read, batch_index);
+            }
             for (const auto& write : passes[pass_index].Writes)
+            {
                 record_access(write, batch_index);
+            }
         }
     }
 
@@ -789,7 +895,9 @@ namespace ZEngine::Rendering::Renderers
     {
         const uint32_t index = static_cast<uint32_t>(access);
         if (index >= static_cast<uint32_t>(RGAccess::Count_))
+        {
             return {};
+        }
 
         const auto& access_info = kAccessTable[index];
         return {access_info.Stage, access_info.Access, access_info.Layout};
@@ -799,7 +907,9 @@ namespace ZEngine::Rendering::Renderers
     {
         RGResourceState state = GetRGAccessState(access);
         if (access != RGAccess::ShaderRead && access != RGAccess::ShaderReadWrite && access != RGAccess::StorageWrite)
+        {
             return state;
+        }
 
         switch (pipeline_type)
         {
@@ -819,42 +929,66 @@ namespace ZEngine::Rendering::Renderers
     {
         VkPipelineStageFlags2 result = VK_PIPELINE_STAGE_2_NONE;
         if (HasRGShaderStage(stages, RGShaderStages::Vertex))
+        {
             result |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        }
         if (HasRGShaderStage(stages, RGShaderStages::TessCtrl))
+        {
             result |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT;
+        }
         if (HasRGShaderStage(stages, RGShaderStages::TessEval))
+        {
             result |= VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
+        }
         if (HasRGShaderStage(stages, RGShaderStages::Geometry))
+        {
             result |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+        }
         if (HasRGShaderStage(stages, RGShaderStages::Fragment))
+        {
             result |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        }
         if (HasRGShaderStage(stages, RGShaderStages::Compute))
+        {
             result |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        }
         return result;
     }
 
     static RGResourceState GetPassResourceState(const RGPass& pass, const RGPassResource& resource)
     {
         if (resource.HasStateOverride)
+        {
             return resource.StateOverride;
+        }
 
         if (pass.Callback)
+        {
             return GetRGAccessState(resource.Access, pass.Callback->GetPipelineType());
+        }
         if (pass.Handle)
+        {
             return GetRGAccessState(resource.Access, pass.Handle->Specification.Type);
+        }
         return GetRGAccessState(resource.Access);
     }
 
     static VkImage GetVkImage(Hardwares::VulkanDevice* device, Textures::TextureHandle handle)
     {
         if (!handle.Valid())
+        {
             return VK_NULL_HANDLE;
+        }
         auto* tex = device->GlobalTextures.Access(handle);
         if (!tex)
+        {
             return VK_NULL_HANDLE;
+        }
         auto* img_buf = device->ImageBufferManager.Access(tex->BufferHandle);
         if (!img_buf)
+        {
             return VK_NULL_HANDLE;
+        }
         return img_buf->GetBuffer().Handle;
     }
 
@@ -866,7 +1000,9 @@ namespace ZEngine::Rendering::Renderers
         {
             auto* tex = device->GlobalTextures.Access(res.TextureHandle);
             if (tex && tex->IsDepthTexture)
+            {
                 depth = true;
+            }
         }
         VkImageSubresourceRange r = {};
         r.aspectMask              = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -894,7 +1030,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto* texture = device->GlobalTextures.Access(resource.TextureHandle);
             if (texture)
+            {
                 return texture->Specification.MipLevelCount;
+            }
         }
         return resource.Spec.MipLevelCount;
     }
@@ -905,7 +1043,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto* texture = device->GlobalTextures.Access(resource.TextureHandle);
             if (texture)
+            {
                 return texture->Specification.LayerCount;
+            }
         }
         return resource.Spec.LayerCount;
     }
@@ -917,12 +1057,16 @@ namespace ZEngine::Rendering::Renderers
         const uint32_t           mip_count         = GetResourceMipLevelCount(resource, device);
         const uint32_t           layer_count       = GetResourceLayerCount(resource, device);
         if (aspects == 0 || (aspects & ~available_aspects) != 0 || mip_count == 0 || layer_count == 0 || declared.BaseMipLevel >= mip_count || declared.BaseArrayLayer >= layer_count)
+        {
             return false;
+        }
 
         const uint32_t resolved_mip_count   = declared.LevelCount == VK_REMAINING_MIP_LEVELS ? mip_count - declared.BaseMipLevel : declared.LevelCount;
         const uint32_t resolved_layer_count = declared.LayerCount == VK_REMAINING_ARRAY_LAYERS ? layer_count - declared.BaseArrayLayer : declared.LayerCount;
         if (resolved_mip_count == 0 || resolved_mip_count > mip_count - declared.BaseMipLevel || resolved_layer_count == 0 || resolved_layer_count > layer_count - declared.BaseArrayLayer)
+        {
             return false;
+        }
 
         *resolved = {.AspectMask = aspects, .BaseMipLevel = declared.BaseMipLevel, .LevelCount = resolved_mip_count, .BaseArrayLayer = declared.BaseArrayLayer, .LayerCount = resolved_layer_count};
         return true;
@@ -933,7 +1077,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& state : states)
         {
             if (state.Range.AspectMask == range.AspectMask && state.Range.BaseMipLevel == range.BaseMipLevel && state.Range.LevelCount == range.LevelCount && state.Range.BaseArrayLayer == range.BaseArrayLayer && state.Range.LayerCount == range.LayerCount)
+            {
                 return &state;
+            }
         }
         return nullptr;
     }
@@ -941,7 +1087,9 @@ namespace ZEngine::Rendering::Renderers
     static RGSubresourceState& GetSubresourceState(Core::Containers::Array<RGSubresourceState>& states, const RGSubresourceRange& range, const RGResourceState& initial_state)
     {
         if (auto* state = FindSubresourceState(states, range))
+        {
             return *state;
+        }
         return states.push_use({.Range = range, .State = initial_state});
     }
 
@@ -1021,10 +1169,14 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto* swapchain = graph->Device->SwapchainPtr;
             if (!swapchain || !swapchain->CurrentFrame)
+            {
                 return false;
+            }
             const uint32_t image_index = swapchain->CurrentFrame->ImageIndex;
             if (image_index >= swapchain->SwapchainImageViews.size())
+            {
                 return false;
+            }
             *image_view   = swapchain->SwapchainImageViews[image_index];
             *image_format = graph->Device->SurfaceFormat.format;
             *width        = swapchain->SwapchainImageWidth;
@@ -1036,18 +1188,26 @@ namespace ZEngine::Rendering::Renderers
 
         RGSubresourceRange range;
         if (!ResolveSubresourceRange(resource, use.Range, graph->Device, &range))
+        {
             return false;
+        }
         const auto* texture = graph->Device->GlobalTextures.Access(resource.TextureHandle);
         if (!texture)
+        {
             return false;
+        }
         auto* image_buffer = graph->Device->ImageBufferManager.Access(texture->BufferHandle);
         if (!image_buffer)
+        {
             return false;
+        }
         // This renderer does not enable VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT
         // for volume images. A 3D LUT consequently has no framebuffer-compatible
         // view and must remain a sampled/storage resource.
         if (image_buffer->Specification.BufferUsageType == Specifications::ImageBufferUsageType::SINGLE_3D_IMAGE)
+        {
             return false;
+        }
 
         const VkImageSubresourceRange vk_range  = ToVkSubresourceRange(range);
         const VkImageViewType         view_type = range.LayerCount == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -1076,7 +1236,9 @@ namespace ZEngine::Rendering::Renderers
     {
         RGDynamicRenderingBeginResult result = {};
         if (!graph || !pass.Handle || !command_buffer)
+        {
             return result;
+        }
 
         auto* const               graphic_pass           = static_cast<RenderPasses::GraphicPass*>(pass.Handle);
         VkRenderingAttachmentInfo color_attachments[16]  = {};
@@ -1101,7 +1263,9 @@ namespace ZEngine::Rendering::Renderers
         };
         auto add_attachment = [&](const RGPassResource& use, bool is_depth) {
             if (!use.Handle.Valid() || use.Handle.Index >= graph->Resources.size())
+            {
                 return false;
+            }
 
             const RGResource& resource     = graph->Resources[use.Handle.Index];
             VkImageView       image_view   = VK_NULL_HANDLE;
@@ -1111,7 +1275,9 @@ namespace ZEngine::Rendering::Renderers
             uint32_t          height       = 0;
             uint32_t          layer_count  = 0;
             if (!GetGraphAttachmentView(graph, resource, use, &image_view, &image_format, &width, &height, &layer_count, &clear_value) || !establish_render_area(width, height, layer_count))
+            {
                 return false;
+            }
 
             VkRenderingAttachmentInfo attachment = {};
             attachment.sType                     = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -1127,7 +1293,9 @@ namespace ZEngine::Rendering::Renderers
             if (is_depth)
             {
                 if (has_depth_attachment)
+                {
                     return false;
+                }
                 depth_attachment       = attachment;
                 has_depth_attachment   = true;
                 has_stencil_attachment = image_format == VK_FORMAT_D16_UNORM_S8_UINT || image_format == VK_FORMAT_D24_UNORM_S8_UINT || image_format == VK_FORMAT_D32_SFLOAT_S8_UINT || image_format == VK_FORMAT_S8_UINT;
@@ -1135,7 +1303,9 @@ namespace ZEngine::Rendering::Renderers
             else
             {
                 if (color_attachment_count >= 16)
+                {
                     return false;
+                }
                 color_attachments[color_attachment_count++] = attachment;
             }
             result.UsesSwapchain = result.UsesSwapchain || resource.Kind == RGResourceKind::Swapchain;
@@ -1167,7 +1337,9 @@ namespace ZEngine::Rendering::Renderers
         }
 
         if (result.UsesSwapchain)
+        {
             command_buffer->TransitionSwapchainImageToColorAttachment();
+        }
 
         graphic_pass->RenderAreaWidth  = render_width;
         graphic_pass->RenderAreaHeight = render_height;
@@ -1235,7 +1407,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : Slots)
         {
             for (auto& alias : slot.Aliases)
+            {
                 alias.Active = false;
+            }
         }
     }
 
@@ -1244,14 +1418,20 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : Slots)
         {
             if (slot.FreeAfterPass >= first_pass)
+            {
                 continue;
+            }
             const auto& s = slot.Spec;
             if (!HasCompatibleImageLayout(s, spec))
+            {
                 continue;
+            }
             // Reuse is legal only when the existing image was created with every
             // usage bit required by the new logical resource.
             if (!HasImageUsageSuperset(s, spec))
+            {
                 continue;
+            }
             return slot.Handle;
         }
         return {};
@@ -1300,13 +1480,17 @@ namespace ZEngine::Rendering::Renderers
             {
                 auto& alias = slot.Aliases[alias_index - 1];
                 if (alias.Active || Helpers::secure_strcmp(alias.Name, name) != 0 || !HasCompatibleImageLayout(alias.Spec, spec) || !HasImageUsageSuperset(alias.Spec, spec))
+                {
                     continue;
+                }
 
                 bool overlaps = false;
                 for (const auto& other : slot.Aliases)
                 {
                     if (&other == &alias || !other.Active)
+                    {
                         continue;
+                    }
                     if (LifetimesOverlap(first_pass, last_pass, other.FirstPass, other.LastPass))
                     {
                         overlaps = true;
@@ -1314,7 +1498,9 @@ namespace ZEngine::Rendering::Renderers
                     }
                 }
                 if (overlaps)
+                {
                     continue;
+                }
                 alias.FirstPass = first_pass;
                 alias.LastPass  = last_pass;
                 alias.Active    = true;
@@ -1329,7 +1515,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : Slots)
         {
             if (!slot.Handle.Valid() || !HasCompatibleImageLayout(slot.Spec, spec))
+            {
                 continue;
+            }
 
             bool overlaps = false;
             for (const auto& alias : slot.Aliases)
@@ -1341,7 +1529,9 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
             if (!overlaps)
+            {
                 return &slot;
+            }
         }
         return nullptr;
     }
@@ -1349,7 +1539,9 @@ namespace ZEngine::Rendering::Renderers
     void RGTransientPool::RegisterAlias(RGTransientSlot* slot, cstring name, Textures::TextureHandle handle, const Specifications::TextureSpecification& spec, uint32_t first_pass, uint32_t last_pass)
     {
         if (!slot)
+        {
             return;
+        }
         slot->Aliases.push({.Name = name, .Handle = handle, .Spec = spec, .FirstPass = first_pass, .LastPass = last_pass, .Active = true});
     }
 
@@ -1369,7 +1561,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : Slots)
         {
             for (auto& alias : slot.Aliases)
+            {
                 alias.Active = false;
+            }
         }
     }
 
@@ -1378,7 +1572,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : Slots)
         {
             if (slot.FreeAfterPass >= first_pass || slot.Size < size || (slot.Usage & usage) != usage)
+            {
                 continue;
+            }
             return slot.Buffer;
         }
         return nullptr;
@@ -1414,13 +1610,17 @@ namespace ZEngine::Rendering::Renderers
             {
                 auto& alias = slot.Aliases[alias_index - 1];
                 if (alias.Active || Helpers::secure_strcmp(alias.Name, name) != 0 || alias.Size < size || (alias.Usage & usage) != usage)
+                {
                     continue;
+                }
 
                 bool overlaps = false;
                 for (const auto& other : slot.Aliases)
                 {
                     if (&other == &alias || !other.Active)
+                    {
                         continue;
+                    }
                     if (LifetimesOverlap(first_pass, last_pass, other.FirstPass, other.LastPass))
                     {
                         overlaps = true;
@@ -1428,7 +1628,9 @@ namespace ZEngine::Rendering::Renderers
                     }
                 }
                 if (overlaps)
+                {
                     continue;
+                }
                 alias.FirstPass = first_pass;
                 alias.LastPass  = last_pass;
                 alias.Active    = true;
@@ -1443,7 +1645,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : Slots)
         {
             if (!slot.Buffer || slot.Size < size || (slot.Usage & usage) != usage)
+            {
                 continue;
+            }
 
             bool overlaps = false;
             for (const auto& alias : slot.Aliases)
@@ -1455,7 +1659,9 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
             if (!overlaps)
+            {
                 return &slot;
+            }
         }
         return nullptr;
     }
@@ -1463,7 +1669,9 @@ namespace ZEngine::Rendering::Renderers
     void RGTransientBufferPool::RegisterAlias(RGTransientBufferSlot* slot, cstring name, Core::Memory::BufferView* buffer, VkDeviceSize size, VkBufferUsageFlags usage, uint32_t first_pass, uint32_t last_pass)
     {
         if (!slot)
+        {
             return;
+        }
         slot->Aliases.push({.Name = name, .Buffer = buffer, .Size = size, .Usage = usage, .FirstPass = first_pass, .LastPass = last_pass, .Active = true});
     }
 
@@ -1500,7 +1708,9 @@ namespace ZEngine::Rendering::Renderers
         InitializeTimestampFrames();
 
         for (uint32_t i = 0; i < QueueTimelineCount; ++i)
+        {
             QueueTimelines[i] = ZPushStructCtorArgs<Rendering::Primitives::Semaphore>(Device->Arena, Device, true);
+        }
 
         ResourceBuilder   = ZPushStruct<RenderGraphResourceBuilder>(Device->Arena);
         ResourceInspector = ZPushStruct<RenderGraphResourceInspector>(Device->Arena);
@@ -2575,22 +2785,32 @@ namespace ZEngine::Rendering::Renderers
         for (const auto& read : pass.Reads)
         {
             if (!read.Handle.Valid() || read.Handle.Index >= Resources.size())
+            {
                 continue;
+            }
             if (read.Access != RGAccess::DepthRead && read.Access != RGAccess::DepthWrite)
+            {
                 continue;
+            }
 
             const RGResource& resource = Resources[read.Handle.Index];
             if (!resource.TextureHandle.Valid())
+            {
                 continue;
+            }
             if (specification.Inputs.capacity() == 0)
+            {
                 specification.Inputs.init(Device->Arena, 4);
+            }
             specification.Inputs.push(resource.TextureHandle);
         }
 
         for (const auto& write : pass.Writes)
         {
             if (!write.Handle.Valid() || write.Handle.Index >= Resources.size())
+            {
                 continue;
+            }
 
             const RGResource& resource = Resources[write.Handle.Index];
             if (resource.Kind == RGResourceKind::Swapchain)
@@ -2599,11 +2819,17 @@ namespace ZEngine::Rendering::Renderers
                 continue;
             }
             if (!resource.TextureHandle.Valid())
+            {
                 continue;
+            }
             if (specification.ExternalOutputs.capacity() == 0)
+            {
                 specification.ExternalOutputs.init(Device->Arena, 4);
+            }
             if (specification.ExternalOutputLoadOps.capacity() == 0)
+            {
                 specification.ExternalOutputLoadOps.init(Device->Arena, 4);
+            }
             specification.ExternalOutputs.push(resource.TextureHandle);
             specification.ExternalOutputLoadOps.push(write.LoadOp);
         }
@@ -2699,9 +2925,13 @@ namespace ZEngine::Rendering::Renderers
     {
         RenderGraphFrameContext resolved_context = frame_context;
         if (resolved_context.RenderWidth == 0)
+        {
             resolved_context.RenderWidth = RenderWidth;
+        }
         if (resolved_context.RenderHeight == 0)
+        {
             resolved_context.RenderHeight = RenderHeight;
+        }
 
         m_compile_valid     = false;
         TransientStatistics = {};
@@ -2721,10 +2951,14 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& tickets = static_cast<Rendering::RenderResourceManager*>(Device->RRM)->GetStreamingUploadTickets();
             for (const auto& ticket : tickets)
+            {
                 StreamingUploadTickets.push(ticket);
+            }
         }
         for (const auto& resource : ImportedResources)
+        {
             AddImportedResourceToFrame(resource);
+        }
 
         for (uint32_t i = 0; i < PersistentPasses.size(); ++i)
         {
@@ -2744,7 +2978,9 @@ namespace ZEngine::Rendering::Renderers
             pass.FramebufferHeight     = persistent.FramebufferHeight;
             pass.FramebufferLayers     = persistent.FramebufferLayers;
             for (uint32_t view_index = 0; view_index < pass.FramebufferViewCount && view_index < 16; ++view_index)
+            {
                 pass.FramebufferViews[view_index] = persistent.FramebufferViews[view_index];
+            }
             pass.Reads.init(&FrameArena, 8);
             pass.Writes.init(&FrameArena, 8);
             pass.QueryWrites.init(&FrameArena, 2);
@@ -2761,7 +2997,9 @@ namespace ZEngine::Rendering::Renderers
                 CaptureRegistrationSnapshot(*this, &snapshot);
                 pass.Enabled = pass.Callback->Register(Device, pass.Name, resolved_context, ResourceBuilder, ResourceInspector);
                 if (!pass.Enabled)
+                {
                     RollbackFailedPassRegistration(*this, pass, snapshot);
+                }
             }
         }
         ResourceBuilder->CurrentPass = UINT32_MAX;
@@ -2795,7 +3033,9 @@ namespace ZEngine::Rendering::Renderers
             uint32_t pi   = SortedPassIndices[i];
             RGPass&  pass = Passes[pi];
             if (!pass.IsActive() || !pass.Callback)
+            {
                 continue;
+            }
 
             bool pipeline_created = false;
             if (pass.RequiresRenderPass && !pass.Handle)
@@ -2926,7 +3166,9 @@ namespace ZEngine::Rendering::Renderers
 
             pass.Callback->Prepare(Device, SceneData, ResourceInspector, pass.Handle);
             if (pass.Persistent)
+            {
                 pass.Persistent->Handle = pass.Handle;
+            }
 
             BindDeclaredResources(pass);
             if (pass.RequiresRenderPass && (!pass.Handle || !pass.Handle->Verify()))
@@ -3009,7 +3251,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& resource : Resources)
         {
             if (resource.Kind == RGResourceKind::Buffer && resource.External)
+            {
                 resource.RuntimeState = resource.InitialState;
+            }
         }
 
         auto scratch = ZGetScratch(Device->Arena);
@@ -3033,11 +3277,15 @@ namespace ZEngine::Rendering::Renderers
         // first operation can be a layout transition or a compute dispatch, so
         // retain the producer writes for the complete destination scope.
         if (Device->SwapchainPtr->RenderTimelineNextValue != 0)
+        {
             Device->SwapchainPtr->FrameAsyncOperations.push({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, Device->SwapchainPtr->RenderTimelineNextValue, Device->SwapchainPtr->RenderTimeline});
+        }
         for (uint32_t queue_index = 0; queue_index < QueueTimelineCount; ++queue_index)
         {
             if (QueueTimelineValues[queue_index] != 0)
+            {
                 Device->SwapchainPtr->FrameAsyncOperations.push({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, QueueTimelineValues[queue_index], QueueTimelines[queue_index]});
+            }
         }
         const uint32_t external_async_operation_count = static_cast<uint32_t>(Device->SwapchainPtr->FrameAsyncOperations.size());
         const uint32_t final_batch_index              = static_cast<uint32_t>(QueueBatches.size() - 1);
@@ -3064,7 +3312,9 @@ namespace ZEngine::Rendering::Renderers
             Array<uint32_t> secondary_counts;
             secondary_counts.init(scratch.Arena, worker_count * QueueTimelineCount, worker_count * QueueTimelineCount);
             for (uint32_t i = 0; i < secondary_counts.size(); ++i)
+            {
                 secondary_counts[i] = 0;
+            }
 
             // Assign globally monotonic per-(worker, queue) ordinals before
             // growing pools. Worker tasks only acquire pre-existing buffers.
@@ -3074,10 +3324,14 @@ namespace ZEngine::Rendering::Renderers
                 for (uint32_t pass_index : level.PassIndices)
                 {
                     if (pass_index >= Passes.size())
+                    {
                         continue;
+                    }
                     RGPass& pass = Passes[pass_index];
                     if (!CanRecordSecondary(Device, pass))
+                    {
                         continue;
+                    }
 
                     const uint32_t queue_index = static_cast<uint32_t>(pass.Queue);
                     ZENGINE_VALIDATE_ASSERT(queue_index < QueueTimelineCount, "Invalid render graph queue type")
@@ -3093,7 +3347,9 @@ namespace ZEngine::Rendering::Renderers
                 {
                     const uint32_t count = secondary_counts[worker * QueueTimelineCount + queue];
                     if (count > 0)
+                    {
                         Device->CommandBufferMgr->PrepareWorkerSecondary(static_cast<Rendering::QueueType>(queue), frame_index, worker, count);
+                    }
                 }
             }
 
@@ -3108,7 +3364,9 @@ namespace ZEngine::Rendering::Renderers
                 for (uint32_t pass_index : level.PassIndices)
                 {
                     if (pass_index >= Passes.size())
+                    {
                         continue;
+                    }
                     const uint32_t worker = Passes[pass_index].SecondaryWorker;
                     if (worker < worker_count && !worker_has_work[worker])
                     {
@@ -3117,14 +3375,18 @@ namespace ZEngine::Rendering::Renderers
                     }
                 }
                 if (task_count == 0)
+                {
                     continue;
+                }
 
                 RenderGraphSecondaryRecordTask tasks[Helpers::ThreadPool::MAX_WORKERS] = {};
                 Helpers::Task                  batch[Helpers::ThreadPool::MAX_WORKERS] = {};
                 for (uint32_t worker = 0; worker < worker_count; ++worker)
                 {
                     if (!worker_has_work[worker])
+                    {
                         continue;
+                    }
 
                     auto& task      = tasks[worker];
                     task.Graph      = this;
@@ -3158,12 +3420,16 @@ namespace ZEngine::Rendering::Renderers
 
         auto add_wait = [](Array<VkSemaphoreSubmitInfo>& waits, Rendering::Primitives::Semaphore* timeline, uint64_t value, VkPipelineStageFlags2 stages) {
             if (!timeline || value == 0)
+            {
                 return;
+            }
 
             for (auto& wait : waits)
             {
                 if (wait.semaphore != timeline->GetHandle())
+                {
                     continue;
+                }
                 wait.value      = std::max(wait.value, value);
                 wait.stageMask |= stages;
                 return;
@@ -3185,16 +3451,22 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& transfer : QueueOwnershipTransfers)
             {
                 if ((release ? transfer.FromBatch : transfer.ToBatch) != batch_index || transfer.ResourceIndex >= Resources.size() || transfer.FromBatch >= QueueBatches.size() || transfer.ToBatch >= QueueBatches.size())
+                {
                     continue;
+                }
                 RGResource& resource = Resources[transfer.ResourceIndex];
                 const auto& source   = QueueBatches[transfer.FromBatch];
                 const auto& dest     = QueueBatches[transfer.ToBatch];
                 if (Device->GetQueue(source.Queue).FamilyIndex == Device->GetQueue(dest.Queue).FamilyIndex)
+                {
                     continue;
+                }
                 if (resource.Kind == RGResourceKind::Buffer)
                 {
                     if (!resource.Buffer || resource.Buffer->Handle == VK_NULL_HANDLE)
+                    {
                         continue;
+                    }
                     VkBufferMemoryBarrier2 barrier = {
                         .sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
                         .srcStageMask        = release ? resource.RuntimeState.Stage : VK_PIPELINE_STAGE_2_NONE,
@@ -3212,10 +3484,14 @@ namespace ZEngine::Rendering::Renderers
                 {
                     VkImage image = GetVkImage(Device, resource.TextureHandle);
                     if (image == VK_NULL_HANDLE)
+                    {
                         continue;
+                    }
                     RGSubresourceRange range = transfer.Range;
                     if (range.AspectMask == 0 && !ResolveSubresourceRange(resource, {}, Device, &range))
+                    {
                         continue;
+                    }
                     auto&                 state   = GetSubresourceState(resource.RuntimeSubresourceStates, range, resource.InitialState);
                     VkImageMemoryBarrier2 barrier = {
                         .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
@@ -3237,7 +3513,9 @@ namespace ZEngine::Rendering::Renderers
                     }
                 }
                 if (!release && resource.Kind == RGResourceKind::Buffer)
+                {
                     resource.RuntimeState = {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, resource.RuntimeState.Layout};
+                }
             }
             if (!image_barriers.empty() || !buffer_barriers.empty())
             {
@@ -3255,18 +3533,24 @@ namespace ZEngine::Rendering::Renderers
             for (uint32_t i = batch.FirstPassOrder; i < batch_end; ++i)
             {
                 if (i >= SortedPassIndices.size())
+                {
                     break;
+                }
 
                 RGPass& pass = Passes[SortedPassIndices[i]];
                 if (!pass.IsActive())
+                {
                     continue;
+                }
 
                 // Every path below, including a pass skipped for missing runtime
                 // objects, closes this label before advancing to the next pass.
                 target->BeginDebugLabel(pass.Name);
                 const uint32_t timestamp_query = timestamp_frame ? AllocateTimestampPair(*timestamp_frame, pass.Name, pass.Queue) : UINT32_MAX;
                 if (timestamp_query != UINT32_MAX)
+                {
                     target->WriteTimestamp2(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamp_frame->QueryPool, timestamp_query);
+                }
 
                 // Stamp compile-time transition intents with this frame's actual image
                 // and old state. Imported resources may change backing image and layouts
@@ -3283,7 +3567,9 @@ namespace ZEngine::Rendering::Renderers
                     RGResource  standalone_resource = {};
                     RGResource* resource            = nullptr;
                     if (plan.ResourceIndex < Resources.size())
+                    {
                         resource = &Resources[plan.ResourceIndex];
+                    }
                     else
                     {
                         standalone_resource.TextureHandle = plan.Ticket.Texture;
@@ -3292,22 +3578,30 @@ namespace ZEngine::Rendering::Renderers
 
                     RGSubresourceRange range = {};
                     if (!ResolveSubresourceRange(*resource, {}, Device, &range))
+                    {
                         continue;
+                    }
                     VkImage image = GetVkImage(Device, plan.Ticket.Texture);
                     if (image == VK_NULL_HANDLE)
+                    {
                         continue;
+                    }
 
                     const uint32_t consumer_family = Device->GetQueue(pass.Queue).FamilyIndex;
                     barriers.push(BuildRGStreamingAcquireBarrier(plan.Ticket, plan.DestinationState, consumer_family, image, range));
                     plan.BarrierRecorded = true;
                     if (plan.ResourceIndex < Resources.size())
+                    {
                         Resources[plan.ResourceIndex].RuntimeState = plan.DestinationState;
+                    }
                 }
 
                 for (const auto& plan : pass.AliasingBarrierPlans)
                 {
                     if (plan.SourceResourceIndex >= Resources.size() || plan.DestinationResourceIndex >= Resources.size())
+                    {
                         continue;
+                    }
 
                     // The two resources are separate VkImage/VkBuffer objects, so
                     // an image or buffer barrier cannot describe this dependency.
@@ -3326,7 +3620,9 @@ namespace ZEngine::Rendering::Renderers
                 for (const auto& plan : pass.BarrierPlans)
                 {
                     if (plan.ResourceIndex >= Resources.size())
+                    {
                         continue;
+                    }
 
                     RGResource& res   = Resources[plan.ResourceIndex];
                     const auto& dst   = plan.DestinationState;
@@ -3339,7 +3635,9 @@ namespace ZEngine::Rendering::Renderers
 
                     const VkImageMemoryBarrier2 b = BuildRGImageBarrier(plan, state.State, GetVkImage(Device, res.TextureHandle));
                     if (b.image == VK_NULL_HANDLE)
+                    {
                         continue;
+                    }
 
                     barriers.push(b);
                     state.State      = {dst.Stage, dst.Access, dst.Layout};
@@ -3349,10 +3647,14 @@ namespace ZEngine::Rendering::Renderers
                 for (const auto& plan : pass.BufferBarrierPlans)
                 {
                     if (plan.ResourceIndex >= Resources.size())
+                    {
                         continue;
+                    }
                     RGResource& res = Resources[plan.ResourceIndex];
                     if (!res.Buffer || res.Buffer->Handle == VK_NULL_HANDLE)
+                    {
                         continue;
+                    }
                     const auto& dst = plan.DestinationState;
                     if (!NeedsBufferBarrier(res.RuntimeState, dst))
                     {
@@ -3412,7 +3714,9 @@ namespace ZEngine::Rendering::Renderers
                 if (!query_pools_valid)
                 {
                     if (timestamp_query != UINT32_MAX)
+                    {
                         target->WriteTimestamp2(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamp_frame->QueryPool, timestamp_query + 1);
+                    }
                     target->EndDebugLabel();
                     continue;
                 }
@@ -3485,7 +3789,9 @@ namespace ZEngine::Rendering::Renderers
                         }
                     }
                     if (timestamp_query != UINT32_MAX)
+                    {
                         target->WriteTimestamp2(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamp_frame->QueryPool, timestamp_query + 1);
+                    }
                     target->EndDebugLabel();
                     continue;
                 }
@@ -3497,7 +3803,9 @@ namespace ZEngine::Rendering::Renderers
                 if (!pass.Callback || (pass.RequiresRenderPass && !pass.Handle) || (requires_legacy_framebuffer && framebuffer == VK_NULL_HANDLE))
                 {
                     if (timestamp_query != UINT32_MAX)
+                    {
                         target->WriteTimestamp2(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamp_frame->QueryPool, timestamp_query + 1);
+                    }
                     target->EndDebugLabel();
                     continue;
                 }
@@ -3511,7 +3819,9 @@ namespace ZEngine::Rendering::Renderers
                     {
                         ZENGINE_CORE_ERROR("[RenderGraph] Conditional pass '{}' has no valid condition buffer", pass.Name ? pass.Name : "?")
                         if (timestamp_query != UINT32_MAX)
+                        {
                             target->WriteTimestamp2(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamp_frame->QueryPool, timestamp_query + 1);
+                        }
                         target->EndDebugLabel();
                         continue;
                     }
@@ -3542,7 +3852,9 @@ namespace ZEngine::Rendering::Renderers
                             query_writer_executed = true;
                             target->EndDynamicRendering();
                             if (dynamic_rendering.UsesSwapchain)
+                            {
                                 target->TransitionSwapchainImageToPresent();
+                            }
                         }
                     }
                     else if (secondary_was_assigned && pass.Secondary && pass.SecondaryRecorded)
@@ -3565,7 +3877,9 @@ namespace ZEngine::Rendering::Renderers
                 else if (pass.Handle && pass.Handle->Specification.Type == Specifications::RenderPassType::COMPUTE && secondary_was_assigned)
                 {
                     if (pass.Secondary && pass.SecondaryRecorded)
+                    {
                         target->ExecuteSecondaryCommandBuffer(pass.Secondary);
+                    }
                 }
                 else
                 {
@@ -3573,11 +3887,17 @@ namespace ZEngine::Rendering::Renderers
                     query_writer_executed = true;
                 }
                 if (conditional_began)
+                {
                     target->EndConditionalRendering();
+                }
                 if (query_writer_executed && !pass.QueryWrites.empty())
+                {
                     MarkQueryWritesRecorded(pass);
+                }
                 if (timestamp_query != UINT32_MAX)
+                {
                     target->WriteTimestamp2(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamp_frame->QueryPool, timestamp_query + 1);
+                }
                 target->EndDebugLabel();
             }
             emit_ownership_barriers(batch_index, true, target);
@@ -3608,8 +3928,12 @@ namespace ZEngine::Rendering::Renderers
                 {
                     const RGPass& pass = Passes[SortedPassIndices[order_index]];
                     for (const auto& plan : pass.StreamingAcquirePlans)
+                    {
                         if (plan.BarrierRecorded)
+                        {
                             Device->SwapchainPtr->FrameAsyncOperations.push({plan.DestinationState.Stage, plan.Ticket.CompletionValue, plan.Ticket.CompletionTimeline});
+                        }
+                    }
                 }
                 // This command buffer is submitted by Present(). Do not retire its
                 // tickets until vkQueueSubmit2 has accepted that submission.
@@ -3633,15 +3957,21 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& dependency : QueueDependencies)
             {
                 if (dependency.ToBatch != batch_index || dependency.FromBatch >= batch_signal_values.size())
+                {
                     continue;
+                }
                 add_wait(wait_infos, batch_timelines[dependency.FromBatch], batch_signal_values[dependency.FromBatch], VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
             }
             for (uint32_t order_index = batch.FirstPassOrder; order_index < batch.FirstPassOrder + batch.PassCount && order_index < SortedPassIndices.size(); ++order_index)
             {
                 const RGPass& pass = Passes[SortedPassIndices[order_index]];
                 for (const auto& plan : pass.StreamingAcquirePlans)
+                {
                     if (plan.BarrierRecorded)
+                    {
                         add_wait(wait_infos, plan.Ticket.CompletionTimeline, plan.Ticket.CompletionValue, plan.DestinationState.Stage);
+                    }
+                }
             }
 
             const uint32_t timeline_index = static_cast<uint32_t>(batch.Queue);
@@ -3699,7 +4029,9 @@ namespace ZEngine::Rendering::Renderers
         }
 
         if (timestamp_frame)
+        {
             timestamp_frame->Submitted = !graph_submission_failed && timestamp_frame->QueryCount > 0;
+        }
 
         // A pass may have declined or failed to record an individual readback
         // while the remainder of the graph still submitted successfully.
@@ -3844,7 +4176,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& slot : TransientPool.Slots)
         {
             if (!slot.Handle.Valid() || !slot.Spec.IsRenderTargetSized)
+            {
                 continue;
+            }
             slot.Spec.Width          = width;
             slot.Spec.Height         = height;
             const auto previous_root = slot.Handle;
@@ -3882,18 +4216,24 @@ namespace ZEngine::Rendering::Renderers
         // accepted submissions keep their own pins instead of observing mutation.
 
         if (const auto* idx = ResourceIndex.find(RendererResourceName::FrameColorRenderTargetName))
+        {
             Device->RequestDescriptorUpdate(Resources[*idx].TextureHandle);
+        }
 
         // Both backends must resolve the new exact image versions. Legacy render
         // pass compatibility is stable, but its clear-value lists are not handles
         // to the retired images.
         for (auto& pass : Passes)
+        {
             SynchronizeCompiledPassResources(pass);
+        }
 
         AllocateFramebuffers();
 
         for (auto& pass : Passes)
+        {
             BindDeclaredResources(pass);
+        }
         return true;
     }
 
@@ -3978,7 +4318,9 @@ namespace ZEngine::Rendering::Renderers
             {
                 const auto& alias = slot.Aliases[alias_index - 1];
                 if (alias.Handle.Index == slot.Handle.Index && alias.Handle.Generation == slot.Handle.Generation)
+                {
                     continue;
+                }
                 Device->DestroyTexture(alias.Handle);
             }
             Device->DestroyTexture(slot.Handle);
@@ -3990,7 +4332,9 @@ namespace ZEngine::Rendering::Renderers
             {
                 const auto* const alias = &slot.Aliases[alias_index - 1];
                 if (alias->Buffer == slot.Buffer || !alias->Buffer || alias->Buffer->Handle == VK_NULL_HANDLE)
+                {
                     continue;
+                }
                 Hardwares::DeferredFreeEntry entry = {};
                 entry.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::Buffer;
                 entry.Data.Buffer                  = *alias->Buffer;
@@ -4031,7 +4375,9 @@ namespace ZEngine::Rendering::Renderers
                 pass.PreparedSceneAttachment = nullptr;
             }
             if (pass.Callback)
+            {
                 pass.Callback->Deinitialize(Device);
+            }
         }
 
         FrameArena.Shutdown();
@@ -4051,7 +4397,9 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraph::ImportStreamingTexture(cstring name, const Hardwares::StreamingUploadTicket& ticket)
     {
         if (!ticket.Texture.Valid() || !ticket.CompletionTimeline || ticket.CompletionValue == 0 || ticket.PostReleaseLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        {
             return {};
+        }
 
         // The ticket's producer performed the TRANSFER_DST -> final-layout release.
         // The graph emits the matching acquire immediately before the first consumer.
@@ -4073,13 +4421,17 @@ namespace ZEngine::Rendering::Renderers
     bool RenderGraph::UpdateImportedBuffer(cstring name, const Core::Memory::BufferView* buffer)
     {
         if (!buffer || !*buffer)
+        {
             return false;
+        }
 
         if (const auto* persistent_index = ImportedResourceIndex.find(name))
         {
             RGImportedResource& persistent = ImportedResources[*persistent_index];
             if (persistent.Kind != RGResourceKind::Buffer)
+            {
                 return false;
+            }
             persistent.Buffer = buffer;
             if (const auto* frame_index = ResourceIndex.find(name))
             {
@@ -4093,7 +4445,9 @@ namespace ZEngine::Rendering::Renderers
         // Supports isolated topology tests that construct Resources directly.
         const auto* frame_index = ResourceIndex.find(name);
         if (!frame_index || *frame_index >= Resources.size() || Resources[*frame_index].Kind != RGResourceKind::Buffer || !Resources[*frame_index].External)
+        {
             return false;
+        }
         Resources[*frame_index].Buffer      = buffer;
         Resources[*frame_index].BufferSize  = buffer->Size;
         Resources[*frame_index].BufferUsage = buffer->Usage;
@@ -4133,9 +4487,13 @@ namespace ZEngine::Rendering::Renderers
         };
         auto append_first_pass = [&](uint32_t first_pass) {
             if (first_pass == UINT32_MAX)
+            {
                 output.append("null");
+            }
             else
+            {
                 AppendUnsigned(output, first_pass);
+            }
         };
 
         if (format == RGDebugDumpFormat::Dot)
@@ -4168,7 +4526,9 @@ namespace ZEngine::Rendering::Renderers
                 output.append("..");
                 AppendUnsigned(output, resource.LastPassIndex);
                 if (resource.External)
+                {
                     output.append("\\nexternal");
+                }
                 output.append("\"];\n");
             }
 
@@ -4186,13 +4546,17 @@ namespace ZEngine::Rendering::Renderers
                 output.append("\\nbarriers: ");
                 AppendUnsigned(output, pass.BarrierPlans.size() + pass.BufferBarrierPlans.size() + pass.AliasingBarrierPlans.size());
                 if (!pass.IsActive())
+                {
                     output.append("\\ninactive");
+                }
                 output.append("\"];\n");
 
                 for (const auto& read : pass.Reads)
                 {
                     if (!read.Handle.Valid() || read.Handle.Index >= Resources.size())
+                    {
                         continue;
+                    }
                     output.append("  ");
                     append_resource_id(read.Handle.Index);
                     output.append(" -> ");
@@ -4204,7 +4568,9 @@ namespace ZEngine::Rendering::Renderers
                 for (const auto& write : pass.Writes)
                 {
                     if (!write.Handle.Valid() || write.Handle.Index >= Resources.size())
+                    {
                         continue;
+                    }
                     output.append("  ");
                     append_pass_id(pass_index);
                     output.append(" -> ");
@@ -4218,7 +4584,9 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& dependency : PassDependencies)
             {
                 if (dependency.From >= Passes.size() || dependency.To >= Passes.size())
+                {
                     continue;
+                }
                 output.append("  ");
                 append_pass_id(dependency.From);
                 output.append(" -> ");
@@ -4240,7 +4608,9 @@ namespace ZEngine::Rendering::Renderers
                 {
                     const uint32_t order_index = batch.FirstPassOrder + offset;
                     if (order_index >= SortedPassIndices.size())
+                    {
                         continue;
+                    }
                     output.append("    ");
                     append_pass_id(SortedPassIndices[order_index]);
                     output.append(";\n");
@@ -4274,7 +4644,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& resource = Resources[resource_index];
             if (resource_index > 0)
+            {
                 output.append(",");
+            }
             output.append("{\"index\":");
             AppendUnsigned(output, resource_index);
             output.append(",\"name\":");
@@ -4294,7 +4666,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& pass = Passes[pass_index];
             if (pass_index > 0)
+            {
                 output.append(",");
+            }
             output.append("{\"index\":");
             AppendUnsigned(output, pass_index);
             output.append(",\"name\":");
@@ -4320,7 +4694,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& dependency = PassDependencies[dependency_index];
             if (dependency_index > 0)
+            {
                 output.append(",");
+            }
             output.append("{\"from\":");
             AppendUnsigned(output, dependency.From);
             output.append(",\"to\":");
@@ -4332,7 +4708,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& batch = QueueBatches[batch_index];
             if (batch_index > 0)
+            {
                 output.append(",");
+            }
             output.append("{\"index\":");
             AppendUnsigned(output, batch_index);
             output.append(",\"queue\":");
@@ -4348,7 +4726,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& timing = LatestPassTimings[timing_index];
             if (timing_index > 0)
+            {
                 output.append(",");
+            }
             output.append("{\"name\":");
             append_json_string(timing.Name);
             output.append(",\"queue\":");
@@ -4369,19 +4749,25 @@ namespace ZEngine::Rendering::Renderers
     RGPass* RenderGraph::GetPass(cstring name)
     {
         if (auto* idx = PassIndex.find(name))
+        {
             return &Passes[*idx];
+        }
         return nullptr;
     }
 
     void RenderGraph::SynchronizeCompiledPassResources(RGPass& pass)
     {
         if (!pass.Handle || pass.Handle->Specification.Type != Specifications::RenderPassType::GRAPHIC)
+        {
             return;
+        }
 
         auto* graphic_pass  = static_cast<RenderPasses::GraphicPass*>(pass.Handle);
         auto& specification = graphic_pass->Specification;
         if (specification.SwapchainAsRenderTarget)
+        {
             return;
+        }
 
         // Dynamic rendering reads this list at record time; legacy rendering
         // also uses it for attachment clear values and render-area dimensions.
@@ -4393,20 +4779,30 @@ namespace ZEngine::Rendering::Renderers
         for (const auto& read : pass.Reads)
         {
             if (!read.Handle.Valid() || read.Handle.Index >= Resources.size())
+            {
                 continue;
+            }
             if (read.Access != RGAccess::DepthRead && read.Access != RGAccess::DepthWrite)
+            {
                 continue;
+            }
             const auto& resource = Resources[read.Handle.Index];
             if (resource.TextureHandle.Valid())
+            {
                 specification.Inputs.push(resource.TextureHandle);
+            }
         }
         for (const auto& write : pass.Writes)
         {
             if (!write.Handle.Valid() || write.Handle.Index >= Resources.size())
+            {
                 continue;
+            }
             const auto& resource = Resources[write.Handle.Index];
             if (!resource.TextureHandle.Valid())
+            {
                 continue;
+            }
             specification.ExternalOutputs.push(resource.TextureHandle);
             specification.ExternalOutputLoadOps.push(write.LoadOp);
         }
@@ -4416,27 +4812,37 @@ namespace ZEngine::Rendering::Renderers
     void RenderGraph::BindDeclaredResources(RGPass& pass)
     {
         if (!Device || !Device->SwapchainPtr || !Device->SwapchainPtr->CurrentFrame || !pass.Handle)
+        {
             return;
+        }
 
         const uint32_t frame_index     = Device->SwapchainPtr->CurrentFrame->Index;
         auto           bind_buffer_use = [&](const RGPassResource& use) {
             if (!use.BindingKey || !use.Handle.Valid() || use.Handle.Index >= Resources.size())
+            {
                 return;
+            }
 
             const RGResource& resource = Resources[use.Handle.Index];
             if (resource.Kind != RGResourceKind::Buffer || !resource.Buffer || resource.Buffer->Handle == VK_NULL_HANDLE)
+            {
                 return;
+            }
 
             static_cast<RenderPasses::DescriptorBoundPass*>(pass.Handle)->SetStorageBufferForFrame(use.BindingKey, frame_index, resource.Buffer);
         };
 
         auto bind_texture_use = [&](const RGPassResource& use) {
             if (!use.BindingKey || !use.Handle.Valid() || use.Handle.Index >= Resources.size())
+            {
                 return;
+            }
 
             const RGResource& resource = Resources[use.Handle.Index];
             if ((resource.Kind != RGResourceKind::Texture && resource.Kind != RGResourceKind::Attachment) || !resource.TextureHandle.Valid())
+            {
                 return;
+            }
 
             auto* descriptor_pass = static_cast<RenderPasses::DescriptorBoundPass*>(pass.Handle);
             switch (use.Access)
@@ -4457,7 +4863,9 @@ namespace ZEngine::Rendering::Renderers
                 {
                     RGSubresourceRange resolved_range = {};
                     if (!ResolveSubresourceRange(resource, use.Range, Device, &resolved_range))
+                    {
                         return;
+                    }
                     if (!resource.External && resource.Transient && Device->RRM)
                     {
                         auto pin = static_cast<RenderResourceManager*>(Device->RRM)->PinGraphTextureVersion(resource.TextureHandle);
@@ -4498,28 +4906,40 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& pass : Passes)
             {
                 if (!pass.Enabled)
+                {
                     continue;
+                }
                 auto valid_range = [&](const RGPassResource& use) {
                     if (!use.Handle.Valid() || use.Handle.Index >= Resources.size())
+                    {
                         return true;
+                    }
                     const RGResource& resource = Resources[use.Handle.Index];
                     if (resource.Kind == RGResourceKind::Buffer || resource.Kind == RGResourceKind::Swapchain)
+                    {
                         return true;
+                    }
                     RGSubresourceRange resolved;
                     if (ResolveSubresourceRange(resource, use.Range, Device, &resolved))
+                    {
                         return true;
+                    }
                     ZENGINE_CORE_ERROR("[RenderGraph] Pass '{}' declares an invalid subresource range for resource '{}'", pass.Name ? pass.Name : "?", resource.Name ? resource.Name : "?")
                     return false;
                 };
                 for (const auto& read : pass.Reads)
                 {
                     if (!valid_range(read))
+                    {
                         return false;
+                    }
                 }
                 for (const auto& write : pass.Writes)
                 {
                     if (!valid_range(write))
+                    {
                         return false;
+                    }
                 }
                 for (const RGQueryWrite& query_write : pass.QueryWrites)
                 {
@@ -4609,7 +5029,9 @@ namespace ZEngine::Rendering::Renderers
                 for (const RGPass& pass : Passes)
                 {
                     if (!pass.Enabled)
+                    {
                         continue;
+                    }
                     for (const RGQueryWrite& write : pass.QueryWrites)
                     {
                         if (write.Pool.Index == request.Pool.Index)
@@ -4619,7 +5041,9 @@ namespace ZEngine::Rendering::Renderers
                         }
                     }
                     if (has_writer)
+                    {
                         break;
+                    }
                 }
                 if (!has_writer)
                 {
@@ -4688,7 +5112,9 @@ namespace ZEngine::Rendering::Renderers
         for (const RGPass& pass : Passes)
         {
             if (!pass.IsActive() || pass.QueryWrites.empty())
+            {
                 continue;
+            }
             if (!IsGraphicPass(pass))
             {
                 ZENGINE_CORE_ERROR("[RenderGraph] Query-writing pass '{}' must be a graphics pass", pass.Name ? pass.Name : "?")
@@ -4697,15 +5123,21 @@ namespace ZEngine::Rendering::Renderers
         }
 
         if (!Device->PhysicalDeviceSupportDynamicRendering)
+        {
             return true;
+        }
 
         for (const auto& pass : Passes)
         {
             if (!pass.IsActive() || !IsGraphicPass(pass))
+            {
                 continue;
+            }
 
             if (pass.Callback && pass.Callback->SupportsSecondaryRecording())
+            {
                 continue;
+            }
 
             ZENGINE_CORE_ERROR("[RenderGraph] Dynamic graphics pass '{}' must implement body-only RecordDraw() and return true from SupportsSecondaryRecording(); the graph owns attachment views and rendering scope", pass.Name ? pass.Name : "?")
             return false;
@@ -4738,19 +5170,29 @@ namespace ZEngine::Rendering::Renderers
             const auto& pass            = Passes[SortedPassIndices[order_pos]];
             auto        record_lifetime = [&](const RGPassResource& use) {
                 if (!use.Handle.Valid() || use.Handle.Index >= Resources.size())
+                {
                     return;
+                }
                 auto& resource = Resources[use.Handle.Index];
                 if (order_pos < resource.FirstPassIndex)
+                {
                     resource.FirstPassIndex = order_pos;
+                }
                 if (order_pos > resource.LastPassIndex)
+                {
                     resource.LastPassIndex = order_pos;
+                }
 
                 if (auto* version = FindResourceVersion(resource, use.Handle.Version))
                 {
                     if (order_pos < version->FirstPassIndex)
+                    {
                         version->FirstPassIndex = order_pos;
+                    }
                     if (order_pos > version->LastPassIndex)
+                    {
                         version->LastPassIndex = order_pos;
+                    }
                 }
             };
 
@@ -4786,36 +5228,58 @@ namespace ZEngine::Rendering::Renderers
             // creation time; Vulkan requires the alias create flag before two
             // distinct images bind overlapping memory.
             if (res.Kind != RGResourceKind::Buffer)
+            {
                 res.Spec.IsAliasable = true;
+            }
 
             if (res.Kind == RGResourceKind::Buffer)
             {
                 for (const auto& pass : Passes)
                 {
                     if (!pass.IsActive())
+                    {
                         continue;
+                    }
                     auto derive_usage = [&](const RGPassResource& use) {
                         if (!use.Handle.Valid() || use.Handle.Index != res_idx)
+                        {
                             return;
+                        }
                         if (use.Access == RGAccess::BufferRead || use.Access == RGAccess::BufferWrite || use.Access == RGAccess::BufferReadWrite)
+                        {
                             res.BufferUsage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                        }
                         if (use.Access == RGAccess::IndirectRead)
+                        {
                             res.BufferUsage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+                        }
                         if (use.Access == RGAccess::ConditionalRead && Device->PhysicalDeviceSupportConditionalRendering)
+                        {
                             res.BufferUsage |= VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT;
+                        }
                         if (use.Access == RGAccess::TransferRead)
+                        {
                             res.BufferUsage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+                        }
                         if (use.Access == RGAccess::TransferWrite)
+                        {
                             res.BufferUsage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                        }
                     };
                     for (const auto& read : pass.Reads)
+                    {
                         derive_usage(read);
+                    }
                     for (const auto& write : pass.Writes)
+                    {
                         derive_usage(write);
+                    }
                 }
 
                 if (res.Buffer || res.BufferSize == 0 || res.BufferUsage == 0)
+                {
                     continue;
+                }
                 if (auto* reused = TransientBufferPool.FindNamedAlias(res.Name, res.BufferSize, res.BufferUsage, res.FirstPassIndex, res.LastPassIndex))
                 {
                     res.Buffer = reused;
@@ -4846,23 +5310,39 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& pass : Passes)
             {
                 if (!pass.IsActive())
+                {
                     continue;
+                }
                 auto derive_usage = [&](const RGPassResource& use) {
                     if (!use.Handle.Valid() || use.Handle.Index != res_idx)
+                    {
                         return;
+                    }
                     if (use.Access == RGAccess::ShaderRead || use.Access == RGAccess::ShaderReadWrite)
+                    {
                         res.Spec.IsUsageSampled = true;
+                    }
                     if (use.Access == RGAccess::ShaderReadWrite || use.Access == RGAccess::StorageWrite)
+                    {
                         res.Spec.IsUsageStorage = true;
+                    }
                     if (use.Access == RGAccess::TransferRead || use.Access == RGAccess::TransferWrite)
+                    {
                         res.Spec.IsUsageTransfert = true;
+                    }
                     if (use.Access == RGAccess::TransferRead)
+                    {
                         res.Spec.IsUsageTransferSource = true;
+                    }
                 };
                 for (const auto& read : pass.Reads)
+                {
                     derive_usage(read);
+                }
                 for (const auto& write : pass.Writes)
+                {
                     derive_usage(write);
+                }
             }
 
             if (res.TextureHandle.Valid())
@@ -4879,7 +5359,9 @@ namespace ZEngine::Rendering::Renderers
                 {
                     res.TextureHandle = Device->CreateAliasingTexture(res.Spec, backing->Handle, res.Name);
                     if (res.TextureHandle.Valid())
+                    {
                         TransientPool.RegisterAlias(backing, res.Name, res.TextureHandle, res.Spec, res.FirstPassIndex, res.LastPassIndex);
+                    }
                 }
                 if (!res.TextureHandle.Valid())
                 {
@@ -4906,7 +5388,9 @@ namespace ZEngine::Rendering::Renderers
             const auto* texture = Device->GlobalTextures.Access(handle);
             const auto* image   = texture ? Device->ImageBufferManager.Access(texture->BufferHandle) : nullptr;
             if (!image)
+            {
                 return VkDeviceSize{0};
+            }
             const VkDeviceSize allocation_bytes = Device->GpuMem.GetAllocationSize(image->GetBuffer().Allocation);
             return allocation_bytes > 0 ? allocation_bytes : texture->BufferSize;
         };
@@ -4917,14 +5401,20 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& alias : slot.Aliases)
             {
                 if (!alias.Active)
+                {
                     continue;
+                }
                 active_this_frame                      = true;
                 TransientStatistics.VirtualImageBytes += image_bytes(alias.Handle);
                 if (alias.Handle.Index != slot.Handle.Index || alias.Handle.Generation != slot.Handle.Generation)
+                {
                     ++TransientStatistics.ImageAliasObjectCount;
+                }
             }
             if (!active_this_frame)
+            {
                 continue;
+            }
 
             ++TransientStatistics.ImageBackingAllocationCount;
             TransientStatistics.PhysicalImageBytes += image_allocation_bytes(slot.Handle);
@@ -4936,14 +5426,20 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& alias : slot.Aliases)
             {
                 if (!alias.Active)
+                {
                     continue;
+                }
                 active_this_frame                       = true;
                 TransientStatistics.VirtualBufferBytes += alias.Size;
                 if (alias.Buffer != slot.Buffer)
+                {
                     ++TransientStatistics.BufferAliasObjectCount;
+                }
             }
             if (!active_this_frame)
+            {
                 continue;
+            }
 
             ++TransientStatistics.BufferBackingAllocationCount;
             const VkDeviceSize allocation_bytes      = slot.Buffer ? Device->GpuMem.GetAllocationSize(slot.Buffer->Allocation) : 0;
@@ -4951,7 +5447,9 @@ namespace ZEngine::Rendering::Renderers
         }
 
         for (uint32_t heap_index = 0; heap_index < Device->GpuMem.HeapCount; ++heap_index)
+        {
             TransientStatistics.PeakHeapPressure = std::max(TransientStatistics.PeakHeapPressure, Device->GpuMem.HeapPressure(heap_index));
+        }
     }
 
     void RenderGraph::InitializeTimestampFrames()
@@ -4960,7 +5458,9 @@ namespace ZEngine::Rendering::Renderers
         TimestampCapacityWarningIssued = false;
 
         if (!Device || !Device->SwapchainPtr || !Device->PhysicalDeviceSupportHostQueryReset || Device->PhysicalDeviceProperties.properties.limits.timestampPeriod <= 0.0f)
+        {
             return;
+        }
 
         bool has_timestamp_queue = false;
         for (uint32_t queue_index = 0; queue_index < QueueTimelineCount; ++queue_index)
@@ -4972,11 +5472,15 @@ namespace ZEngine::Rendering::Renderers
             }
         }
         if (!has_timestamp_queue)
+        {
             return;
+        }
 
         const uint32_t frame_count = static_cast<uint32_t>(Device->SwapchainPtr->FrameContexts.size());
         if (frame_count == 0)
+        {
             return;
+        }
 
         TimestampFrames.init(Device->Arena, frame_count, frame_count);
         LatestPassTimings.init(Device->Arena, TimestampPassCapacity);
@@ -5013,7 +5517,9 @@ namespace ZEngine::Rendering::Renderers
         for (auto& frame : TimestampFrames)
         {
             if (frame.QueryPool == VK_NULL_HANDLE)
+            {
                 continue;
+            }
 
             Hardwares::DeferredFreeEntry entry = {};
             entry.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::VkHandle;
@@ -5033,7 +5539,9 @@ namespace ZEngine::Rendering::Renderers
             for (VkQueryPool& frame_pool : storage.FramePools)
             {
                 if (frame_pool == VK_NULL_HANDLE)
+                {
                     continue;
+                }
 
                 Hardwares::DeferredFreeEntry entry = {};
                 entry.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::VkHandle;
@@ -5050,15 +5558,21 @@ namespace ZEngine::Rendering::Renderers
     RGTimestampFrame* RenderGraph::PrepareTimestampFrame()
     {
         if (!TimestampProfilingEnabled || !Device || !Device->SwapchainPtr || !Device->SwapchainPtr->CurrentFrame)
+        {
             return nullptr;
+        }
 
         const uint32_t frame_index = FindCurrentFrameContextSlot(Device->SwapchainPtr);
         if (frame_index == UINT32_MAX || frame_index >= TimestampFrames.size())
+        {
             return nullptr;
+        }
 
         RGTimestampFrame& frame = TimestampFrames[frame_index];
         if (frame.QueryPool == VK_NULL_HANDLE)
+        {
             return nullptr;
+        }
 
         // AcquireNextImage() waited this exact context's fence before Execute(),
         // including the final graphics submission that waits every graph batch.
@@ -5114,7 +5628,9 @@ namespace ZEngine::Rendering::Renderers
     {
         const uint32_t queue_index = static_cast<uint32_t>(queue);
         if (queue_index >= QueueTimelineCount || Device->QueueTimestampValidBits[queue_index] == 0)
+        {
             return UINT32_MAX;
+        }
 
         if (frame.QueryCount + 2 > TimestampPassCapacity * 2)
         {
@@ -5135,16 +5651,22 @@ namespace ZEngine::Rendering::Renderers
     void RenderGraph::BuildAliasingBarriers()
     {
         for (auto& pass : Passes)
+        {
             pass.AliasingBarrierPlans.clear();
+        }
 
         auto find_image_resource = [&](Textures::TextureHandle handle) {
             for (uint32_t resource_index = 0; resource_index < Resources.size(); ++resource_index)
             {
                 const auto& resource = Resources[resource_index];
                 if (!resource.Transient || resource.External || resource.Kind == RGResourceKind::Buffer)
+                {
                     continue;
+                }
                 if (resource.TextureHandle.Index == handle.Index && resource.TextureHandle.Generation == handle.Generation)
+                {
                     return resource_index;
+                }
             }
             return UINT32_MAX;
         };
@@ -5153,38 +5675,52 @@ namespace ZEngine::Rendering::Renderers
             {
                 const auto& resource = Resources[resource_index];
                 if (!resource.Transient || resource.External || resource.Kind != RGResourceKind::Buffer)
+                {
                     continue;
+                }
                 if (resource.Buffer == buffer)
+                {
                     return resource_index;
+                }
             }
             return UINT32_MAX;
         };
         auto add_dependency = [&](uint32_t source_resource, uint32_t destination_resource) {
             if (source_resource >= Resources.size() || destination_resource >= Resources.size())
+            {
                 return;
+            }
 
             const RGResource& source      = Resources[source_resource];
             const RGResource& destination = Resources[destination_resource];
             if (source.LastPassIndex >= destination.FirstPassIndex || destination.FirstPassIndex >= SortedPassIndices.size())
+            {
                 return;
+            }
 
             const uint32_t source_pass      = SortedPassIndices[source.LastPassIndex];
             const uint32_t destination_pass = SortedPassIndices[destination.FirstPassIndex];
             if (source_pass >= Passes.size() || destination_pass >= Passes.size())
+            {
                 return;
+            }
 
             auto& destination_plans = Passes[destination_pass].AliasingBarrierPlans;
             for (const auto& plan : destination_plans)
             {
                 if (plan.SourceResourceIndex == source_resource && plan.DestinationResourceIndex == destination_resource)
+                {
                     return;
+                }
             }
             destination_plans.push({.SourceResourceIndex = source_resource, .DestinationResourceIndex = destination_resource});
 
             for (const auto& dependency : PassDependencies)
             {
                 if (dependency.From == source_pass && dependency.To == destination_pass)
+                {
                     return;
+                }
             }
             PassDependencies.push({source_pass, destination_pass});
         };
@@ -5193,47 +5729,67 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& destination_alias : slot.Aliases)
             {
                 if (!destination_alias.Active)
+                {
                     continue;
+                }
 
                 const RGTransientSlot::Alias* source_alias = nullptr;
                 for (const auto& candidate : slot.Aliases)
                 {
                     if (!candidate.Active || candidate.LastPass >= destination_alias.FirstPass)
+                    {
                         continue;
+                    }
                     if (!source_alias || candidate.LastPass > source_alias->LastPass)
+                    {
                         source_alias = &candidate;
+                    }
                 }
                 if (!source_alias)
+                {
                     continue;
+                }
 
                 add_dependency(find_image_resource(source_alias->Handle), find_image_resource(destination_alias.Handle));
             }
         };
         for (const auto& slot : TransientPool.Slots)
+        {
             add_image_aliasing_boundaries(slot);
+        }
 
         auto add_buffer_aliasing_boundaries = [&](const RGTransientBufferSlot& slot) {
             for (const auto& destination_alias : slot.Aliases)
             {
                 if (!destination_alias.Active)
+                {
                     continue;
+                }
 
                 const RGTransientBufferSlot::Alias* source_alias = nullptr;
                 for (const auto& candidate : slot.Aliases)
                 {
                     if (!candidate.Active || candidate.LastPass >= destination_alias.FirstPass)
+                    {
                         continue;
+                    }
                     if (!source_alias || candidate.LastPass > source_alias->LastPass)
+                    {
                         source_alias = &candidate;
+                    }
                 }
                 if (!source_alias)
+                {
                     continue;
+                }
 
                 add_dependency(find_buffer_resource(source_alias->Buffer), find_buffer_resource(destination_alias.Buffer));
             }
         };
         for (const auto& slot : TransientBufferPool.Slots)
+        {
             add_buffer_aliasing_boundaries(slot);
+        }
 
         // Aliasing creates an execution relationship not present in the logical
         // version DAG. Rebuild only recording levels; SortedPassIndices already
@@ -5253,11 +5809,15 @@ namespace ZEngine::Rendering::Renderers
             pass.BarrierPlans.clear();
             pass.BufferBarrierPlans.clear();
             if (!pass.IsActive())
+            {
                 continue;
+            }
 
             auto emit = [&](const RGPassResource& pr) {
                 if (!pr.Handle.Valid() || pr.Access == RGAccess::None)
+                {
                     return;
+                }
                 RGResource&           res = Resources[pr.Handle.Index];
                 const RGResourceState dst = GetPassResourceState(pass, pr);
 
@@ -5265,7 +5825,9 @@ namespace ZEngine::Rendering::Renderers
                 // its PRESENT_SRC_KHR <-> COLOR_ATTACHMENT_OPTIMAL transitions.
                 // Keep this logical access for topology ordering only.
                 if (res.Kind == RGResourceKind::Swapchain)
+                {
                     return;
+                }
 
                 if (res.Kind == RGResourceKind::Buffer)
                 {
@@ -5290,7 +5852,9 @@ namespace ZEngine::Rendering::Renderers
                 for (VkImageAspectFlags aspect : aspect_bits)
                 {
                     if ((range.AspectMask & aspect) == 0)
+                    {
                         continue;
+                    }
                     for (uint32_t mip = range.BaseMipLevel; mip < range.BaseMipLevel + range.LevelCount; ++mip)
                     {
                         for (uint32_t layer = range.BaseArrayLayer; layer < range.BaseArrayLayer + range.LayerCount; ++layer)
@@ -5316,16 +5880,22 @@ namespace ZEngine::Rendering::Renderers
             };
 
             for (const auto& w : pass.Writes)
+            {
                 emit(w);
+            }
             for (const auto& r : pass.Reads)
+            {
                 emit(r);
+            }
         }
     }
 
     bool ValidatePassDeclarations(Core::Memory::ArenaAllocator* scratch_arena, ArrayView<RGPass> passes, ArrayView<RGResource> resources, RGDeclarationValidationResult* out_result)
     {
         if (out_result)
+        {
             *out_result = {};
+        }
 
         struct VersionUse
         {
@@ -5340,21 +5910,27 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& pass = passes[pass_index];
             if (pass.Enabled)
+            {
                 access_count += static_cast<uint32_t>(pass.Reads.size() + pass.Writes.size());
+            }
         }
 
         Array<VersionUse> versions;
         versions.init(scratch_arena, access_count > 0 ? access_count : 1);
         auto fail = [&](RGDeclarationError error, uint32_t resource_index, uint32_t version, uint32_t pass_index, uint32_t writer_count = 0) {
             if (out_result)
+            {
                 *out_result = {error, resource_index, version, pass_index, writer_count};
+            }
             return false;
         };
         auto find_or_add = [&](RGResourceHandle handle) -> VersionUse* {
             for (auto& entry : versions)
             {
                 if (entry.ResourceIndex == handle.Index && entry.Version == handle.Version)
+                {
                     return &entry;
+                }
             }
             auto& entry         = versions.push_use({});
             entry.ResourceIndex = handle.Index;
@@ -5366,41 +5942,61 @@ namespace ZEngine::Rendering::Renderers
         {
             const RGPass& pass = passes[pass_index];
             if (!pass.Enabled)
+            {
                 continue;
+            }
             auto record = [&](const RGPassResource& use, bool is_write) {
                 if (!use.Handle.Valid() || use.Handle.Index >= resources.size())
+                {
                     return fail(RGDeclarationError::InvalidHandle, use.Handle.Index, use.Handle.Version, pass_index);
+                }
                 auto* entry = find_or_add(use.Handle);
                 if (is_write)
+                {
                     ++entry->WriterCount;
+                }
                 else
+                {
                     ++entry->ReaderCount;
+                }
                 return true;
             };
             for (const auto& read : pass.Reads)
             {
                 if (!record(read, false))
+                {
                     return false;
+                }
             }
             for (const auto& write : pass.Writes)
             {
                 if (!record(write, true))
+                {
                     return false;
+                }
             }
         }
 
         for (const auto& entry : versions)
         {
             if (entry.WriterCount > 1)
+            {
                 return fail(RGDeclarationError::DuplicateProducer, entry.ResourceIndex, entry.Version, UINT32_MAX, entry.WriterCount);
+            }
             if (entry.ReaderCount == 0)
+            {
                 continue;
+            }
             if (entry.Version > 0 && entry.WriterCount != 1)
+            {
                 return fail(RGDeclarationError::MissingProducer, entry.ResourceIndex, entry.Version, UINT32_MAX);
+            }
             const RGResource& resource     = resources[entry.ResourceIndex];
             const bool        valid_import = resource.Kind == RGResourceKind::Swapchain || (resource.Kind == RGResourceKind::Buffer ? resource.Buffer && resource.Buffer->Handle != VK_NULL_HANDLE : resource.TextureHandle.Valid());
             if (entry.Version == 0 && (!resource.External || !valid_import))
+            {
                 return fail(RGDeclarationError::MissingImport, entry.ResourceIndex, entry.Version, UINT32_MAX);
+            }
         }
         return true;
     }
@@ -5409,7 +6005,9 @@ namespace ZEngine::Rendering::Renderers
     {
         out_order.clear();
         if (out_dependencies)
+        {
             out_dependencies->clear();
+        }
         if (out_cycle_pass_index)
         {
             *out_cycle_pass_index = UINT32_MAX;
@@ -5438,7 +6036,9 @@ namespace ZEngine::Rendering::Renderers
         for (uint32_t i = 0; i < pass_count; ++i)
         {
             if (!passes[i].IsActive())
+            {
                 continue;
+            }
             total_events += static_cast<uint32_t>(passes[i].Reads.size() + passes[i].Writes.size());
         }
 
@@ -5448,7 +6048,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& pass = passes[i];
             if (!pass.IsActive())
+            {
                 continue;
+            }
             for (const auto& r : pass.Reads)
             {
                 if (r.Handle.Valid())
@@ -5482,20 +6084,30 @@ namespace ZEngine::Rendering::Renderers
                     uint32_t       output = first;
 
                     while (left < middle && right < last)
+                    {
                         sorted_events[output++] = event_precedes(events[right], events[left]) ? events[right++] : events[left++];
+                    }
                     while (left < middle)
+                    {
                         sorted_events[output++] = events[left++];
+                    }
                     while (right < last)
+                    {
                         sorted_events[output++] = events[right++];
+                    }
 
                     first = last;
                 }
 
                 for (uint32_t index = 0; index < events.size(); ++index)
+                {
                     events[index] = sorted_events[index];
+                }
 
                 if (width > events.size() / 2)
+                {
                     break;
+                }
                 width *= 2;
             }
         }
@@ -5512,11 +6124,15 @@ namespace ZEngine::Rendering::Renderers
 
         auto add_edge = [&](uint32_t from, uint32_t to) {
             if (from == to || from >= pass_count || to >= pass_count)
+            {
                 return;
+            }
             for (const auto& edge : edges)
             {
                 if (edge.From == from && edge.To == to)
+                {
                     return;
+                }
             }
             edges.push({from, to});
             indegree[to]++;
@@ -5532,7 +6148,9 @@ namespace ZEngine::Rendering::Renderers
             const uint32_t version  = events[version_idx].Version;
             const uint32_t start    = version_idx;
             while (version_idx < events.size() && events[version_idx].ResourceIndex == resource && events[version_idx].Version == version)
+            {
                 ++version_idx;
+            }
 
             uint32_t writer  = UINT32_MAX;
             uint32_t writers = 0;
@@ -5549,7 +6167,9 @@ namespace ZEngine::Rendering::Renderers
                 for (uint32_t event = start; event < version_idx; ++event)
                 {
                     if (!events[event].IsWrite)
+                    {
                         add_edge(writer, events[event].PassIndex);
+                    }
                 }
             }
         }
@@ -5571,7 +6191,9 @@ namespace ZEngine::Rendering::Renderers
                 const uint32_t version = events[resource_idx].Version;
                 const uint32_t start   = resource_idx;
                 while (resource_idx < events.size() && events[resource_idx].ResourceIndex == resource && events[resource_idx].Version == version)
+                {
                     ++resource_idx;
+                }
 
                 uint32_t writer  = UINT32_MAX;
                 uint32_t writers = 0;
@@ -5587,9 +6209,13 @@ namespace ZEngine::Rendering::Renderers
                 if (writers == 1)
                 {
                     if (last_writer != UINT32_MAX)
+                    {
                         add_edge(last_writer, writer);
+                    }
                     for (uint32_t reader : prior_readers)
+                    {
                         add_edge(reader, writer);
+                    }
                     prior_readers.clear();
                     last_writer = writer;
                 }
@@ -5597,7 +6223,9 @@ namespace ZEngine::Rendering::Renderers
                 for (uint32_t event = start; event < resource_idx; ++event)
                 {
                     if (!events[event].IsWrite)
+                    {
                         prior_readers.push(events[event].PassIndex);
+                    }
                 }
             }
         }
@@ -5607,10 +6235,16 @@ namespace ZEngine::Rendering::Renderers
         for (uint32_t restore = 0; restore < pass_count; ++restore)
         {
             if (!passes[restore].IsActive() || passes[restore].InternalOperation != RGInternalPassOperation::ReadbackRestore)
+            {
                 continue;
+            }
             for (uint32_t copy = 0; copy < pass_count; ++copy)
+            {
                 if (passes[copy].IsActive() && passes[copy].InternalOperation == RGInternalPassOperation::Readback && passes[copy].InternalRequestIndex == passes[restore].InternalRequestIndex)
+                {
                     add_edge(copy, restore);
+                }
+            }
         }
 
         // Query pools are non-resource Vulkan objects, so their result-copy
@@ -5622,17 +6256,23 @@ namespace ZEngine::Rendering::Renderers
         {
             const RGPass& reader = passes[reader_index];
             if (!reader.IsActive() || reader.InternalOperation != RGInternalPassOperation::QueryReadback || !reader.InternalQueryPool.Valid())
+            {
                 continue;
+            }
 
             for (uint32_t writer_index = 0; writer_index < pass_count; ++writer_index)
             {
                 const RGPass& writer = passes[writer_index];
                 if (!writer.IsActive())
+                {
                     continue;
+                }
                 for (const RGQueryWrite& write : writer.QueryWrites)
                 {
                     if (write.Pool.Index == reader.InternalQueryPool.Index)
+                    {
                         add_edge(writer_index, reader_index);
+                    }
                 }
             }
         }
@@ -5688,7 +6328,9 @@ namespace ZEngine::Rendering::Renderers
         if (out_dependencies)
         {
             for (const auto& edge : edges)
+            {
                 out_dependencies->push(edge);
+            }
         }
         return true;
     }
@@ -5698,13 +6340,17 @@ namespace ZEngine::Rendering::Renderers
         Array<bool> live;
         live.init(scratch_arena, passes.size(), passes.size());
         for (uint32_t pass_index = 0; pass_index < passes.size(); ++pass_index)
+        {
             live[pass_index] = false;
+        }
 
         Array<uint32_t> worklist;
         worklist.init(scratch_arena, passes.size());
         auto mark_live = [&](uint32_t pass_index) {
             if (pass_index >= passes.size() || !passes[pass_index].IsActive() || live[pass_index])
+            {
                 return;
+            }
             live[pass_index] = true;
             worklist.push(pass_index);
         };
@@ -5713,18 +6359,26 @@ namespace ZEngine::Rendering::Renderers
         {
             const RGPass& pass = passes[pass_index];
             if (!pass.IsActive())
+            {
                 continue;
+            }
             if (HasRGPassFlag(pass.Flags, RGPassFlags::NeverCull))
+            {
                 mark_live(pass_index);
+            }
             for (const auto& write : pass.Writes)
             {
                 if (write.Handle.Valid() && write.Handle.Index < resources.size() && resources[write.Handle.Index].Kind == RGResourceKind::Swapchain)
+                {
                     mark_live(pass_index);
+                }
             }
         }
 
         for (uint32_t export_index = 0; export_index < exports.size(); ++export_index)
+        {
             mark_live(exports[export_index].PassIndex);
+        }
 
         while (!worklist.empty())
         {
@@ -5734,14 +6388,18 @@ namespace ZEngine::Rendering::Renderers
             {
                 const auto& dependency = dependencies[dependency_index];
                 if (dependency.To == consumer)
+                {
                     mark_live(dependency.From);
+                }
             }
         }
 
         for (uint32_t pass_index = 0; pass_index < passes.size(); ++pass_index)
         {
             if (passes[pass_index].Enabled)
+            {
                 passes[pass_index].Culled = !live[pass_index];
+            }
         }
     }
 
@@ -5749,23 +6407,31 @@ namespace ZEngine::Rendering::Renderers
     {
         out_levels.clear();
         if (order.size() == 0 || pass_count == 0)
+        {
             return;
+        }
 
         Array<uint32_t> pass_levels;
         pass_levels.init(scratch_arena, pass_count, pass_count);
         for (uint32_t i = 0; i < pass_count; ++i)
+        {
             pass_levels[i] = 0;
+        }
 
         for (uint32_t order_index = 0; order_index < order.size(); ++order_index)
         {
             const uint32_t pass_index = order[order_index];
             if (pass_index >= pass_count)
+            {
                 continue;
+            }
             for (uint32_t dependency_index = 0; dependency_index < dependencies.size(); ++dependency_index)
             {
                 const auto& dependency = dependencies[dependency_index];
                 if (dependency.To == pass_index && dependency.From < pass_count)
+                {
                     pass_levels[pass_index] = std::max(pass_levels[pass_index], pass_levels[dependency.From] + 1);
+                }
             }
 
             while (out_levels.size() <= pass_levels[pass_index])
@@ -5780,7 +6446,9 @@ namespace ZEngine::Rendering::Renderers
     bool RenderGraph::BuildTopology()
     {
         for (auto& pass : Passes)
+        {
             pass.Culled = false;
+        }
 
         auto     scratch   = ZGetScratch(Device->Arena);
         uint32_t cycle_idx = UINT32_MAX;
@@ -5847,7 +6515,9 @@ namespace ZEngine::Rendering::Renderers
             // preferred queue or a stale pass type move vkCmdBeginQuery onto
             // compute or transfer.
             if (!pass.QueryWrites.empty())
+            {
                 pass.RequestedQueue = Rendering::QueueType::GRAPHIC_QUEUE;
+            }
             // Streamed images are released to the graphics family. Untyped
             // bindless reads cannot express per-image queue ownership, and a
             // ticketed explicit import must acquire on that same family.
@@ -5878,12 +6548,16 @@ namespace ZEngine::Rendering::Renderers
         Array<uint32_t> batch_for_order;
         batch_for_order.init(scratch.Arena, SortedPassIndices.size(), SortedPassIndices.size());
         for (uint32_t order_index = 0; order_index < SortedPassIndices.size(); ++order_index)
+        {
             batch_for_order[order_index] = UINT32_MAX;
+        }
         for (uint32_t batch_index = 0; batch_index < QueueBatches.size(); ++batch_index)
         {
             const auto& batch = QueueBatches[batch_index];
             for (uint32_t pass_offset = 0; pass_offset < batch.PassCount; ++pass_offset)
+            {
                 batch_for_order[batch.FirstPassOrder + pass_offset] = batch_index;
+            }
         }
 
         struct ImageLastUse
@@ -5895,22 +6569,30 @@ namespace ZEngine::Rendering::Renderers
         Array<uint32_t> buffer_last_batch;
         buffer_last_batch.init(scratch.Arena, Resources.size(), Resources.size());
         for (uint32_t resource_index = 0; resource_index < Resources.size(); ++resource_index)
+        {
             buffer_last_batch[resource_index] = UINT32_MAX;
+        }
         Array<ImageLastUse> image_last_uses;
         image_last_uses.init(scratch.Arena, 16);
 
         auto record_ownership_transfer = [&](uint32_t resource_index, const RGSubresourceRange& range, uint32_t previous_batch, uint32_t current_batch) {
             if (previous_batch == UINT32_MAX || previous_batch == current_batch || QueueBatches[previous_batch].Queue == QueueBatches[current_batch].Queue)
+            {
                 return;
+            }
             QueueOwnershipTransfers.push({.ResourceIndex = resource_index, .FromBatch = previous_batch, .ToBatch = current_batch, .Range = range});
         };
         auto record_access = [&](const RGPassResource& use, uint32_t current_batch) {
             if (!use.Handle.Valid() || use.Handle.Index >= Resources.size() || current_batch == UINT32_MAX)
+            {
                 return;
+            }
             const uint32_t resource_index = use.Handle.Index;
             const auto&    resource       = Resources[resource_index];
             if (resource.Kind == RGResourceKind::Swapchain)
+            {
                 return;
+            }
             if (resource.Kind == RGResourceKind::Buffer)
             {
                 record_ownership_transfer(resource_index, {}, buffer_last_batch[resource_index], current_batch);
@@ -5920,12 +6602,16 @@ namespace ZEngine::Rendering::Renderers
 
             RGSubresourceRange range;
             if (!ResolveSubresourceRange(resource, use.Range, Device, &range))
+            {
                 return;
+            }
             constexpr VkImageAspectFlags aspect_bits[] = {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT};
             for (VkImageAspectFlags aspect : aspect_bits)
             {
                 if ((range.AspectMask & aspect) == 0)
+                {
                     continue;
+                }
                 for (uint32_t mip = range.BaseMipLevel; mip < range.BaseMipLevel + range.LevelCount; ++mip)
                 {
                     for (uint32_t layer = range.BaseArrayLayer; layer < range.BaseArrayLayer + range.LayerCount; ++layer)
@@ -5958,12 +6644,18 @@ namespace ZEngine::Rendering::Renderers
         {
             const RGPass& pass = Passes[SortedPassIndices[order_index]];
             if (!pass.IsActive())
+            {
                 continue;
+            }
             const uint32_t batch_index = batch_for_order[order_index];
             for (const auto& read : pass.Reads)
+            {
                 record_access(read, batch_index);
+            }
             for (const auto& write : pass.Writes)
+            {
                 record_access(write, batch_index);
+            }
         }
         ZReleaseScratch(scratch);
         BuildStreamingAcquirePlans();
@@ -5972,35 +6664,51 @@ namespace ZEngine::Rendering::Renderers
     void RenderGraph::BuildStreamingAcquirePlans()
     {
         for (auto& pass : Passes)
+        {
             pass.StreamingAcquirePlans.clear();
+        }
 
         auto matches_ticket  = [](const Hardwares::StreamingUploadTicket& left, const Hardwares::StreamingUploadTicket& right) { return left.Texture.Index == right.Texture.Index && left.Texture.Generation == right.Texture.Generation && left.CompletionTimeline == right.CompletionTimeline && left.CompletionValue == right.CompletionValue; };
         auto already_planned = [&](const Hardwares::StreamingUploadTicket& ticket) {
             for (const auto& pass : Passes)
+            {
                 for (const auto& plan : pass.StreamingAcquirePlans)
+                {
                     if (matches_ticket(plan.Ticket, ticket))
+                    {
                         return true;
+                    }
+                }
+            }
             return false;
         };
         auto plan_ticket = [&](const Hardwares::StreamingUploadTicket& ticket, uint32_t preferred_resource) {
             if (!ticket.Texture.Valid() || !ticket.CompletionTimeline || ticket.CompletionValue == 0 || ticket.PostReleaseLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
                 return;
+            }
 
             for (uint32_t order_index = 0; order_index < SortedPassIndices.size(); ++order_index)
             {
                 RGPass& pass = Passes[SortedPassIndices[order_index]];
                 if (!pass.IsActive())
+                {
                     continue;
+                }
 
                 uint32_t        resource_index    = UINT32_MAX;
                 RGResourceState destination_state = {};
                 for (const auto& use : pass.Reads)
                 {
                     if (!use.Handle.Valid() || use.Handle.Index >= Resources.size())
+                    {
                         continue;
+                    }
                     const RGResource& resource = Resources[use.Handle.Index];
                     if (use.Handle.Index != preferred_resource && (!resource.HasStreamingTicket || !matches_ticket(resource.StreamingTicket, ticket)))
+                    {
                         continue;
+                    }
                     resource_index    = use.Handle.Index;
                     destination_state = GetPassResourceState(pass, use);
                     break;
@@ -6010,19 +6718,27 @@ namespace ZEngine::Rendering::Renderers
                     for (const auto& use : pass.Writes)
                     {
                         if (!use.Handle.Valid() || use.Handle.Index >= Resources.size())
+                        {
                             continue;
+                        }
                         const RGResource& resource = Resources[use.Handle.Index];
                         if (use.Handle.Index != preferred_resource && (!resource.HasStreamingTicket || !matches_ticket(resource.StreamingTicket, ticket)))
+                        {
                             continue;
+                        }
                         resource_index    = use.Handle.Index;
                         destination_state = GetPassResourceState(pass, use);
                         break;
                     }
                 }
                 if (resource_index == UINT32_MAX && pass.ReadsBindless)
+                {
                     destination_state = GetRGAccessState(RGAccess::ShaderRead, pass.Callback ? pass.Callback->GetPipelineType() : Specifications::RenderPassType::GRAPHIC);
+                }
                 else if (resource_index == UINT32_MAX)
+                {
                     continue;
+                }
 
                 pass.StreamingAcquirePlans.push({.Ticket = ticket, .ResourceIndex = resource_index, .DestinationState = destination_state});
                 return;
@@ -6035,14 +6751,20 @@ namespace ZEngine::Rendering::Renderers
         {
             const auto& resource = Resources[resource_index];
             if (resource.HasStreamingTicket && !already_planned(resource.StreamingTicket))
+            {
                 plan_ticket(resource.StreamingTicket, resource_index);
+            }
         }
         // Bindless readers acquire all other published textures before their first
         // descriptor-array access. One plan owns one ticket even when a texture is
         // also explicitly imported by another pass.
         for (const auto& ticket : StreamingUploadTickets)
+        {
             if (!already_planned(ticket))
+            {
                 plan_ticket(ticket, UINT32_MAX);
+            }
+        }
     }
 
     void RenderGraph::AcknowledgeStreamingAcquires(uint32_t first_pass_order, uint32_t pass_count, Rendering::Primitives::Semaphore* timeline, uint64_t value)
@@ -6055,7 +6777,9 @@ namespace ZEngine::Rendering::Renderers
             for (RGStreamingAcquirePlan& plan : pass.StreamingAcquirePlans)
             {
                 if (!plan.BarrierRecorded || plan.Acknowledged)
+                {
                     continue;
+                }
 
                 if (rrm && !rrm->AcknowledgeStreamingUploadAcquire(plan.Ticket, timeline, value, Device->GetQueue(pass.Queue).FamilyIndex))
                 {
@@ -6065,7 +6789,9 @@ namespace ZEngine::Rendering::Renderers
                 {
                     const auto& ticket = imported.StreamingTicket;
                     if (!imported.HasStreamingTicket || ticket.Texture.Index != plan.Ticket.Texture.Index || ticket.Texture.Generation != plan.Ticket.Texture.Generation || ticket.CompletionTimeline != plan.Ticket.CompletionTimeline || ticket.CompletionValue != plan.Ticket.CompletionValue)
+                    {
                         continue;
+                    }
                     imported.HasStreamingTicket = false;
                     imported.StreamingTicket    = {};
                 }
@@ -6099,13 +6825,19 @@ namespace ZEngine::Rendering::Renderers
         {
             RGPass& pass = Passes[i];
             if (!pass.IsActive() || !pass.Handle)
+            {
                 continue;
+            }
             if (pass.Handle->Specification.Type == Specifications::RenderPassType::COMPUTE)
+            {
                 continue;
+            }
             auto* gp = static_cast<RenderPasses::GraphicPass*>(pass.Handle);
             // Swapchain framebuffers are owned by DeviceSwapchain, not the graph.
             if (pass.Handle->Specification.SwapchainAsRenderTarget)
+            {
                 continue;
+            }
 
             const auto* prepared     = m_scene_descriptors_activated && pass.Persistent && pass.Persistent->SceneAttachmentsAdopted ? &pass.Persistent->PreparedSceneAttachments : nullptr;
             VkImageView view_buf[16] = {};
@@ -6116,7 +6848,9 @@ namespace ZEngine::Rendering::Renderers
             bool        valid_views  = true;
             auto        push_view    = [&](const RGPassResource& use) {
                 if (view_count >= 16 || !use.Handle.Valid() || use.Handle.Index >= Resources.size())
+                {
                     return false;
+                }
                 VkImageView  view        = VK_NULL_HANDLE;
                 VkFormat     format      = VK_FORMAT_UNDEFINED;
                 VkClearValue clear_value = {};
@@ -6124,9 +6858,13 @@ namespace ZEngine::Rendering::Renderers
                 uint32_t     view_height = 0;
                 uint32_t     view_layers = 0;
                 if (!GetGraphAttachmentView(this, Resources[use.Handle.Index], use, &view, &format, &view_width, &view_height, &view_layers, &clear_value, prepared == nullptr) || view == VK_NULL_HANDLE)
+                {
                     return false;
+                }
                 if (w != 0 && (w != view_width || h != view_height || layers != view_layers))
+                {
                     return false;
+                }
                 view_buf[view_count++] = view;
                 w                      = view_width;
                 h                      = view_height;
@@ -6137,7 +6875,9 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& r : pass.Reads)
             {
                 if (r.Access != RGAccess::DepthRead)
+                {
                     continue;
+                }
                 if (!push_view(r))
                 {
                     valid_views = false;
@@ -6147,9 +6887,13 @@ namespace ZEngine::Rendering::Renderers
             for (const auto& wr : pass.Writes)
             {
                 if (!valid_views)
+                {
                     break;
+                }
                 if (wr.Access != RGAccess::ColorWrite && wr.Access != RGAccess::ColorReadWrite && wr.Access != RGAccess::DepthWrite)
+                {
                     continue;
+                }
                 if (!push_view(wr))
                 {
                     valid_views = false;
@@ -6196,7 +6940,9 @@ namespace ZEngine::Rendering::Renderers
             const bool         compatible_render_pass = pass.FramebufferRenderPass == rp || (prepared_attachment && pass.FramebufferRenderPass == prepared_attachment->GetHandle() && prepared_attachment->IsRenderPassCompatibleWith(*attachment));
             bool               matches_existing       = pass.Framebuffer && pass.Framebuffer->Handle && compatible_render_pass && pass.FramebufferViewCount == view_count && pass.FramebufferWidth == w && pass.FramebufferHeight == h && pass.FramebufferLayers == layers;
             for (uint32_t view_index = 0; matches_existing && view_index < view_count; ++view_index)
+            {
                 matches_existing = pass.FramebufferViews[view_index] == view_buf[view_index];
+            }
             if (matches_existing)
             {
                 // Cache the compatible consuming pass after the first proof;
@@ -6225,9 +6971,13 @@ namespace ZEngine::Rendering::Renderers
             }
 
             if (!pass.Framebuffer)
+            {
                 pass.Framebuffer = ZPushStructCtorArgs<Buffers::FramebufferVNext>(Device->Arena, Device);
+            }
             else
+            {
                 pass.Framebuffer->Dispose();
+            }
             pass.Framebuffer->Reset(vk_fb, w, h);
             pass.FramebufferRenderPass = rp;
             pass.FramebufferViewCount  = view_count;
@@ -6235,7 +6985,9 @@ namespace ZEngine::Rendering::Renderers
             pass.FramebufferHeight     = h;
             pass.FramebufferLayers     = layers;
             for (uint32_t view_index = 0; view_index < view_count; ++view_index)
+            {
                 pass.FramebufferViews[view_index] = view_buf[view_index];
+            }
             if (pass.Persistent)
             {
                 pass.Persistent->Framebuffer           = pass.Framebuffer;
@@ -6245,7 +6997,9 @@ namespace ZEngine::Rendering::Renderers
                 pass.Persistent->FramebufferHeight     = pass.FramebufferHeight;
                 pass.Persistent->FramebufferLayers     = pass.FramebufferLayers;
                 for (uint32_t view_index = 0; view_index < view_count; ++view_index)
+                {
                     pass.Persistent->FramebufferViews[view_index] = view_buf[view_index];
+                }
             }
         }
         return true;
@@ -6259,7 +7013,9 @@ namespace ZEngine::Rendering::Renderers
     static bool CreateOcclusionQueryPoolFrames(RenderGraph* graph, RGQueryPoolStorage* storage)
     {
         if (!graph || !storage || !graph->Device)
+        {
             return graph != nullptr && storage != nullptr;
+        }
 
         auto* const swapchain = graph->Device->SwapchainPtr;
         if (!swapchain)
@@ -6277,7 +7033,9 @@ namespace ZEngine::Rendering::Renderers
 
         storage->FramePools.init(graph->Device->Arena, frame_count, frame_count);
         for (uint32_t frame_index = 0; frame_index < frame_count; ++frame_index)
+        {
             storage->FramePools[frame_index] = VK_NULL_HANDLE;
+        }
 
         VkQueryPoolCreateInfo create_info = {};
         create_info.sType                 = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
@@ -6286,7 +7044,9 @@ namespace ZEngine::Rendering::Renderers
         for (VkQueryPool& frame_pool : storage->FramePools)
         {
             if (graph->Device->PendingFree.CreateNative(Rendering::DeviceResourceType::QUERYPOOL, &frame_pool, [&](VkQueryPool* out) { return vkCreateQueryPool(graph->Device->LogicalDevice, &create_info, nullptr, out); }) == VK_SUCCESS)
+            {
                 continue;
+            }
 
             ZENGINE_CORE_ERROR("[RenderGraph] Failed to create occlusion query pool '{}'", storage->Name ? storage->Name : "?")
             for (VkQueryPool& created_pool : storage->FramePools)
@@ -6326,7 +7086,9 @@ namespace ZEngine::Rendering::Renderers
         storage.Name               = name;
         storage.QueryCount         = query_count;
         if (!CreateOcclusionQueryPoolFrames(Graph, &storage))
+        {
             return {};
+        }
 
         const uint32_t index = static_cast<uint32_t>(Graph->QueryPools.size());
         Graph->QueryPools.push(std::move(storage));
@@ -6368,7 +7130,9 @@ namespace ZEngine::Rendering::Renderers
     static uint32_t GetOrCreateResource(RenderGraph* graph, cstring name, RGResourceKind kind, bool external, const Specifications::TextureSpecification& spec)
     {
         if (auto* idx = graph->ResourceIndex.find(name))
+        {
             return *idx;
+        }
 
         uint32_t idx  = static_cast<uint32_t>(graph->Resources.size());
         auto&    res  = graph->Resources.push_use({});
@@ -6385,7 +7149,9 @@ namespace ZEngine::Rendering::Renderers
     static RGResourceHandle RecordAccess(RenderGraph* graph, uint32_t pass_idx, uint32_t res_idx, RGAccess access, cstring binding_key, bool is_write, uint32_t read_version = UINT32_MAX, RGSubresourceRange range = {})
     {
         if (pass_idx == UINT32_MAX)
+        {
             return {};
+        }
         RGPass&        pass     = graph->Passes[pass_idx];
         RGResource&    resource = graph->Resources[res_idx];
         RGPassResource pr;
@@ -6396,7 +7162,9 @@ namespace ZEngine::Rendering::Renderers
             // The declaration validator diagnoses manually-constructed duplicate
             // producers used by topology-only tests.
             while (resource.Versions.size() <= pr.Handle.Version)
+            {
                 resource.Versions.push({});
+            }
             resource.Versions[pr.Handle.Version].ProducerPass = pass_idx;
         }
         else
@@ -6407,9 +7175,13 @@ namespace ZEngine::Rendering::Renderers
         pr.BindingKey = binding_key;
         pr.Range      = range;
         if (is_write)
+        {
             pass.Writes.push(pr);
+        }
         else
+        {
             pass.Reads.push(pr);
+        }
         return pr.Handle;
     }
 
@@ -6419,7 +7191,9 @@ namespace ZEngine::Rendering::Renderers
         {
             RGReadbackRequest& request = ReadbackRequests[request_index];
             if (!request.Source.Valid() || request.Source.Index >= Resources.size())
+            {
                 continue;
+            }
 
             const uint32_t pass_index = static_cast<uint32_t>(Passes.size());
             RGPass&        pass       = Passes.push_use({});
@@ -6473,7 +7247,9 @@ namespace ZEngine::Rendering::Renderers
         {
             RGQueryReadbackRequest& request = QueryReadbackRequests[request_index];
             if (!request.Pool.Valid() || request.Pool.Index >= QueryPools.size())
+            {
                 continue;
+            }
 
             RGPass& pass              = Passes.push_use({});
             pass.Name                 = kQueryReadbackPassName;
@@ -6504,19 +7280,27 @@ namespace ZEngine::Rendering::Renderers
             request.Submitted       = false;
 
             if (!request.Source.Valid() || request.Source.Index >= Resources.size())
+            {
                 return false;
+            }
             const RGResource& source = Resources[request.Source.Index];
             if (request.Source.Version >= source.Versions.size())
+            {
                 return false;
+            }
 
             VkDeviceSize size = request.Size;
             if (request.SourceKind == RGReadbackSourceKind::Buffer)
             {
                 if (source.Kind != RGResourceKind::Buffer)
+                {
                     return false;
+                }
                 VkDeviceSize source_size = source.BufferSize;
                 if (source_size == 0 && source.Buffer)
+                {
                     source_size = source.Buffer->Size;
+                }
                 if (source_size == 0 || request.Offset >= source_size)
                 {
                     ZENGINE_CORE_ERROR("[RenderGraph] Readback '{}' exceeds source buffer bounds", request.Name ? request.Name : "?")
@@ -6582,11 +7366,15 @@ namespace ZEngine::Rendering::Renderers
     bool RenderGraph::PrepareQueryReadbacks()
     {
         for (RGPass& pass : Passes)
+        {
             pass.QueryResets.clear();
+        }
 
         const bool has_query_work = !QueryReadbackRequests.empty() || HasQueryWrites(Passes);
         if (!has_query_work)
+        {
             return true;
+        }
 
         const uint32_t frame_slot = FindCurrentFrameContextSlot(Device ? Device->SwapchainPtr : nullptr);
         if (frame_slot == UINT32_MAX)
@@ -6603,7 +7391,9 @@ namespace ZEngine::Rendering::Renderers
             for (const RGQueryWrite& write : pass.QueryWrites)
             {
                 if (!write.Pool.Valid() || write.Pool.Index >= QueryPools.size())
+                {
                     return false;
+                }
                 const RGQueryPoolStorage& pool = QueryPools[write.Pool.Index];
                 if (frame_slot >= pool.FramePools.size() || pool.FramePools[frame_slot] == VK_NULL_HANDLE || pass.Queue != Rendering::QueueType::GRAPHIC_QUEUE)
                 {
@@ -6623,10 +7413,14 @@ namespace ZEngine::Rendering::Renderers
                         }
                     }
                     if (already_reset)
+                    {
                         break;
+                    }
                 }
                 if (!already_reset)
+                {
                     pass.QueryResets.push(write.Pool);
+                }
             }
         }
 
@@ -6639,19 +7433,27 @@ namespace ZEngine::Rendering::Renderers
             request.Submitted           = false;
 
             if (!request.Pool.Valid() || request.Pool.Index >= QueryPools.size())
+            {
                 return false;
+            }
             const RGQueryPoolStorage& pool = QueryPools[request.Pool.Index];
             if (frame_slot >= pool.FramePools.size() || pool.FramePools[frame_slot] == VK_NULL_HANDLE)
+            {
                 return false;
+            }
 
             for (const RGPass& pass : Passes)
             {
                 if (!pass.IsActive())
+                {
                     continue;
+                }
                 for (const RGQueryWrite& write : pass.QueryWrites)
                 {
                     if (write.Pool.Index == request.Pool.Index)
+                    {
                         ++request.WriterCount;
+                    }
                 }
             }
             if (request.WriterCount == 0)
@@ -6680,19 +7482,27 @@ namespace ZEngine::Rendering::Renderers
             if (pass.InternalOperation == RGInternalPassOperation::Readback)
             {
                 if (pass.InternalRequestIndex >= ReadbackRequests.size())
+                {
                     continue;
+                }
                 RGReadbackRequest& request = ReadbackRequests[pass.InternalRequestIndex];
                 if (!request.Recorded || request.Submitted)
+                {
                     continue;
+                }
                 request.Submitted = ReadbackRing.Submit(request.AllocationIndex, timeline, timeline_value, request.Size, request.Callback, request.Context, request.Cancellation);
                 continue;
             }
             if (pass.InternalOperation != RGInternalPassOperation::QueryReadback || pass.InternalRequestIndex >= QueryReadbackRequests.size() || !pass.InternalQueryPool.Valid() || pass.InternalQueryPool.Index >= QueryPools.size())
+            {
                 continue;
+            }
 
             RGQueryReadbackRequest& request = QueryReadbackRequests[pass.InternalRequestIndex];
             if (!request.Recorded || request.Submitted)
+            {
                 continue;
+            }
             const VkDeviceSize data_size = static_cast<VkDeviceSize>(QueryPools[pass.InternalQueryPool.Index].QueryCount) * sizeof(uint64_t);
             request.Submitted            = ReadbackRing.Submit(request.AllocationIndex, timeline, timeline_value, data_size, request.Callback, request.Context);
         }
@@ -6719,7 +7529,9 @@ namespace ZEngine::Rendering::Renderers
         for (RGQueryReadbackRequest& request : QueryReadbackRequests)
         {
             if (request.AllocationIndex != UINT32_MAX && !request.Submitted && !(preserve_recorded && request.Recorded))
+            {
                 ReadbackRing.Cancel(request.AllocationIndex);
+            }
         }
     }
 
@@ -6730,7 +7542,9 @@ namespace ZEngine::Rendering::Renderers
             for (RGQueryReadbackRequest& request : QueryReadbackRequests)
             {
                 if (request.Pool.Index == write.Pool.Index)
+                {
                     ++request.RecordedWriterCount;
+                }
             }
         }
     }
@@ -6772,7 +7586,9 @@ namespace ZEngine::Rendering::Renderers
         ZENGINE_VALIDATE_ASSERT(spec.LoadOp == Specifications::LoadOperation::LOAD, "UpdateColorAttachment requires LoadOperation::LOAD")
         const RGResourceHandle handle = WriteColorAttachment(name, spec, range);
         if (handle.Valid())
+        {
             Graph->Passes[CurrentPass].Writes.back().Access = RGAccess::ColorReadWrite;
+        }
         return handle;
     }
 
@@ -6793,7 +7609,9 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraphResourceBuilder::ReadWriteStorageImage(cstring name, cstring binding_key, RGSubresourceRange range)
     {
         if (const auto* index = Graph->ResourceIndex.find(name))
+        {
             return RecordAccess(Graph, CurrentPass, *index, RGAccess::ShaderReadWrite, binding_key, true, UINT32_MAX, range);
+        }
         return {};
     }
 
@@ -6807,7 +7625,9 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraphResourceBuilder::ReadTexture(RGResourceHandle handle, cstring binding_key, RGSubresourceRange range)
     {
         if (!handle.Valid() || handle.Index >= Graph->Resources.size())
+        {
             return {};
+        }
         return RecordAccess(Graph, CurrentPass, handle.Index, RGAccess::ShaderRead, binding_key, false, handle.Version, range);
     }
 
@@ -6844,7 +7664,9 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraphResourceBuilder::ReadDepth(RGResourceHandle handle, RGSubresourceRange range)
     {
         if (!handle.Valid() || handle.Index >= Graph->Resources.size())
+        {
             return {};
+        }
         return RecordAccess(Graph, CurrentPass, handle.Index, RGAccess::DepthRead, nullptr, false, handle.Version, range);
     }
 
@@ -6856,13 +7678,17 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraphResourceBuilder::WriteBuffer(cstring name, VkDeviceSize size, VkBufferUsageFlags usage, cstring binding_key)
     {
         if (size == 0 || usage == 0)
+        {
             return {};
+        }
 
         Specifications::TextureSpecification empty_spec = {};
         const uint32_t                       index      = GetOrCreateResource(Graph, name, RGResourceKind::Buffer, false, empty_spec);
         RGResource&                          resource   = Graph->Resources[index];
         if (resource.Kind != RGResourceKind::Buffer)
+        {
             return {};
+        }
         if (!resource.External)
         {
             if (resource.BufferSize != 0 && resource.BufferSize != size)
@@ -6879,39 +7705,51 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraphResourceBuilder::ReadBuffer(cstring name, cstring binding_key)
     {
         if (auto* idx = Graph->ResourceIndex.find(name))
+        {
             return ReadBuffer({*idx, Graph->Resources[*idx].LatestVersion}, binding_key);
+        }
         return {};
     }
 
     RGResourceHandle RenderGraphResourceBuilder::ReadBuffer(RGResourceHandle handle, cstring binding_key)
     {
         if (!handle.Valid() || handle.Index >= Graph->Resources.size() || Graph->Resources[handle.Index].Kind != RGResourceKind::Buffer)
+        {
             return {};
+        }
         return RecordAccess(Graph, CurrentPass, handle.Index, RGAccess::BufferRead, binding_key, false, handle.Version);
     }
 
     RGResourceHandle RenderGraphResourceBuilder::ReadWriteBuffer(cstring name, cstring binding_key)
     {
         if (auto* idx = Graph->ResourceIndex.find(name); idx && Graph->Resources[*idx].Kind == RGResourceKind::Buffer)
+        {
             return RecordAccess(Graph, CurrentPass, *idx, RGAccess::BufferReadWrite, binding_key, true);
+        }
         return {};
     }
 
     RGResourceHandle RenderGraphResourceBuilder::ReadIndirectBuffer(cstring name)
     {
         if (auto* idx = Graph->ResourceIndex.find(name); idx && Graph->Resources[*idx].Kind == RGResourceKind::Buffer)
+        {
             return RecordAccess(Graph, CurrentPass, *idx, RGAccess::IndirectRead, nullptr, false);
+        }
         return {};
     }
 
     void RenderGraphResourceBuilder::Export(RGResourceHandle handle)
     {
         if (CurrentPass == UINT32_MAX || !handle.Valid() || handle.Index >= Graph->Resources.size())
+        {
             return;
+        }
 
         auto* version = FindResourceVersion(Graph->Resources[handle.Index], handle.Version);
         if (!version)
+        {
             return;
+        }
 
         version->Exported = true;
         Graph->ExportedResources.push({handle, CurrentPass});
@@ -6940,7 +7778,9 @@ namespace ZEngine::Rendering::Renderers
     void RenderGraphResourceBuilder::ReadBindless(RGResourceHandle image, uint32_t slot, RGShaderStages stages)
     {
         if (CurrentPass == UINT32_MAX || CurrentPass >= Graph->Passes.size() || !image.Valid() || image.Index >= Graph->Resources.size())
+        {
             return;
+        }
 
         const RGResourceKind kind = Graph->Resources[image.Index].Kind;
         if (kind == RGResourceKind::Buffer || kind == RGResourceKind::Swapchain)
@@ -6958,7 +7798,9 @@ namespace ZEngine::Rendering::Renderers
 
         const RGResourceHandle handle = RecordAccess(Graph, CurrentPass, image.Index, RGAccess::ShaderRead, nullptr, false, image.Version);
         if (!handle.Valid())
+        {
             return;
+        }
 
         RGPassResource& declaration     = Graph->Passes[CurrentPass].Reads.back();
         declaration.StateOverride       = GetRGAccessState(RGAccess::ShaderRead);
@@ -6970,13 +7812,17 @@ namespace ZEngine::Rendering::Renderers
     void RenderGraphResourceBuilder::ReadBindless()
     {
         if (CurrentPass != UINT32_MAX && CurrentPass < Graph->Passes.size())
+        {
             Graph->Passes[CurrentPass].ReadsBindless = true;
+        }
     }
 
     void RenderGraphResourceBuilder::UseConditional(RGResourceHandle condition, const ConditionalSpec& spec)
     {
         if (CurrentPass == UINT32_MAX || CurrentPass >= Graph->Passes.size())
+        {
             return;
+        }
 
         RGPass& pass = Graph->Passes[CurrentPass];
         if (pass.Conditional.Enabled)
@@ -6995,7 +7841,9 @@ namespace ZEngine::Rendering::Renderers
         // The unconditional fallback deliberately has no buffer access. This avoids
         // extension-only stage/access/usage bits on a device that did not enable it.
         if (pass.Conditional.UsesFallback)
+        {
             return;
+        }
         RecordAccess(Graph, CurrentPass, condition.Index, RGAccess::ConditionalRead, nullptr, false, condition.Version);
     }
 
@@ -7083,14 +7931,18 @@ namespace ZEngine::Rendering::Renderers
     Textures::TextureHandle RenderGraphResourceInspector::GetTextureHandle(RGResourceHandle handle) const
     {
         if (!handle.Valid() || handle.Index >= Graph->Resources.size())
+        {
             return {};
+        }
         return Graph->Resources[handle.Index].TextureHandle;
     }
 
     const Core::Memory::BufferView* RenderGraphResourceInspector::GetBuffer(RGResourceHandle handle) const
     {
         if (!handle.Valid() || handle.Index >= Graph->Resources.size())
+        {
             return nullptr;
+        }
         return Graph->Resources[handle.Index].Kind == RGResourceKind::Buffer ? Graph->Resources[handle.Index].Buffer : nullptr;
     }
 
@@ -7102,7 +7954,9 @@ namespace ZEngine::Rendering::Renderers
     Textures::TextureHandle RenderGraphResourceInspector::GetRenderTarget(cstring name) const
     {
         if (auto* idx = Graph->ResourceIndex.find(name))
+        {
             return Graph->Resources[*idx].TextureHandle;
+        }
         return {};
     }
 

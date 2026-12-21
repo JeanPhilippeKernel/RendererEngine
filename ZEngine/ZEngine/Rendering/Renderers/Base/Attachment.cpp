@@ -278,7 +278,9 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
             {
                 *depth_format = format;
                 if (HasStencilComponent(format))
+                {
                     *stencil_format = format;
+                }
             }
             else
             {

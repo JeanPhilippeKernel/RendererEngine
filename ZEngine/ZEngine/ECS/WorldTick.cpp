@@ -18,7 +18,9 @@ namespace ZEngine::ECS
         // final notification before retiring these stack-owned task pointers.
         std::lock_guard<std::mutex> lock(*task->CompletionMutex);
         if (task->Remaining->fetch_sub(1, std::memory_order_acq_rel) == 1)
+        {
             task->CompletionCV->notify_one();
+        }
     }
 
     void WorldTick::Initialize(Core::Memory::ArenaAllocator* arena)
@@ -70,7 +72,9 @@ namespace ZEngine::ECS
         for (size_t i = 0; i < m_order_edges_from.size(); ++i)
         {
             if ((m_order_edges_from[i] == a && m_order_edges_to[i] == b) || (m_order_edges_from[i] == b && m_order_edges_to[i] == a))
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -84,7 +88,9 @@ namespace ZEngine::ECS
             for (uint32_t j = i + 1; j < n; ++j)
             {
                 if (!HasConflict(m_nodes[i], m_nodes[j]))
+                {
                     continue;
+                }
 
                 ZENGINE_VALIDATE_ASSERT(HasOrderEdge(i, j), "WorldTick::Commit: two systems conflict on a component but no OrderBefore edge exists between them")
 
@@ -143,7 +149,9 @@ namespace ZEngine::ECS
         Core::Containers::Array<uint32_t> in_degree;
         in_degree.init(m_arena, n);
         for (uint32_t i = 0; i < n; ++i)
+        {
             in_degree.push(m_nodes[i].InDegree);
+        }
 
         uint32_t processed = 0;
 
@@ -160,13 +168,17 @@ namespace ZEngine::ECS
             }
 
             if (current_wave.empty())
+            {
                 break;
+            }
 
             // Record this wave (copy into a new Array)
             Core::Containers::Array<uint32_t> wave;
             wave.init(m_arena, static_cast<uint32_t>(current_wave.size()));
             for (size_t i = 0; i < current_wave.size(); ++i)
+            {
                 wave.push(current_wave[i]);
+            }
             m_waves.push(std::move(wave));
 
             processed += static_cast<uint32_t>(current_wave.size());
@@ -179,7 +191,9 @@ namespace ZEngine::ECS
                 {
                     uint32_t succ = m_nodes[node_idx].Successors[s];
                     if (in_degree[succ] != UINT32_MAX)
+                    {
                         in_degree[succ]--;
+                    }
                 }
             }
 
@@ -203,7 +217,9 @@ namespace ZEngine::ECS
         uint32_t n = static_cast<uint32_t>(m_nodes.size());
         m_staging.init(m_arena, n, n);
         for (uint32_t i = 0; i < n; ++i)
+        {
             m_staging[i].Initialize(m_arena);
+        }
 
         m_committed = true;
     }
@@ -229,7 +245,9 @@ namespace ZEngine::ECS
             // After the wave barrier the main thread merges staging buffers into
             // the authoritative commands buffer in wave-submission order.
             for (size_t i = 0; i < wave.size(); ++i)
+            {
                 m_staging[wave[i]].Clear();
+            }
 
             std::atomic<uint32_t>   remaining{static_cast<uint32_t>(wave.size())};
             std::mutex              mtx;
@@ -249,14 +267,18 @@ namespace ZEngine::ECS
                 task.CompletionCV    = &cv;
 
                 if (!ZEngine::Helpers::ThreadPoolHelper::Submit(&task, &WorldTick::RunWaveTask))
+                {
                     RunWaveTask(&task);
+                }
             }
 
             // Phase 1: spin-yield — stays in user space for fast waves.
             for (int spin = 0; spin < 100; ++spin)
             {
                 if (remaining.load(std::memory_order_acquire) == 0)
+                {
                     break;
+                }
                 std::this_thread::yield();
             }
 
@@ -275,7 +297,9 @@ namespace ZEngine::ECS
 
             // Merge staging buffers into the authoritative buffer in submission order.
             for (size_t i = 0; i < wave.size(); ++i)
+            {
                 commands.Merge(m_staging[wave[i]]);
+            }
         }
     }
 } // namespace ZEngine::ECS

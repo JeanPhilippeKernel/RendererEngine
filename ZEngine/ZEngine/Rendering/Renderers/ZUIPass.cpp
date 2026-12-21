@@ -94,7 +94,9 @@ namespace ZEngine::Rendering::Renderers
     void ZUIPass::Initialize(Hardwares::VulkanDevicePtr device)
     {
         if (m_initialized)
+        {
             return;
+        }
 
         Device = device;
         ZENGINE_VALIDATE_ASSERT(Device != nullptr, "ZUI pass requires a Vulkan device")
@@ -132,14 +134,20 @@ namespace ZEngine::Rendering::Renderers
         }
 
         if (!m_initialized)
+        {
             return;
+        }
 
         for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i)
         {
             if (VtxBHandles[i])
+            {
                 Device->GpuMem.FreeBuffer(VtxBHandles[i]);
+            }
             if (IdxBHandles[i])
+            {
                 Device->GpuMem.FreeBuffer(IdxBHandles[i]);
+            }
             VtxBHandles[i] = {};
             IdxBHandles[i] = {};
         }
@@ -171,11 +179,15 @@ namespace ZEngine::Rendering::Renderers
         m_vtx_upload  = 0;
         m_idx_upload  = 0;
         if (!m_payload || m_payload->VtxCount == 0 || m_payload->CmdCount == 0)
+        {
             return true;
+        }
 
         auto* rrm = Device->RRM ? reinterpret_cast<RenderResourceManager*>(Device->RRM) : nullptr;
         if (!rrm)
+        {
             return true;
+        }
 
         static constexpr uint32_t kVtxCap = VertexCapacity;
         static constexpr uint32_t kIdxCap = IndexCapacity;
@@ -219,7 +231,9 @@ namespace ZEngine::Rendering::Renderers
     void ZUIPass::Prepare(Hardwares::VulkanDevicePtr const device, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderGraphResourceInspectorPtr /*res_inspector*/, RenderPasses::RenderPass* const pass)
     {
         if (!pass)
+        {
             return;
+        }
 
         DrawPass = static_cast<RenderPasses::GraphicPass*>(pass);
         DrawPass->UseTextureArray("TextureArray");
@@ -231,12 +245,16 @@ namespace ZEngine::Rendering::Renderers
     void ZUIPass::PreparePayload(UI::ZUIContext* ctx, ZUIRenderPayload* out, Core::Memory::ArenaAllocator* payload_arena)
     {
         if (!out)
+        {
             return;
+        }
         // Callers may recycle this descriptor. An absent tree/arena must not
         // leave pointers and counts into a previous frame's cleared arena.
         *out = {};
         if (!ctx || !ctx->Root || !payload_arena)
+        {
             return;
+        }
 
         // Keep a small initial CPU index allocation for lightweight callers.
         // Retain geometric growth headroom, not the last exact count: otherwise
@@ -269,27 +287,39 @@ namespace ZEngine::Rendering::Renderers
         auto PackBoxColor = [](const float c[4][4], bool& all_same) -> uint32_t {
             all_same = true;
             for (int k = 1; k < 4; ++k)
+            {
                 for (int ch = 0; ch < 4; ++ch)
+                {
                     if (c[k][ch] != c[0][ch])
                     {
                         all_same = false;
                         break;
                     }
+                }
+            }
             return ZUIPackColor(c[0]);
         };
 
         auto CornersRadius = [](const float r[4]) -> float {
             float mx = r[0];
             for (int i = 1; i < 4; ++i)
+            {
                 if (r[i] > mx)
+                {
                     mx = r[i];
+                }
+            }
             return mx;
         };
 
         auto IsAncestor = [](const ZUIBox* a, const ZUIBox* b) -> bool {
             for (const ZUIBox* p = b->Parent; p; p = p->Parent)
+            {
                 if (p == a)
+                {
                     return true;
+                }
+            }
             return false;
         };
 
@@ -327,8 +357,12 @@ namespace ZEngine::Rendering::Renderers
             ZUIBox* box         = dfs_stack[--stack_top];
             nodes[node_count++] = box;
             for (ZUIBox* c = box->LastChild; c; c = c->PrevSib)
+            {
                 if (stack_top < max_boxes)
+                {
                     dfs_stack[stack_top++] = c;
+                }
+            }
         }
 
         for (uint32_t i = 0; i < node_count; ++i)
@@ -342,7 +376,9 @@ namespace ZEngine::Rendering::Renderers
             if (bx1 <= bx0 || by1 <= by0)
             {
                 if (box->Flags & ZUI_ClipChildren)
+                {
                     PushBoxClip(box);
+                }
                 continue;
             } // zero-area
 
@@ -361,21 +397,33 @@ namespace ZEngine::Rendering::Renderers
             // A popup's blur extends outside its own content clip. Ancestor
             // clips still apply to the shadow; the box and its children clip here.
             if (box->Flags & ZUI_ClipChildren)
+            {
                 PushBoxClip(box);
+            }
 
             // Per-corner round_flags from CornerRadii — allows top-only, bottom-only, etc.
             // ZUIBox index→PathRect bit: TL=0→0x1, TR=1→0x2, BR=3→0x4, BL=2→0x8
             uint32_t rf = 0;
             if (box->CornerRadii[0] > 0.f)
+            {
                 rf |= 0x1; // TL
+            }
             if (box->CornerRadii[1] > 0.f)
+            {
                 rf |= 0x2; // TR
+            }
             if (box->CornerRadii[3] > 0.f)
+            {
                 rf |= 0x4; // BR
+            }
             if (box->CornerRadii[2] > 0.f)
+            {
                 rf |= 0x8; // BL
+            }
             if (rf == 0 && cr > 0.f)
+            {
                 rf = 0xF; // fallback if all are equal nonzero
+            }
 
             // Hover overlay for clickable boxes without background
             if ((box->Flags & ZUI_Clickable) && !(box->Flags & ZUI_DrawBackground))
@@ -419,7 +467,9 @@ namespace ZEngine::Rendering::Renderers
             }
 
             if (box->CustomDraw)
+            {
                 box->CustomDraw(&ctx->DrawList, box, box->CustomDrawData);
+            }
 
             // Border
             const bool keyboard_focus = (box->Flags & ZUI_KeyboardFocused) != 0;
@@ -430,9 +480,13 @@ namespace ZEngine::Rendering::Renderers
                 if ((bcol >> 24) > 2)
                 {
                     if (!keyboard_focus && (box->Flags & ZUI_DashedBorder))
+                    {
                         ZUIDrawListAddRectDashed(&ctx->DrawList, bx0, by0, bx1, by1, bcol, cr, box->BorderThickness);
+                    }
                     else
+                    {
                         ZUIDrawListAddRect(&ctx->DrawList, bx0, by0, bx1, by1, bcol, cr, rf ? rf : 0xF, keyboard_focus ? 1.f : box->BorderThickness);
+                    }
                 }
             }
 
@@ -454,9 +508,13 @@ namespace ZEngine::Rendering::Renderers
                     ZUIMeasureText(font, box->Label.Ptr, box->Label.Len, ts);
                     ts[0] *= ZUIBoxTextScale(box);
                     if (box->TextAlign == ZUITextAlign::Center)
+                    {
                         cx = floorf(bx0 + ((bx1 - bx0) - ts[0]) * 0.5f);
+                    }
                     else
+                    {
                         cx = floorf(bx1 - ts[0] - ctx->Style.FramePadding[0]);
+                    }
                 }
 
                 uint32_t text_col = ZUIPackColor(box->TextColor);
@@ -492,7 +550,9 @@ namespace ZEngine::Rendering::Renderers
             {
                 const auto* asset_font = ctx->Atlas->AssetIcon;
                 if (asset_font && asset_font->Glyphs && box->IconId < asset_font->GlyphCount && asset_font->Glyphs[box->IconId].Width > 0.f && asset_font->Glyphs[box->IconId].Height > 0.f)
+                {
                     icon_font = asset_font;
+                }
             }
             if (icon_font && icon_font->Glyphs && box->IconId < icon_font->GlyphCount && icon_font->Glyphs[box->IconId].Width > 0.f && icon_font->Glyphs[box->IconId].Height > 0.f)
             {
@@ -541,7 +601,9 @@ namespace ZEngine::Rendering::Renderers
                 float        v_max = box->Padding[2];
                 float        range = v_max - v_min;
                 if (range < 1e-6f)
+                {
                     range = 1.f;
+                }
                 float    pw = bx1 - bx0, ph = by1 - by0;
                 // Per-box color override: use TextColor when alpha > 0, else theme default
                 uint32_t pcol   = (box->TextColor[3] > 0.f) ? ZUIPackColor(box->TextColor) : ZUIPackColor(ctx->Theme.PlotLines);
@@ -549,18 +611,26 @@ namespace ZEngine::Rendering::Renderers
                 float    prev_x = bx0;
                 float    v0     = (data[0] - v_min) / range;
                 if (v0 < 0.f)
+                {
                     v0 = 0.f;
+                }
                 if (v0 > 1.f)
+                {
                     v0 = 1.f;
+                }
                 float prev_y = by1 - v0 * ph;
                 for (int i = 1; i < n; ++i)
                 {
                     float t = (float) i / (float) (n - 1);
                     float v = (data[i] - v_min) / range;
                     if (v < 0.f)
+                    {
                         v = 0.f;
+                    }
                     if (v > 1.f)
+                    {
                         v = 1.f;
+                    }
                     float cx = bx0 + t * pw;
                     float cy = by1 - v * ph;
                     ZUIDrawListAddLine(&ctx->DrawList, prev_x, prev_y, cx, cy, pcol, 1.5f);
@@ -578,7 +648,9 @@ namespace ZEngine::Rendering::Renderers
                 float        v_max = box->Padding[2];
                 float        range = v_max - v_min;
                 if (range < 1e-6f)
+                {
                     range = 1.f;
+                }
                 float    pw = bx1 - bx0, ph = by1 - by0;
                 float    bar_w = pw / (float) n;
                 uint32_t pcol  = ZUIPackColor(ctx->Theme.PlotHistogram);
@@ -586,9 +658,13 @@ namespace ZEngine::Rendering::Renderers
                 {
                     float v = (data[i] - v_min) / range;
                     if (v < 0.f)
+                    {
                         v = 0.f;
+                    }
                     if (v > 1.f)
+                    {
                         v = 1.f;
+                    }
                     float x0 = bx0 + (float) i * bar_w + 1.f;
                     float x1 = x0 + bar_w - 2.f;
                     float y0 = by1 - v * ph;
@@ -620,9 +696,13 @@ namespace ZEngine::Rendering::Renderers
                     float hh = fminf(bw, bh) * 0.185f;
                     float hw = hh * 2.0f;
                     if (udata < 2.5f)
+                    {
                         ZUIDrawListAddChevronDown(&ctx->DrawList, cx, cy, hw, hh, cc, 1.0f);
+                    }
                     else
+                    {
                         ZUIDrawListAddChevronRight(&ctx->DrawList, cx, cy, hw, hh, cc, 1.0f);
+                    }
                 }
                 else
                 {
@@ -632,9 +712,13 @@ namespace ZEngine::Rendering::Renderers
                     if (box->ArrowFitBounds)
                     {
                         if (down)
+                        {
                             ZUIDrawListAddTriangleFilled(&ctx->DrawList, bx0, by0, bx1, by0, cx, by1, cc);
+                        }
                         else
+                        {
                             ZUIDrawListAddTriangleFilled(&ctx->DrawList, bx0, by0, bx1, cy, bx0, by1, cc);
+                        }
                     }
                     else if (down)
                     {
@@ -824,7 +908,9 @@ namespace ZEngine::Rendering::Renderers
                     // JSON (itype >= 34.5f): no badge, symbol drawn directly in yellow
                     bool  json_icon = (itype >= 34.5f);
                     if (!json_icon)
+                    {
                         ZUIDrawListAddRectFilled(&ctx->DrawList, bbx, bby, bbx + bw, bby + bh, ZUIPackColor(br, bg, bb, 1.f), 5.f);
+                    }
 
                     // Symbol: white on badge, or language color directly for JSON
                     uint32_t sym = json_icon ? ZUIPackColor(br, bg, bb, 1.f) : ZUIPackColor(1.f, 1.f, 1.f, 0.92f);
@@ -929,16 +1015,22 @@ namespace ZEngine::Rendering::Renderers
     void ZUIPass::Execute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr res_inspector, Rendering::Scenes::SceneDataPtr const scene, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!m_payload || m_vtx_upload == 0 || m_idx_upload == 0)
+        {
             return;
+        }
 
         auto* swapchain = Device->SwapchainPtr;
         if (!swapchain || !swapchain->CurrentFrame || swapchain->CurrentFrame->ImageIndex >= swapchain->SwapchainFramebuffers.size())
+        {
             return;
+        }
 
         auto  current_fb = swapchain->SwapchainFramebuffers[swapchain->CurrentFrame->ImageIndex];
         auto* gp         = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(gp, current_fb, false))
+        {
             return;
+        }
         RecordDraw(device, res_inspector, scene, pass, nullptr, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -946,7 +1038,9 @@ namespace ZEngine::Rendering::Renderers
     bool ZUIPass::RecordDraw(Hardwares::VulkanDevicePtr const /*device*/, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!m_payload || m_vtx_upload == 0 || m_idx_upload == 0)
+        {
             return false;
+        }
 
         const ZUIRenderPayload& payload     = *m_payload;
         const uint32_t          frame_index = m_frame_index;

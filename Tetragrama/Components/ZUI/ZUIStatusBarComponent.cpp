@@ -28,7 +28,9 @@ namespace Tetragrama::Components
     void ZUIStatusBarComponent::BuildUI(ZUIContext* ctx)
     {
         if (!Visible || !ParentLayer || !ParentLayer->CurrentApp)
+        {
             return;
+        }
 
         auto*   app      = reinterpret_cast<EditorPtr>(ParentLayer->CurrentApp);
 

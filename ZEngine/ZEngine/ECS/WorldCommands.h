@@ -27,7 +27,9 @@ namespace ZEngine::ECS
         void Invoke(EntityID id) const
         {
             if (Fn)
+            {
                 Fn(Context, id);
+            }
         }
     };
 

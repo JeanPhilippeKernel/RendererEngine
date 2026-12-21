@@ -45,7 +45,9 @@ namespace ZEngine::Rendering::Renderers
     bool SkyCompositePass::IsViewActive() const
     {
         if (!m_active)
+        {
             return false;
+        }
 
         const Scenes::AtmosphereViewClass view_class = Scenes::ClassifyAtmosphereView(m_config.Atmosphere, m_camera_pos);
         return view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere;
@@ -54,7 +56,9 @@ namespace ZEngine::Rendering::Renderers
     bool SkyCompositePass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
         if (!device || !res_builder || !IsViewActive() || frame_context.RenderWidth == 0 || frame_context.RenderHeight == 0)
+        {
             return false;
+        }
 
         res_builder->ReadTexture(RendererResourceName::FrameHdrColorRenderTargetName, "OpaqueSceneColor");
         res_builder->ReadTexture(RendererResourceName::FrameDepthRenderTargetName, "SceneDepth");
@@ -86,16 +90,22 @@ namespace ZEngine::Rendering::Renderers
     void SkyCompositePass::Prepare(Hardwares::VulkanDevicePtr const device, Rendering::Scenes::SceneDataPtr const scene, RenderGraphResourceInspectorPtr const res_inspector, RenderPasses::RenderPass* const pass)
     {
         if (!device || !scene || !res_inspector || !pass || !IsViewActive())
+        {
             return;
+        }
 
         auto* const graphic_pass = static_cast<RenderPasses::GraphicPass*>(pass);
         graphic_pass->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
         const Textures::TextureHandle opaque_scene_color = res_inspector->GetRenderTarget(RendererResourceName::FrameHdrColorRenderTargetName);
         const Textures::TextureHandle scene_depth        = res_inspector->GetRenderTarget(RendererResourceName::FrameDepthRenderTargetName);
         if (opaque_scene_color.Valid())
+        {
             graphic_pass->SetTexture("OpaqueSceneColor", opaque_scene_color);
+        }
         if (scene_depth.Valid())
+        {
             graphic_pass->SetTexture("SceneDepth", scene_depth);
+        }
         graphic_pass->SetTexture("AtmosphereTransmittance", m_atmosphere.Transmittance);
         graphic_pass->SetSampler("LinearClampToEdgeSampler", device->GlobalLinearClampToEdgeSamplerImageInfo);
         graphic_pass->SetSampler("SkyViewSampler", device->GlobalLinearWrapUClampToEdgeVSamplerImageInfo);
@@ -104,11 +114,15 @@ namespace ZEngine::Rendering::Renderers
     void SkyCompositePass::Execute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr res_inspector, Rendering::Scenes::SceneDataPtr const scene, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const framebuffer, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsViewActive() || !pass || !command_buffer || !framebuffer || framebuffer->Handle == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         auto* const graphic_pass = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(graphic_pass, framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, res_inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -116,7 +130,9 @@ namespace ZEngine::Rendering::Renderers
     bool SkyCompositePass::RecordDraw(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr const scene, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsViewActive() || !device || !scene)
+        {
             return false;
+        }
 
         auto* const               graphic_pass       = static_cast<RenderPasses::GraphicPass*>(pass);
         SkyCompositePushConstants push               = {};

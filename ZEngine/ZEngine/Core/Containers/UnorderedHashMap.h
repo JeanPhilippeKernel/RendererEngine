@@ -31,8 +31,8 @@ namespace ZEngine::Core::Containers
     struct HashEntry
     {
         K          key   = {};
-        V          value = {};
         EntryState state = EntryState::Empty;
+        V          value = {};
     };
 
     template <typename K, typename V, bool IsConst>

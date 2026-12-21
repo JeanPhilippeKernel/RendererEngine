@@ -10,9 +10,13 @@ namespace ZEngine::Hardwares
     static WorkerSecondaryPool& ResolveWorkerSecondaryPool(CommandBufferManager* manager, Rendering::QueueType type, uint32_t pool_index)
     {
         if (type == QueueType::TRANSFER_QUEUE && manager->Device->HasSeparateTransferQueue)
+        {
             return manager->WorkerSecondaryTransfers[pool_index];
+        }
         if (type == QueueType::COMPUTE_QUEUE && manager->Device->HasSeparateComputeQueue)
+        {
             return manager->WorkerSecondaryComputes[pool_index];
+        }
         return manager->WorkerSecondaryGraphics[pool_index];
     }
 
@@ -74,8 +78,12 @@ namespace ZEngine::Hardwares
         // 120 KiB recording arena on devices that never use async queues.
         GraphGraphicsCommandBuffers.init(Device->Arena, TotalGraphCommandBufferCount, TotalGraphCommandBufferCount);
         for (uint32_t i = 0; i < TotalPoolCount; ++i)
+        {
             for (uint32_t buffer_index = 0; buffer_index < MaxGraphBatchesPerPool; ++buffer_index)
+            {
                 GraphGraphicsCommandBuffers[i * MaxGraphBatchesPerPool + buffer_index] = nullptr;
+            }
+        }
 
         WorkerSecondaryGraphics.init(Device->Arena, TotalPoolCount, TotalPoolCount);
         for (uint32_t i = 0; i < TotalPoolCount; ++i)
@@ -112,8 +120,12 @@ namespace ZEngine::Hardwares
             }
             GraphTransferCommandBuffers.init(Device->Arena, TotalGraphCommandBufferCount, TotalGraphCommandBufferCount);
             for (uint32_t i = 0; i < TotalPoolCount; ++i)
+            {
                 for (uint32_t buffer_index = 0; buffer_index < MaxGraphBatchesPerPool; ++buffer_index)
+                {
                     GraphTransferCommandBuffers[i * MaxGraphBatchesPerPool + buffer_index] = nullptr;
+                }
+            }
 
             WorkerSecondaryTransfers.init(Device->Arena, TotalPoolCount, TotalPoolCount);
             for (uint32_t i = 0; i < TotalPoolCount; ++i)
@@ -149,8 +161,12 @@ namespace ZEngine::Hardwares
             }
             GraphComputeCommandBuffers.init(Device->Arena, TotalGraphCommandBufferCount, TotalGraphCommandBufferCount);
             for (uint32_t i = 0; i < TotalPoolCount; ++i)
+            {
                 for (uint32_t buffer_index = 0; buffer_index < MaxGraphBatchesPerPool; ++buffer_index)
+                {
                     GraphComputeCommandBuffers[i * MaxGraphBatchesPerPool + buffer_index] = nullptr;
+                }
+            }
 
             WorkerSecondaryComputes.init(Device->Arena, TotalPoolCount, TotalPoolCount);
             for (uint32_t i = 0; i < TotalPoolCount; ++i)
@@ -177,47 +193,95 @@ namespace ZEngine::Hardwares
         // zeroes the pointer list; it never invokes C++ destructors, so skipping this
         // step leaks every VkCommandPool and VkCommandBuffer past vkDestroyDevice.
         for (uint32_t i = 0; i < InstantGraphicsPools.size(); ++i)
+        {
             InstantGraphicsPools[i]->~CommandPool();
+        }
         for (uint32_t i = 0; i < CommandPools.size(); ++i)
+        {
             CommandPools[i]->~CommandPool();
+        }
         for (uint32_t i = 0; i < TransferCommandPools.size(); ++i)
+        {
             TransferCommandPools[i]->~CommandPool();
+        }
         for (uint32_t i = 0; i < InstantTransferPools.size(); ++i)
+        {
             InstantTransferPools[i]->~CommandPool();
+        }
         for (uint32_t i = 0; i < ComputeCommandPools.size(); ++i)
+        {
             ComputeCommandPools[i]->~CommandPool();
+        }
         for (uint32_t i = 0; i < InstantComputePools.size(); ++i)
+        {
             InstantComputePools[i]->~CommandPool();
+        }
         for (uint32_t i = 0; i < WorkerSecondaryGraphics.size(); ++i)
+        {
             WorkerSecondaryGraphics[i].Pool->~CommandPool();
+        }
         for (uint32_t i = 0; i < WorkerSecondaryTransfers.size(); ++i)
+        {
             WorkerSecondaryTransfers[i].Pool->~CommandPool();
+        }
         for (uint32_t i = 0; i < WorkerSecondaryComputes.size(); ++i)
+        {
             WorkerSecondaryComputes[i].Pool->~CommandPool();
+        }
 
         // The graph pools release their VkCommandBuffers. Their recording arenas
         // are independent sub-arenas and must be released before their parent.
         for (CommandBuffer* buffer : GraphGraphicsCommandBuffers)
+        {
             if (buffer)
+            {
                 buffer->LocalArena.Shutdown();
+            }
+        }
         for (CommandBuffer* buffer : GraphTransferCommandBuffers)
+        {
             if (buffer)
+            {
                 buffer->LocalArena.Shutdown();
+            }
+        }
         for (CommandBuffer* buffer : GraphComputeCommandBuffers)
+        {
             if (buffer)
+            {
                 buffer->LocalArena.Shutdown();
+            }
+        }
         for (const WorkerSecondaryPool& pool : WorkerSecondaryGraphics)
+        {
             for (CommandBuffer* buffer : pool.Buffers)
+            {
                 if (buffer)
+                {
                     buffer->LocalArena.Shutdown();
+                }
+            }
+        }
         for (const WorkerSecondaryPool& pool : WorkerSecondaryTransfers)
+        {
             for (CommandBuffer* buffer : pool.Buffers)
+            {
                 if (buffer)
+                {
                     buffer->LocalArena.Shutdown();
+                }
+            }
+        }
         for (const WorkerSecondaryPool& pool : WorkerSecondaryComputes)
+        {
             for (CommandBuffer* buffer : pool.Buffers)
+            {
                 if (buffer)
+                {
                     buffer->LocalArena.Shutdown();
+                }
+            }
+        }
 
         InstantGraphicsPools.clear();
         InstantGraphicsCommandBuffers.clear();
@@ -277,7 +341,9 @@ namespace ZEngine::Hardwares
         }
 
         if (!*slot)
+        {
             *slot = ZPushStructCtorArgs<CommandBuffer>(&m_render_graph_command_buffer_arena, Device, command_pool, resolved_type, true, &m_render_graph_command_buffer_arena);
+        }
         CommandBuffer* buffer = *slot;
         if (begin)
         {
@@ -296,9 +362,13 @@ namespace ZEngine::Hardwares
             const uint32_t index = frame_index * TotalThreadCount + worker;
             vkResetCommandPool(Device->LogicalDevice, WorkerSecondaryGraphics[index].Pool->Handle, 0);
             if (Device->HasSeparateTransferQueue)
+            {
                 vkResetCommandPool(Device->LogicalDevice, WorkerSecondaryTransfers[index].Pool->Handle, 0);
+            }
             if (Device->HasSeparateComputeQueue)
+            {
                 vkResetCommandPool(Device->LogicalDevice, WorkerSecondaryComputes[index].Pool->Handle, 0);
+            }
         }
     }
 
@@ -364,7 +434,9 @@ namespace ZEngine::Hardwares
             vkResetCommandPool(Device->LogicalDevice, TransferCommandPools[pool_index]->Handle, 0);
         }
         if (Device->HasSeparateComputeQueue)
+        {
             vkResetCommandPool(Device->LogicalDevice, ComputeCommandPools[pool_index]->Handle, 0);
+        }
     }
 
     void CommandBufferManager::ResetEnqueuedBufferIndex()

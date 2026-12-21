@@ -70,7 +70,9 @@ namespace ZEngine::Rendering::Buffers
         {
             b.AllocNoZero(sz);
             if (b.Buffer)
+            {
                 ZENGINE_VALIDATE_ASSERT(Helpers::secure_memcpy(b.Buffer, b.BufferSize, data, b.BufferSize) == Helpers::MEMORY_OP_SUCCESS, "Bitmap::FromData: memcpy failed")
+            }
         }
         else
         {
@@ -97,26 +99,42 @@ namespace ZEngine::Rendering::Buffers
         {
             const int ofs = Channel * (y * Width + x);
             if (Channel > 0)
+            {
                 Buffer[ofs + 0] = uint8_t(pixel.x * 255.0f);
+            }
             if (Channel > 1)
+            {
                 Buffer[ofs + 1] = uint8_t(pixel.y * 255.0f);
+            }
             if (Channel > 2)
+            {
                 Buffer[ofs + 2] = uint8_t(pixel.z * 255.0f);
+            }
             if (Channel > 3)
+            {
                 Buffer[ofs + 3] = uint8_t(pixel.w * 255.0f);
+            }
         }
         else if (Format == BitmapFormat::Float)
         {
             const int ofs  = Channel * (y * Width + x);
             float*    data = reinterpret_cast<float*>(Buffer);
             if (Channel > 0)
+            {
                 data[ofs + 0] = pixel.x;
+            }
             if (Channel > 1)
+            {
                 data[ofs + 1] = pixel.y;
+            }
             if (Channel > 2)
+            {
                 data[ofs + 2] = pixel.z;
+            }
             if (Channel > 3)
+            {
                 data[ofs + 3] = pixel.w;
+            }
         }
     }
 
@@ -139,7 +157,9 @@ namespace ZEngine::Rendering::Buffers
     void Bitmap::Alloc(size_t n)
     {
         if (n == 0)
+        {
             return;
+        }
         BufferSize = n;
         if (Slab)
         {
@@ -155,7 +175,9 @@ namespace ZEngine::Rendering::Buffers
     void Bitmap::AllocNoZero(size_t n)
     {
         if (n == 0)
+        {
             return;
+        }
         BufferSize = n;
         Buffer     = Slab ? static_cast<uint8_t*>(Slab->Alloc(n)) : new uint8_t[n];
     }
@@ -165,9 +187,13 @@ namespace ZEngine::Rendering::Buffers
         if (Buffer)
         {
             if (Slab)
+            {
                 Slab->Free(Buffer);
+            }
             else
+            {
                 delete[] Buffer;
+            }
             Buffer     = nullptr;
             BufferSize = 0;
             Slab       = nullptr;
@@ -203,7 +229,9 @@ namespace ZEngine::Rendering::Buffers
         Bitmap EquirectToCross(const Bitmap& input, Core::Memory::TLSFSlab* slab)
         {
             if (input.Type != BitmapType::Texture2D)
+            {
                 return Bitmap();
+            }
 
             const int                face_size      = input.Width / 4;
             Bitmap                   out            = Bitmap::Create(face_size * 3, face_size * 4, 1, input.Channel, input.Format, BitmapType::Texture2D, slab);
@@ -256,7 +284,9 @@ namespace ZEngine::Rendering::Buffers
         Bitmap EquirectToCubemap(const Bitmap& input, Core::Memory::TLSFSlab* slab)
         {
             if (input.Type != BitmapType::Texture2D || input.Width <= 0 || input.Height <= 0 || input.Width != input.Height * 2 || input.Width % 4 != 0 || input.Channel <= 0 || !input.Buffer)
+            {
                 return Bitmap();
+            }
 
             const int      face_size           = input.Width / 4;
             Bitmap         out                 = Bitmap::Create(face_size, face_size, 6, input.Channel, input.Format, BitmapType::CubeMap, slab);
@@ -273,25 +303,41 @@ namespace ZEngine::Rendering::Buffers
                 if (out.Format == BitmapFormat::UnsignedByte)
                 {
                     if (out.Channel > 0)
+                    {
                         out.Buffer[offset + 0] = uint8_t(pixel.x * 255.0f);
+                    }
                     if (out.Channel > 1)
+                    {
                         out.Buffer[offset + 1] = uint8_t(pixel.y * 255.0f);
+                    }
                     if (out.Channel > 2)
+                    {
                         out.Buffer[offset + 2] = uint8_t(pixel.z * 255.0f);
+                    }
                     if (out.Channel > 3)
+                    {
                         out.Buffer[offset + 3] = uint8_t(pixel.w * 255.0f);
+                    }
                 }
                 else if (out.Format == BitmapFormat::Float)
                 {
                     float* const data = reinterpret_cast<float*>(out.Buffer);
                     if (out.Channel > 0)
+                    {
                         data[offset + 0] = pixel.x;
+                    }
                     if (out.Channel > 1)
+                    {
                         data[offset + 1] = pixel.y;
+                    }
                     if (out.Channel > 2)
+                    {
                         data[offset + 2] = pixel.z;
+                    }
                     if (out.Channel > 3)
+                    {
                         data[offset + 3] = pixel.w;
+                    }
                 }
             };
 

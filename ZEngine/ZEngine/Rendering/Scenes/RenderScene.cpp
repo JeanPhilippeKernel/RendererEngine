@@ -28,7 +28,9 @@ namespace ZEngine::Rendering::Scenes
         inst.MeshUUID     = uuid;
         inst.Transform    = Core::Maths::Identity<Core::Maths::Mat4f>();
         if (name)
+        {
             Helpers::secure_strncpy(inst.Name, sizeof(inst.Name), name, sizeof(inst.Name) - 1);
+        }
 
         Instances.push(inst);
 
@@ -145,7 +147,9 @@ namespace ZEngine::Rendering::Scenes
     void RenderScene::MarkInstancesDirty()
     {
         for (auto& flag : InstancesDirty)
+        {
             flag.value.store(true, std::memory_order_release);
+        }
     }
 
     void RenderScene::MarkSkyDirty()
@@ -160,16 +164,22 @@ namespace ZEngine::Rendering::Scenes
             // Wait until sequence is even (no write in progress).
             uint64_t seq1 = m_seq.value.load(std::memory_order_acquire);
             if (seq1 & 1u)
+            {
                 continue; // writer active — spin
+            }
 
             out.init(scratch, Instances.size() + 1);
             for (uint32_t i = 0; i < Instances.size(); ++i)
+            {
                 out.push(Instances[i]);
+            }
 
             std::atomic_thread_fence(std::memory_order_acquire);
             uint64_t seq2 = m_seq.value.load(std::memory_order_acquire);
             if (seq1 == seq2)
+            {
                 return; // consistent snapshot
+            }
 
             // Writer modified data during our read — retry.
             out.clear();

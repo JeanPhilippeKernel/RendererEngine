@@ -109,7 +109,9 @@ namespace ZEngine::Rendering::Renderers
         uint64_t GetTextureBytes(Hardwares::VulkanDevice* device, Textures::TextureHandle handle)
         {
             if (!device || !handle.Valid())
+            {
                 return 0;
+            }
             const Textures::Texture* const texture = device->GlobalTextures.Access(handle);
             return texture ? static_cast<uint64_t>(texture->BufferSize) : 0;
         }
@@ -117,7 +119,9 @@ namespace ZEngine::Rendering::Renderers
         void SetCapabilityReason(cstring* out_reason, cstring reason)
         {
             if (out_reason)
+            {
                 *out_reason = reason;
+            }
         }
 
         bool SupportsSkyFormat(VkPhysicalDevice device, VkFormat format)
@@ -229,11 +233,17 @@ namespace ZEngine::Rendering::Renderers
         m_atmosphere_bake_resources_supported      = SupportsAtmosphereBakeResources(Device->EnvironmentLightingBakeSettings, &m_atmosphere_bake_unavailable_reason);
         m_atmosphere_view_resources_supported      = SupportsAtmosphereViewResources(&m_atmosphere_view_unavailable_reason);
         if (!m_environment_lighting_resources_supported)
+        {
             ZENGINE_CORE_WARN("[SkyEnvironment] HDRI and atmosphere IBL are disabled: {}", m_environment_lighting_unavailable_reason)
+        }
         if (!m_atmosphere_bake_resources_supported)
+        {
             ZENGINE_CORE_WARN("[SkyEnvironment] Atmosphere baking is disabled: {}", m_atmosphere_bake_unavailable_reason)
+        }
         if (!m_atmosphere_view_resources_supported)
+        {
             ZENGINE_CORE_WARN("[SkyEnvironment] Per-view atmosphere composition is disabled: {}", m_atmosphere_view_unavailable_reason)
+        }
         m_sky_atmosphere_transmittance_pass   = ZPushStructCtorArgs<SkyAtmosphereTransmittancePass>(Device->Arena, &m_sky_environment);
         m_sky_atmosphere_multiscattering_pass = ZPushStructCtorArgs<SkyAtmosphereMultiscatteringPass>(Device->Arena, &m_sky_environment);
         m_sky_atmosphere_source_radiance_pass = ZPushStructCtorArgs<SkyAtmosphereSourceRadiancePass>(Device->Arena, &m_sky_environment);
@@ -346,7 +356,9 @@ namespace ZEngine::Rendering::Renderers
         m_scene_sky_id                                        = {};
         Scenes::SkyEnvironmentResources retired_sky_resources = {};
         while (m_sky_environment.TakeRetiredSnapshot(UINT64_MAX, retired_sky_resources))
+        {
             DiscardSkyResources(retired_sky_resources);
+        }
         m_lighting_pass                            = nullptr;
         m_object_id_pass                           = nullptr;
         m_transparent_pass                         = nullptr;
@@ -390,9 +402,13 @@ namespace ZEngine::Rendering::Renderers
     void GraphicRenderer::RequestSceneColorCapture(RGReadbackFn complete, RGReadbackCancelFn cancelled, void* context)
     {
         if (m_tone_mapping_pass)
+        {
             m_tone_mapping_pass->RequestCapture({complete, cancelled, context});
+        }
         else if (cancelled)
+        {
             cancelled(context);
+        }
     }
 
     void GraphicRenderer::RequestObjectIdPick(const ObjectIdPickRequest& request)
@@ -417,7 +433,9 @@ namespace ZEngine::Rendering::Renderers
         if (initial_frame && initial_frame->View.Captured && !initial_frame->CameraBuffer)
         {
             if (m_tone_mapping_pass)
+            {
                 m_tone_mapping_pass->CancelPendingCapture();
+            }
             return nullptr;
         }
         const auto* transforms                      = initial_frame && initial_frame->TransformBuffer ? initial_frame->TransformBuffer : &RenderSceneData->TransformBuffers[frame_index];
@@ -475,7 +493,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const uint64_t sequence_before = m_memory_statistics_sequence.value.load(std::memory_order_acquire);
             if ((sequence_before & 1u) != 0)
+            {
                 continue;
+            }
 
             RendererMemoryStatistics result = {
                 .Vma =
@@ -499,7 +519,9 @@ namespace ZEngine::Rendering::Renderers
 
             const uint64_t sequence_after = m_memory_statistics_sequence.value.load(std::memory_order_acquire);
             if (sequence_before == sequence_after)
+            {
                 return result;
+            }
         }
     }
 
@@ -509,7 +531,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const uint64_t sequence_before = m_frame_output_sequence.value.load(std::memory_order_acquire);
             if ((sequence_before & 1u) != 0)
+            {
                 continue;
+            }
 
             const Textures::TextureHandle output = {
                 .Index      = m_frame_output_index.value.load(std::memory_order_relaxed),
@@ -518,19 +542,25 @@ namespace ZEngine::Rendering::Renderers
 
             const uint64_t sequence_after = m_frame_output_sequence.value.load(std::memory_order_acquire);
             if (sequence_before == sequence_after)
+            {
                 return output;
+            }
         }
     }
 
     void GraphicRenderer::PublishFrameOutput(Textures::TextureHandle output)
     {
         if (!output.Valid())
+        {
             return;
+        }
 
         const uint64_t previous_index      = m_frame_output_index.value.load(std::memory_order_relaxed);
         const uint64_t previous_generation = m_frame_output_generation.value.load(std::memory_order_relaxed);
         if (previous_index == output.Index && previous_generation == output.Generation)
+        {
             return;
+        }
 
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_acq_rel);
         m_frame_output_index.value.store(output.Index, std::memory_order_relaxed);
@@ -548,7 +578,9 @@ namespace ZEngine::Rendering::Renderers
     void GraphicRenderer::PublishMemoryStatistics()
     {
         if (!Device || !RenderGraph)
+        {
             return;
+        }
 
         const Core::Memory::GpuMemoryStatistics vma        = Device->GpuMem.GetMemoryStatistics();
         const RGTransientStatistics&            transients = RenderGraph->GetTransientStatistics();
@@ -1307,7 +1339,9 @@ namespace ZEngine::Rendering::Renderers
         CollectRetiredSkySnapshots();
 
         if (!m_lighting_pass || !m_environment_background_pass || !m_sky_sphere_pass || !m_grid_pass || !m_tone_mapping_pass || !m_sky_view_lut_pass || !m_aerial_perspective_pass || !m_sky_composite_pass)
+        {
             return;
+        }
 
         const Scenes::SkyEnvironmentSnapshot* snapshot = m_sky_environment.AcquireForFrame();
 
@@ -1330,7 +1364,9 @@ namespace ZEngine::Rendering::Renderers
         m_transparent_pass->SetUseCompositedSceneColor(false);
         m_environment_background_pass->SetActive(true);
         if (!snapshot)
+        {
             return;
+        }
 
         const Scenes::SkyConfig& presentation   = m_sky_environment.GetPresentationConfig();
         const bool               use_sky_sphere = presentation.IsSkySphere();
@@ -1343,11 +1379,17 @@ namespace ZEngine::Rendering::Renderers
         if (snapshot->Config.IsAtmosphere() && view_class != m_last_atmosphere_view_class)
         {
             if (view_class == Scenes::AtmosphereViewClass::BelowGround)
+            {
                 ZENGINE_CORE_WARN("[SkyEnvironment] Camera entered a below-ground atmosphere view; using the baked sky fallback until it returns above the planet surface")
+            }
             else if (view_class == Scenes::AtmosphereViewClass::Invalid)
+            {
                 ZENGINE_CORE_WARN("[SkyEnvironment] Camera or atmosphere placement is invalid; using the baked sky fallback")
+            }
             else
+            {
                 ZENGINE_CORE_INFO("[SkyEnvironment] Camera atmosphere view is now {}", Scenes::GetAtmosphereViewClassName(view_class))
+            }
             m_last_atmosphere_view_class = view_class;
         }
 
@@ -1395,7 +1437,9 @@ namespace ZEngine::Rendering::Renderers
         }
         Scenes::SkyEnvironmentBakeRequest request = {};
         if (!m_sky_environment.TakeBakeRequest(request))
+        {
             return;
+        }
 
         if (request.Config.IsAtmosphere())
         {
@@ -1438,7 +1482,9 @@ namespace ZEngine::Rendering::Renderers
                 const Scenes::SkyEnvironmentBakeResult result = m_sky_environment.CompleteBake(request.Revision, source, false, lighting, atmosphere);
                 DiscardSkyResources({.Atmosphere = owns_atmosphere ? atmosphere : Scenes::AtmosphereStaticResources{}, .SourceRadiance = source, .Lighting = lighting});
                 if (result != Scenes::SkyEnvironmentBakeResult::Discarded)
+                {
                     ZENGINE_CORE_ERROR("[SkyEnvironment] Revision {} could not allocate atmosphere bake targets", request.Revision)
+                }
                 StartPendingSkyBake();
                 return;
             }
@@ -1571,7 +1617,9 @@ namespace ZEngine::Rendering::Renderers
         const Scenes::SkyEnvironmentBakeRequest* const bake            = m_sky_environment.GetActiveBake();
         const Textures::TextureHandle                  source_radiance = m_sky_environment.GetActiveBakeSource();
         if (!bake || !source_radiance.Valid() || !Device || !Device->RRM)
+        {
             return;
+        }
 
         const uint64_t revision = bake->Revision;
         auto* const    rrm      = static_cast<Rendering::RenderResourceManager*>(Device->RRM);
@@ -1580,7 +1628,9 @@ namespace ZEngine::Rendering::Renderers
         {
             const Rendering::RenderResourceManager::TextureDecodeState decode_state = rrm->GetTextureDecodeState(source_radiance);
             if (decode_state == Rendering::RenderResourceManager::TextureDecodeState::Pending)
+            {
                 return;
+            }
 
             if (decode_state != Rendering::RenderResourceManager::TextureDecodeState::Succeeded)
             {
@@ -1588,9 +1638,13 @@ namespace ZEngine::Rendering::Renderers
                 const Scenes::SkyEnvironmentBakeResult result = m_sky_environment.CompleteBake(revision, source_radiance, false);
                 DiscardSkyTexture(source_radiance);
                 if (result == Scenes::SkyEnvironmentBakeResult::Discarded)
+                {
                     ZENGINE_CORE_INFO("[SkyEnvironment] Cancelled stale HDRI revision {} before GPU baking", revision)
+                }
                 else
+                {
                     ZENGINE_CORE_ERROR("[SkyEnvironment] Revision {} failed to decode; retaining the previous ready environment or fallback", revision)
+                }
                 StartPendingSkyBake();
                 return;
             }
@@ -1609,11 +1663,15 @@ namespace ZEngine::Rendering::Renderers
             if (ticket)
             {
                 if (!ticket->CompletionTimeline)
+                {
                     return;
+                }
                 uint64_t completed_upload_value = 0;
                 vkGetSemaphoreCounterValue(Device->LogicalDevice, ticket->CompletionTimeline->GetHandle(), &completed_upload_value);
                 if (completed_upload_value < ticket->CompletionValue)
+                {
                     return;
+                }
             }
             else
             {
@@ -1622,10 +1680,14 @@ namespace ZEngine::Rendering::Renderers
                 // not readiness: observe the exact graphics acquire completion.
                 auto retained = rrm->PinTextureVersion(source_radiance);
                 if (!retained)
+                {
                     return;
+                }
                 const auto acquired = rrm->PollSubmittedTextureAcquire(retained);
                 if (acquired == SceneTextureDescriptorState::Pending)
+                {
                     return;
+                }
                 if (acquired != SceneTextureDescriptorState::Ready)
                 {
                     rrm->ForgetTextureDecode(source_radiance);
@@ -1643,9 +1705,13 @@ namespace ZEngine::Rendering::Renderers
                 const Scenes::SkyEnvironmentBakeResult result = m_sky_environment.CompleteBake(revision, source_radiance, false);
                 DiscardSkyResources({.SourceRadiance = source_radiance, .Lighting = lighting});
                 if (result == Scenes::SkyEnvironmentBakeResult::Discarded)
+                {
                     ZENGINE_CORE_INFO("[SkyEnvironment] Cancelled stale HDRI revision {} before GPU baking", revision)
+                }
                 else
+                {
                     ZENGINE_CORE_ERROR("[SkyEnvironment] Revision {} could not allocate IBL bake targets", revision)
+                }
                 StartPendingSkyBake();
                 return;
             }
@@ -1656,12 +1722,16 @@ namespace ZEngine::Rendering::Renderers
         }
 
         if (m_sky_environment.CanRecordGpuBakeStage() || !Device->SwapchainPtr || !Device->SwapchainPtr->RenderTimeline)
+        {
             return;
+        }
 
         uint64_t completed_render_value = 0;
         vkGetSemaphoreCounterValue(Device->LogicalDevice, Device->SwapchainPtr->RenderTimeline->GetHandle(), &completed_render_value);
         if (!m_sky_environment.AdvanceCompletedGpuBakeStage(completed_render_value))
+        {
             return;
+        }
 
         // The stage boundary above is also a cancellation point. Do not spend
         // more GPU work on a superseded source revision.
@@ -1678,7 +1748,9 @@ namespace ZEngine::Rendering::Renderers
         }
 
         if (!m_sky_environment.IsGpuBakeReadyToPublish())
+        {
             return;
+        }
 
         const Scenes::AtmosphereStaticResources atmosphere      = m_sky_environment.GetActiveBakeAtmosphere();
         const bool                              owns_atmosphere = m_sky_environment.ActiveBakeOwnsAtmosphere();
@@ -1696,9 +1768,13 @@ namespace ZEngine::Rendering::Renderers
         {
             DiscardSkyResources({.Atmosphere = owns_atmosphere ? atmosphere : Scenes::AtmosphereStaticResources{}, .SourceRadiance = source_radiance, .Lighting = lighting});
             if (result == Scenes::SkyEnvironmentBakeResult::Discarded)
+            {
                 ZENGINE_CORE_INFO("[SkyEnvironment] Discarded stale sky revision {}", revision)
+            }
             else
+            {
                 ZENGINE_CORE_ERROR("[SkyEnvironment] Revision {} could not publish; retaining the previous ready environment or fallback", revision)
+            }
         }
         StartPendingSkyBake();
     }
@@ -1728,7 +1804,9 @@ namespace ZEngine::Rendering::Renderers
     void GraphicRenderer::DiscardSkyTexture(Textures::TextureHandle texture)
     {
         if (!texture.Valid() || !Device)
+        {
             return;
+        }
 
         // A stale or retired source is never imported again. If it completed a
         // streamed upload without becoming the published snapshot, consume its
@@ -1737,7 +1815,9 @@ namespace ZEngine::Rendering::Renderers
         {
             auto* const rrm = static_cast<Rendering::RenderResourceManager*>(Device->RRM);
             if (const Hardwares::StreamingUploadTicket* ticket = rrm->FindStreamingUploadTicket(texture))
+            {
                 rrm->AcknowledgeStreamingUploadTicket(*ticket);
+            }
             rrm->ForgetTextureDecode(texture);
         }
         Device->DestroyTexture(texture);
@@ -1786,7 +1866,9 @@ namespace ZEngine::Rendering::Renderers
     bool GraphicRenderer::SupportsAtmosphereBakeResources(const EnvironmentLightingBakeSettings& bake_settings, cstring* out_reason) const
     {
         if (!SupportsEnvironmentLightingResources(bake_settings, out_reason))
+        {
             return false;
+        }
 
         if (!SupportsSkyImage(Device->PhysicalDevice, SkyLightingFormat, VK_IMAGE_TYPE_2D, 0, 256, 64, 1, 1))
         {
@@ -1857,7 +1939,9 @@ namespace ZEngine::Rendering::Renderers
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.AtmosphereAllocation");
         if (!Device)
+        {
             return {};
+        }
 
         TextureSpecification transmittance_spec     = {};
         transmittance_spec.IsUsageSampled           = true;
@@ -1887,7 +1971,9 @@ namespace ZEngine::Rendering::Renderers
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.SkySourceAllocation");
         if (!Device || !bake_settings.IsValid())
+        {
             return {};
+        }
 
         TextureSpecification source_spec = {};
         source_spec.IsUsageSampled       = true;
@@ -1907,12 +1993,16 @@ namespace ZEngine::Rendering::Renderers
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.SkyLightingAllocation");
         if (!Device || !Device->RRM || !bake_settings.IsValid())
+        {
             return {};
+        }
 
         auto* const rrm      = static_cast<Rendering::RenderResourceManager*>(Device->RRM);
         const auto  fallback = rrm->GetOrCreateFallbackEnvironmentLighting();
         if (!fallback.BrdfIntegrationLut.Valid())
+        {
             return {};
+        }
 
         TextureSpecification diffuse_spec      = {};
         diffuse_spec.IsUsageSampled            = true;
@@ -1949,13 +2039,17 @@ namespace ZEngine::Rendering::Renderers
     void GraphicRenderer::OnSkyFrameSubmitted(void* context, Rendering::Primitives::Semaphore* /*timeline*/, uint64_t timeline_value)
     {
         if (context)
+        {
             static_cast<GraphicRenderer*>(context)->m_sky_environment.ReleaseSubmittedFrame(timeline_value);
+        }
     }
 
     void GraphicRenderer::OnSkyFrameCancelled(void* context)
     {
         if (context)
+        {
             static_cast<GraphicRenderer*>(context)->m_sky_environment.ReleaseCancelledFrame();
+        }
     }
 
     void GraphicRenderer::OnSkyBakeStageSubmitted(void* context, Rendering::Primitives::Semaphore* /*timeline*/, uint64_t timeline_value)
@@ -1963,26 +2057,34 @@ namespace ZEngine::Rendering::Renderers
         auto* const       renderer = static_cast<GraphicRenderer*>(context);
         const auto* const bake     = renderer ? renderer->m_sky_environment.GetActiveBake() : nullptr;
         if (bake)
+        {
             renderer->m_sky_environment.MarkGpuBakeStageSubmitted(bake->Revision, timeline_value);
+        }
     }
 
     void GraphicRenderer::ApplyGizmo(const GizmoFrameData& frame)
     {
         if (m_gizmo_pass)
+        {
             m_gizmo_pass->SetFrame(frame);
+        }
     }
 
     void GraphicRenderer::ApplyGridLabels(const GridLabelFrameData& frame)
     {
         if (m_grid_label_pass)
+        {
             m_grid_label_pass->SetFrame(frame);
+        }
     }
 
     void GraphicRenderer::ApplyGridConfig(const Scenes::SceneGridRenderSnapshot& cfg)
     {
         auto* pass = RenderGraph->GetPass("Grid Pass");
         if (!pass)
+        {
             return;
+        }
         static_cast<GridPass*>(pass->Callback)->SetConfig(cfg);
     }
 } // namespace ZEngine::Rendering::Renderers

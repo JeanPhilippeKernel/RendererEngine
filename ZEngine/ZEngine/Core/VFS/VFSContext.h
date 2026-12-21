@@ -132,7 +132,9 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] bool DenySourceAccess(const VFSPath& path) const noexcept
         {
             if (!m_engine_only_audit.load(std::memory_order_acquire) || (path.ComponentCount() && path.ComponentAt(0).Equals("ZodiacEngine")))
+            {
                 return false;
+            }
             m_denied_source_accesses.fetch_add(1, std::memory_order_relaxed);
             return true;
         }

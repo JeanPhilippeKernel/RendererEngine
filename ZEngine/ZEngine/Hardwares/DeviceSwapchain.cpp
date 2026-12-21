@@ -62,7 +62,9 @@ namespace ZEngine::Hardwares
     void DeviceSwapchain::UpdateFramebufferExtent(uint32_t width, uint32_t height)
     {
         if (FramebufferExtent.width == width && FramebufferExtent.height == height)
+        {
             return;
+        }
 
         FramebufferExtent = {width, height};
         // Wayland may keep returning VK_SUCCESS after a resize, so do not rely
@@ -73,9 +75,13 @@ namespace ZEngine::Hardwares
     VkExtent2D DeviceSwapchain::ResolveExtent(const VkSurfaceCapabilitiesKHR& capabilities, VkExtent2D framebuffer_extent)
     {
         if (framebuffer_extent.width == 0 || framebuffer_extent.height == 0)
+        {
             return {};
+        }
         if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max())
+        {
             return capabilities.currentExtent;
+        }
 
         return {
             std::clamp(framebuffer_extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width),
@@ -162,7 +168,9 @@ namespace ZEngine::Hardwares
 
         SwapchainImages.clear();
         for (uint32_t i = 0; i < SwapchainImageCount; ++i)
+        {
             SwapchainImages.push(VK_NULL_HANDLE);
+        }
         ZENGINE_VALIDATE_ASSERT(vkGetSwapchainImagesKHR(Device->LogicalDevice, SwapchainHandle, &SwapchainImageCount, SwapchainImages.data()) == VK_SUCCESS, "Failed to get VkImages from Swapchain")
 
         if (ImageInFlights.capacity() == 0)
@@ -175,7 +183,9 @@ namespace ZEngine::Hardwares
             for (uint32_t i = 0; i < RenderCompletes.size(); ++i)
             {
                 if (RenderCompletes[i])
+                {
                     RenderCompletes[i]->~Semaphore();
+                }
             }
             ImageInFlights.clear();
             ImageInFlights.reserve(SwapchainImageCount);
@@ -200,13 +210,17 @@ namespace ZEngine::Hardwares
 
             VkFramebuffer framebuffer = VK_NULL_HANDLE;
             if (!Device->PhysicalDeviceSupportDynamicRendering)
+            {
                 framebuffer = Device->CreateFramebuffer(ArrayView<VkImageView>{&image_view, 1}, SwapchainAttachment->GetHandle(), SwapchainImageWidth, SwapchainImageHeight);
+            }
             SwapchainFramebuffers.push(framebuffer);
         }
 
         PreviousSwapchainImageCount = previous_image_count;
         if (previous_image_count != SwapchainImageCount)
+        {
             ++SwapchainImageCountChangeCount;
+        }
 
         ZENGINE_CORE_INFO("Swapchain created: {}x{} (framebuffer={}x{})", SwapchainImageWidth, SwapchainImageHeight, FramebufferExtent.width, FramebufferExtent.height)
 
@@ -258,14 +272,20 @@ namespace ZEngine::Hardwares
         for (uint32_t i = 0; i < FrameContexts.size(); ++i)
         {
             if (FrameContexts[i].Acquired)
+            {
                 FrameContexts[i].Acquired->~Semaphore();
+            }
             if (FrameContexts[i].Fence)
+            {
                 FrameContexts[i].Fence->~Fence();
+            }
         }
         for (uint32_t i = 0; i < RenderCompletes.size(); ++i)
         {
             if (RenderCompletes[i])
+            {
                 RenderCompletes[i]->~Semaphore();
+            }
         }
         if (RenderTimeline)
         {
@@ -297,13 +317,17 @@ namespace ZEngine::Hardwares
 #ifndef NDEBUG
         auto trace_fence_wait = [this](cstring reason, const FrameContext& frame) {
             if (!TraceSubmission)
+            {
                 return;
+            }
 
             uint64_t render_completed = 0;
             vkGetSemaphoreCounterValue(Device->LogicalDevice, RenderTimeline->GetHandle(), &render_completed);
             uint64_t direct_completed = 0;
             if (DirectGraphicsTimeline)
+            {
                 vkGetSemaphoreCounterValue(Device->LogicalDevice, DirectGraphicsTimeline->GetHandle(), &direct_completed);
+            }
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] acquire wait={} frame={} render_completed={} render_submitted={} direct_timeline={} direct_completed={} direct_submitted={}", reason, frame.Index, render_completed, RenderTimelineNextValue.load(), static_cast<const void*>(DirectGraphicsTimeline ? DirectGraphicsTimeline->GetHandle() : VK_NULL_HANDLE), direct_completed, DirectGraphicsTimelineValue)
         };
 #endif
@@ -311,7 +335,9 @@ namespace ZEngine::Hardwares
         {
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation begin state={}", static_cast<uint32_t>(Recreation))
+            }
 #endif
             // Every submitted render command buffer is covered by its frame fence.
             for (uint32_t i = 0; i < ImageInFlights.size(); ++i)
@@ -320,12 +346,16 @@ namespace ZEngine::Hardwares
                 {
 #ifndef NDEBUG
                     if (TraceSubmission)
+                    {
                         ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation image-fence wait begin image={}", i)
+                    }
 #endif
                     ImageInFlights[i]->Wait(UINT64_MAX);
 #ifndef NDEBUG
                     if (TraceSubmission)
+                    {
                         ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation image-fence wait complete image={}", i)
+                    }
 #endif
                 }
             }
@@ -342,12 +372,16 @@ namespace ZEngine::Hardwares
                 {
 #ifndef NDEBUG
                     if (TraceSubmission)
+                    {
                         ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation frame-fence wait begin frame={}", i)
+                    }
 #endif
                     FrameContexts[i].Fence->Wait(UINT64_MAX);
 #ifndef NDEBUG
                     if (TraceSubmission)
+                    {
                         ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation frame-fence wait complete frame={}", i)
+                    }
 #endif
                     FrameContexts[i].Fence->Reset();
                 }
@@ -361,12 +395,16 @@ namespace ZEngine::Hardwares
             {
 #ifndef NDEBUG
                 if (TraceSubmission)
+                {
                     ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation queue-wait-all begin")
+                }
 #endif
                 Device->QueueWaitAll();
 #ifndef NDEBUG
                 if (TraceSubmission)
+                {
                     ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation queue-wait-all complete")
+                }
 #endif
             }
 
@@ -421,11 +459,15 @@ namespace ZEngine::Hardwares
 
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] swapchain recreation complete")
+            }
 #endif
 
             if (OnSwapchainResized)
+            {
                 OnSwapchainResized(SwapchainImageWidth, SwapchainImageHeight, OnSwapchainResizedCtx);
+            }
         }
 
         FrameContext& frame = FrameContexts[frame_context_idx + FrameContextOffset];
@@ -438,7 +480,9 @@ namespace ZEngine::Hardwares
             frame.Fence->Wait(UINT64_MAX);
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] acquire frame-fence wait complete frame={}", frame.Index)
+            }
 #endif
         }
 
@@ -452,7 +496,9 @@ namespace ZEngine::Hardwares
         uint32_t image_idx = 0;
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] acquire call frame={} semaphore={}", frame.Index, static_cast<const void*>(frame.Acquired->GetHandle()))
+        }
 #endif
         const auto acquire_image_result = [&]() {
             ZENGINE_PROFILE_SCOPE("SceneLoad.Render.AcquireImageWSI");
@@ -460,7 +506,9 @@ namespace ZEngine::Hardwares
         }();
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] acquire returned frame={} result={} image={}", frame.Index, static_cast<int32_t>(acquire_image_result), image_idx)
+        }
 #endif
         if (!ApplyAcquireResult(frame, acquire_image_result, image_idx))
         {
@@ -487,7 +535,9 @@ namespace ZEngine::Hardwares
             image_fence->Wait(UINT64_MAX);
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] acquire image-fence wait complete frame={} image={}", frame.Index, image_idx)
+            }
 #endif
         }
 
@@ -531,12 +581,16 @@ namespace ZEngine::Hardwares
         {
             frame.ImageIndex = image_index;
             if (result == VK_SUBOPTIMAL_KHR)
+            {
                 Recreation = RecreationState::Pending;
+            }
             return true;
         }
 
         if (result != VK_TIMEOUT && result != VK_NOT_READY)
+        {
             Recreation = RecreationState::FrameAborted;
+        }
         return false;
     }
 
@@ -544,11 +598,15 @@ namespace ZEngine::Hardwares
     {
         AsyncGPUOperationHandle deferred_op = {};
         while (Device->DeferredAsyncGPUOperations.pop(deferred_op))
+        {
             ZENGINE_VALIDATE_ASSERT(Device->AsyncGPUOperations.push(deferred_op), "Async GPU operation queue overflow")
+        }
 
         AsyncGPUOperationHandle operation = {};
         while (Device->AsyncGPUOperations.pop(operation))
+        {
             FrameAsyncOperations.push({operation.StageFlags, operation.SignalValue, operation.Timeline});
+        }
     }
 
     void DeviceSwapchain::Present()
@@ -561,8 +619,12 @@ namespace ZEngine::Hardwares
                 static_cast<RenderResourceManager*>(Device->RRM)->FinishResourceFrame();
             }
             for (const RenderWorkSubmissionCallback& callback : RenderWorkSubmittedCallbacks)
+            {
                 if (callback.Cancel)
+                {
                     callback.Cancel(callback.Context);
+                }
+            }
             RenderWorkSubmittedCallbacks.clear();
         };
 
@@ -635,12 +697,16 @@ namespace ZEngine::Hardwares
         {
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] present frame-fence wait begin frame={}", CurrentFrame->Index)
+            }
 #endif
             CurrentFrame->Fence->Wait(UINT64_MAX);
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] present frame-fence wait complete frame={}", CurrentFrame->Index)
+            }
 #endif
             ClearImageInFlightReferences(CurrentFrame->Fence, CurrentFrame->Index);
             CurrentFrame->Fence->Reset();
@@ -749,17 +815,23 @@ namespace ZEngine::Hardwares
 
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present frame-heap flush begin frame={}", CurrentFrame->Index)
+        }
 #endif
         Device->FrameHeaps[CurrentFrame->Index].Flush(&Device->GpuMem);
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present frame-heap flush complete frame={}", CurrentFrame->Index)
+        }
 #endif
 
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present submit begin frame={} render_value={} queue={}", CurrentFrame->Index, work_complete_value, static_cast<const void*>(queue.Handle))
+        }
 #endif
         const auto submit = [&]() {
             ZENGINE_PROFILE_SCOPE("SceneLoad.Render.QueueSubmit");
@@ -790,7 +862,9 @@ namespace ZEngine::Hardwares
         }();
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present submit returned frame={} result={}", CurrentFrame->Index, static_cast<int32_t>(submit))
+        }
 #endif
         if (Device->CheckDeviceLost(submit, "Present: render work submit"))
         {
@@ -824,8 +898,12 @@ namespace ZEngine::Hardwares
         // The graphics command buffers are now owned by Vulkan. Deliver callbacks
         // before presentation: a later WSI error cannot undo this submission.
         for (const RenderWorkSubmissionCallback& callback : RenderWorkSubmittedCallbacks)
+        {
             if (callback.Function)
+            {
                 callback.Function(callback.Context, RenderTimeline, work_complete_value);
+            }
+        }
         RenderWorkSubmittedCallbacks.clear();
 
         ZReleaseScratch(scratch);
@@ -853,7 +931,9 @@ namespace ZEngine::Hardwares
         };
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present WSI begin frame={} image={} queue={}", CurrentFrame->Index, CurrentFrame->ImageIndex, static_cast<const void*>(queue.Handle))
+        }
 #endif
         const auto present_result = [&]() {
             ZENGINE_PROFILE_SCOPE("SceneLoad.Render.PresentWSI");
@@ -861,13 +941,17 @@ namespace ZEngine::Hardwares
         }();
 #ifndef NDEBUG
         if (TraceSubmission)
+        {
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present WSI returned frame={} image={} result={}", CurrentFrame->Index, CurrentFrame->ImageIndex, static_cast<int32_t>(present_result))
+        }
 #endif
 
         IdleFrameCount.value.fetch_add(1, std::memory_order_acq_rel);
 
         if (Device->CheckDeviceLost(present_result, "Present: vkQueuePresentKHR"))
+        {
             return;
+        }
 
         if (present_result == VK_ERROR_OUT_OF_DATE_KHR)
         {
@@ -889,7 +973,9 @@ namespace ZEngine::Hardwares
     void DeviceSwapchain::EnqueueRenderWorkSubmittedCallback(RenderWorkSubmittedFn fn, void* context, RenderWorkCancelledFn cancel_fn)
     {
         if (fn)
+        {
             RenderWorkSubmittedCallbacks.push({.Function = fn, .Cancel = cancel_fn, .Context = context});
+        }
     }
 
     void DeviceSwapchain::ClearImageInFlightReferences(Rendering::Primitives::Fence* fence, uint32_t frame_index)
@@ -897,10 +983,14 @@ namespace ZEngine::Hardwares
         for (uint32_t image_index = 0; image_index < ImageInFlights.size(); ++image_index)
         {
             if (ImageInFlights[image_index] != fence)
+            {
                 continue;
+            }
 #ifndef NDEBUG
             if (TraceSubmission)
+            {
                 ZENGINE_CORE_INFO("[VulkanSubmitTrace] cleared frame-fence reference frame={} image={}", frame_index, image_index)
+            }
 #endif
             ImageInFlights[image_index] = nullptr;
         }

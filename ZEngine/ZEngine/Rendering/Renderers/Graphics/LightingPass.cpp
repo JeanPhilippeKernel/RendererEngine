@@ -18,7 +18,9 @@ namespace ZEngine::Rendering::Renderers
     bool LightingPass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
         if (!m_environment_lighting.Valid())
+        {
             return false;
+        }
 
         const uint32_t w = frame_context.RenderWidth != 0 ? frame_context.RenderWidth : device->SwapchainPtr->SwapchainImageWidth;
         const uint32_t h = frame_context.RenderHeight != 0 ? frame_context.RenderHeight : device->SwapchainPtr->SwapchainImageHeight;
@@ -53,7 +55,9 @@ namespace ZEngine::Rendering::Renderers
     void LightingPass::Prepare(Hardwares::VulkanDevicePtr const device, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderGraphResourceInspectorPtr res_inspector, RenderPasses::RenderPass* const pass)
     {
         if (!pass)
+        {
             return;
+        }
 
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         gp->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
@@ -64,13 +68,21 @@ namespace ZEngine::Rendering::Renderers
         auto depth_handle         = res_inspector->GetRenderTarget(RendererResourceName::FrameDepthRenderTargetName);
 
         if (albedo_ao_handle.Valid())
+        {
             gp->SetTexture("GBufferAlbedoAO", albedo_ao_handle);
+        }
         if (normal_rough_handle.Valid())
+        {
             gp->SetTexture("GBufferNormalRoughness", normal_rough_handle);
+        }
         if (metallic_emit_handle.Valid())
+        {
             gp->SetTexture("GBufferMetallicEmissive", metallic_emit_handle);
+        }
         if (depth_handle.Valid())
+        {
             gp->SetTexture("GBufferDepth", depth_handle);
+        }
 
         gp->SetTexture("DiffuseIrradiance", m_environment_lighting.DiffuseIrradiance);
         gp->SetTexture("SpecularEnvironment", m_environment_lighting.SpecularEnvironment);
@@ -83,11 +95,15 @@ namespace ZEngine::Rendering::Renderers
     void LightingPass::Execute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr res_inspector, Rendering::Scenes::SceneDataPtr const scene, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const framebuffer, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!framebuffer || framebuffer->Handle == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(gp, framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, res_inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -101,7 +117,9 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, scene ? &scene->CameraHeapOffset : nullptr, scene ? 1u : 0u);
         EnvironmentLightingPushConstants environment = {};
         for (uint32_t index = 0; index < 3; ++index)
+        {
             environment.TintIntensity[index] = m_sky_config.EnvironmentTint[index] * m_sky_config.EnvironmentIntensity;
+        }
         environment.YawRadians        = m_sky_config.EnvironmentYawRadians;
         environment.SpecularMaxLod    = m_environment_lighting.SpecularMipCount > 0 ? static_cast<float>(m_environment_lighting.SpecularMipCount - 1) : 0.0f;
         environment.DiffuseIntensity  = m_sky_config.SkyDiffuseIntensity;

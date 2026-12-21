@@ -580,7 +580,9 @@ namespace ZEngine::Core::Memory
         {
             auto& refusals = m_allocation_statistics.DomainBudgetRefusals[domain_index];
             if (refusals != std::numeric_limits<uint64_t>::max())
+            {
                 ++refusals;
+            }
             return false;
         }
         record.Bytes                           = bytes;
@@ -902,9 +904,13 @@ namespace ZEngine::Core::Memory
 
         const auto add_saturating = [](uint64_t* total, uint64_t value) {
             if (value > std::numeric_limits<uint64_t>::max() - *total)
+            {
                 *total = std::numeric_limits<uint64_t>::max();
+            }
             else
+            {
                 *total += value;
+            }
         };
 
         for (uint32_t heap_index = 0; heap_index < HeapCount; ++heap_index)
@@ -921,7 +927,9 @@ namespace ZEngine::Core::Memory
     VkDeviceSize GpuAllocator::GetAllocationSize(VmaAllocation allocation) const
     {
         if (Allocator == nullptr || allocation == nullptr)
+        {
             return 0;
+        }
 
         VmaAllocationInfo info = {};
         vmaGetAllocationInfo(Allocator, allocation, &info);
@@ -931,7 +939,9 @@ namespace ZEngine::Core::Memory
     bool GpuAllocator::InvalidateAllocation(VmaAllocation allocation, VkDeviceSize offset, VkDeviceSize size) const
     {
         if (!Allocator || !allocation)
+        {
             return false;
+        }
         return vmaInvalidateAllocation(Allocator, allocation, offset, size) == VK_SUCCESS;
     }
 
@@ -975,7 +985,9 @@ namespace ZEngine::Core::Memory
             if ((offset + size) <= static_cast<uint32_t>(kCapacity))
             {
                 if (!ReserveChunk(offset, size))
+                {
                     return nullptr;
+                }
                 *out_vk_offset = offset;
                 WritePos       = offset + size;
                 return reinterpret_cast<uint8_t*>(MappedPtr) + offset;
@@ -985,7 +997,9 @@ namespace ZEngine::Core::Memory
             if (size < ReadPos)
             {
                 if (!ReserveChunk(0, size))
+                {
                     return nullptr;
+                }
                 *out_vk_offset = 0;
                 WritePos       = size;
                 return MappedPtr;
@@ -997,7 +1011,9 @@ namespace ZEngine::Core::Memory
             if ((offset + size) < ReadPos)
             {
                 if (!ReserveChunk(offset, size))
+                {
                     return nullptr;
+                }
                 *out_vk_offset = offset;
                 WritePos       = offset + size;
                 return reinterpret_cast<uint8_t*>(MappedPtr) + offset;
@@ -1009,7 +1025,9 @@ namespace ZEngine::Core::Memory
     bool StagingRingBuffer::ReserveChunk(uint32_t vk_offset, uint32_t size)
     {
         if (ChunkCount == kMaxChunks)
+        {
             return false;
+        }
 
         Chunks[ChunkTail] = {vk_offset, size, kPendingTimelineValue};
         ChunkTail         = (ChunkTail + 1) % kMaxChunks;

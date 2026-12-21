@@ -83,7 +83,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             for (const VkPushConstantRange& range : Shader->PushConstants)
             {
                 if ((range.stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) == 0 || range.offset != covered_bytes || range.size == 0)
+                {
                     continue;
+                }
 
                 if (range.size > DeclaredPushConstantSize - covered_bytes)
                 {
@@ -162,7 +164,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void ComputePipeline::InvalidateBakedState()
     {
         if (Device && Device->PipelineStateCache && Handle != VK_NULL_HANDLE)
+        {
             Device->PipelineStateCache->UnpinPipeline(Handle);
+        }
 
         Handle                  = VK_NULL_HANDLE;
         Layout                  = VK_NULL_HANDLE;
@@ -174,7 +178,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         ReleasePreparationGeneration();
         if (Device && Device->PipelineStateCache && Handle != VK_NULL_HANDLE)
+        {
             Device->PipelineStateCache->UnpinPipeline(Handle);
+        }
 
         // Shaders are owned by VulkanDevice::ShaderManager and may be shared by passes.
         Shader                = nullptr;
@@ -440,7 +446,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         ReleasePreparationGeneration();
         if (Device && Device->PipelineStateCache && Handle != VK_NULL_HANDLE)
+        {
             Device->PipelineStateCache->UnpinPipeline(Handle);
+        }
 
         // Shaders are owned by VulkanDevice::ShaderManager and may be shared by passes.
         Shader                = nullptr;

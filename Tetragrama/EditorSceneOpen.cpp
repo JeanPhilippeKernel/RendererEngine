@@ -332,7 +332,9 @@ namespace Tetragrama
     void Editor::ReleaseCookedSceneOpen()
     {
         if (!m_cooked_open_work)
+        {
             return;
+        }
         auto&      loads   = m_cooked_open_work->Engine->SceneLoads;
         const auto request = m_cooked_open_work->Request;
         const bool retain  = m_cooked_open_work->RetainResult;
@@ -340,7 +342,9 @@ namespace Tetragrama
         const bool cleaned = loads.FinishCleanup(request);
         ZENGINE_VALIDATE_ASSERT(cleaned, "Cooked scene cleanup lost its admitted request")
         if (!retain)
+        {
             loads.Acknowledge(request);
+        }
     }
 
     void Editor::ReleaseSceneOpenWaiting()
@@ -387,7 +391,9 @@ namespace Tetragrama
             m_scene_open_work->Cancelled.value.store(true, std::memory_order_release);
         }
         if (m_cooked_open_work)
+        {
             m_cooked_open_work->Preparation.Cancel();
+        }
         // Retain the context even if the pool never started this queued task.
         // OnWorldShutdown releases it only after every worker has joined.
     }
@@ -426,7 +432,9 @@ namespace Tetragrama
             ReleaseCookedSceneOpen();
         }
         if (m_cooked_startup)
+        {
             m_cooked_startup->AfterWorkersJoined();
+        }
         m_scene_load_engine = nullptr;
         Session.Shutdown();
         if (CurrentScene)
@@ -512,7 +520,9 @@ namespace Tetragrama
         }
         const auto path = SceneSourcePathFromNative(WorkingSpacePath ? WorkingSpacePath : "", result.Path);
         if (path.Failed() || !RequestSceneOpen(path.Value(), epoch))
+        {
             ZENGINE_CORE_WARN("[Editor] Scene open rejected; select a project .zescene source")
+        }
     }
 
     void Editor::OpenScene(const char* path)
@@ -532,7 +542,9 @@ namespace Tetragrama
         }
         const auto source = SceneSourcePathFromNative(WorkingSpacePath ? WorkingSpacePath : "", {path, length});
         if (source.Failed() || !RequestSceneOpen(source.Value(), Session.SceneEpoch()))
+        {
             ZENGINE_CORE_WARN("[Editor] Scene open rejected; the current scene was preserved")
+        }
     }
 
     bool Editor::RequestMeshDrop(const ZEngine::Core::VFS::VFSPath& path, uint64_t expected_epoch)
@@ -634,10 +646,14 @@ namespace Tetragrama
         {
             ZEngine::ECS::SceneLoadResult result = {};
             if (!engine->SceneLoads.Poll(admitted, &result) || result.Outcome != ZEngine::ECS::SceneLoadOutcome::Pending || !result.CleanupPending || result.ExpectedGeneration != generation)
+            {
                 return false;
+            }
         }
         else if (!engine->SceneLoads.Admit(generation, &admitted))
+        {
             return false;
+        }
         else if (!engine->SceneLoads.TryStart(admitted))
         {
             engine->SceneLoads.Fail(admitted, ZEngine::ECS::SceneLoadStage::Admission, ZEngine::ECS::SceneLoadError::Unavailable);
@@ -661,7 +677,9 @@ namespace Tetragrama
         m_scene_load_engine = engine;
         m_cooked_open_work  = std::move(work);
         if (request)
+        {
             *request = admitted;
+        }
         MeshDrop.Cancel();
         return true;
     }
@@ -675,7 +693,9 @@ namespace Tetragrama
             if (!success)
             {
                 if (m_cooked_startup_exit_after_frame && !m_scene_open.Pending && (!m_cooked_startup || !m_cooked_startup->Pending()))
+                {
                     m_cooked_startup_failed = true;
+                }
                 work.Engine->SceneLoads.Fail(work.Request, ZEngine::ECS::SceneLoadStage::Preparation, ZEngine::ECS::SceneLoadError::Resources);
             }
             ReleaseCookedSceneOpen();
@@ -686,43 +706,63 @@ namespace Tetragrama
             work.Preparation.Cancel();
             const auto state = work.Preparation.Tick();
             if (state != State::Cancelling && state != State::GpuPending)
+            {
                 return finish(false);
+            }
             return true;
         }
         if (Session.PendingRequestCount() || !ProcessSceneSettings(engine))
+        {
             return true;
+        }
         Session.Cancel();
         const auto gate = GateSceneChange(SceneChangeKind::OpenScene);
         if (gate == SceneChangeGate::Waiting)
+        {
             return true;
+        }
         if (gate != SceneChangeGate::Ready)
         {
             engine.SceneLoads.Cancel(work.Request);
             work.Preparation.Cancel();
             const auto state = work.Preparation.Tick();
             if (state != State::Cancelling && state != State::GpuPending)
+            {
                 return finish(false);
+            }
             return true;
         }
         if (work.Preparation.Status() == State::Empty)
         {
             ZEngine::Applications::RenderFrameState frame = {};
             if (!CaptureRenderView(frame) || !frame.RenderTargetW || !frame.RenderTargetH)
+            {
                 return true;
+            }
             if (!ApplyCookedRuntimeCamera(work.Candidate->World(), frame))
+            {
                 return finish(false);
+            }
             if (m_cooked_runtime_view)
+            {
                 ZENGINE_CORE_INFO("[CookedRuntimeCamera] prepared_position={} {} {}", frame.Camera.Position.x, frame.Camera.Position.y, frame.Camera.Position.z)
+            }
             ZEngine::Rendering::Scenes::SceneInitialView view = {frame.Camera, frame.RenderTargetW, frame.RenderTargetH, frame.ResizeSequence, !m_cooked_runtime_view && Session.GizmoSettings().ShowGrid, true};
             view.GridLabelFont                                = CaptureGridLabelFont();
             if (!work.Preparation.Begin(work.Candidate, std::move(work.Assets), work.Request, work.Generation, view, *work.Route, *work.Metadata, *engine.RenderResourceManager, *RenderPipeline->Device, RenderPipeline->CookedSceneUploads, work.MaxTextures, m_cooked_cancel_armed))
+            {
                 return finish(false);
+            }
         }
         const auto state = work.Preparation.Tick();
         if (m_cooked_staging_limit_active && state == State::GpuPending)
+        {
             m_cooked_staging_gpu_started = true;
+        }
         if (m_cooked_staging_limit_active && state == State::Failed)
+        {
             m_cooked_staging_request_failed = true;
+        }
         if (m_cooked_cancel_armed && state == State::GpuPending && work.Preparation.MeshUploadRecorded())
         {
             if (m_cooked_supersede_gpu)
@@ -732,7 +772,9 @@ namespace Tetragrama
                 return true;
             }
             if (engine.SceneLoads.Cancel(work.Request) != ZEngine::ECS::SceneCancelResult::Cancelled)
+            {
                 return finish(false);
+            }
             work.Preparation.Cancel();
             m_cooked_cancel_armed    = false;
             m_cooked_cancel_observed = true;
@@ -745,7 +787,9 @@ namespace Tetragrama
             return finish(false);
         }
         if (state != State::Ready)
+        {
             return true;
+        }
         if (!work.Preparation.Take(&work.Candidate) || !PublishSceneCandidate(engine, work.Candidate, work.Epoch, work.Generation, work.Request))
         {
             ZENGINE_CORE_ERROR("[Editor] Cooked scene publication failed")
@@ -783,7 +827,9 @@ namespace Tetragrama
             }
         } processing(m_processing_scene_open);
         if (m_cooked_open_work)
+        {
             return ProcessCookedSceneOpen(engine);
+        }
         // Terminal outcome can precede worker completion. Never free or replace
         // this payload until Ready, even if newer input is already waiting.
         if (m_scene_open_work)
@@ -924,7 +970,9 @@ namespace Tetragrama
                     {
                         ZEngine::ECS::Systems::SyncHierarchy(work->Candidate->World());
                         if (!ApplyCookedRuntimeCamera(work->Candidate->World(), captured))
+                        {
                             return finish(false, ZEngine::ECS::SceneLoadStage::Preparation, ZEngine::ECS::SceneLoadError::Resources);
+                        }
                     }
                     view               = {captured.Camera, captured.RenderTargetW, captured.RenderTargetH, captured.ResizeSequence, !m_cooked_runtime_view && Session.GizmoSettings().ShowGrid, true};
                     view.GridLabelFont = CaptureGridLabelFont();
@@ -1128,7 +1176,9 @@ namespace Tetragrama
                 return false;
             }
             if (!ApplyCookedRuntimeCamera(candidate->World(), frame))
+            {
                 return false;
+            }
             // Preflight already synchronized hierarchy. An asynchronous request's
             // immutable resource input already captured exact transforms/lights;
             // do not repeat the authoring ID join on the publication frame.

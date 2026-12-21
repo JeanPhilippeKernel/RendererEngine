@@ -30,33 +30,51 @@ namespace Tetragrama::Panels
                 if (digit(*left) && digit(*right))
                 {
                     while (*left == '0')
+                    {
                         ++left;
+                    }
                     while (*right == '0')
+                    {
                         ++right;
+                    }
                     const char* ld = left;
                     const char* rd = right;
                     while (digit(*left))
+                    {
                         ++left;
+                    }
                     while (digit(*right))
+                    {
                         ++right;
+                    }
                     const auto ll = left - ld;
                     const auto rl = right - rd;
                     if (ll != rl)
+                    {
                         return ll < rl ? -1 : 1;
+                    }
                     for (std::ptrdiff_t i = 0; i < ll; ++i)
+                    {
                         if (ld[i] != rd[i])
+                        {
                             return ld[i] < rd[i] ? -1 : 1;
+                        }
+                    }
                     continue;
                 }
                 const auto lc = lower(static_cast<unsigned char>(*left));
                 const auto rc = lower(static_cast<unsigned char>(*right));
                 if (lc != rc)
+                {
                     return lc < rc ? -1 : 1;
+                }
                 ++left;
                 ++right;
             }
             if (*left || *right)
+            {
                 return *left ? 1 : -1;
+            }
             return ZEngine::Helpers::secure_strcmp(a, b);
         }
     } // namespace
@@ -98,13 +116,17 @@ namespace Tetragrama::Panels
         m_requested = false;
         m_status    = Status::Idle;
         if (m_pending)
+        {
             m_work->Cancelled.store(true, std::memory_order_release);
+        }
     }
 
     void DirectoryListing::Request(ZEngine::Core::VFS::IVFSContext& vfs, const ZEngine::Core::VFS::VFSPath& path, bool directories_only)
     {
         if (m_closed)
+        {
             return;
+        }
         Invalidate();
         m_vfs              = &vfs;
         m_path             = path;
@@ -116,11 +138,15 @@ namespace Tetragrama::Panels
     const DirectoryListing::Result* DirectoryListing::Poll()
     {
         if (m_closed)
+        {
             return nullptr;
+        }
         if (m_pending)
         {
             if (!m_work->Done.load(std::memory_order_acquire))
+            {
                 return nullptr;
+            }
             m_pending = false;
             if (m_work->Generation == m_generation)
             {
@@ -129,9 +155,13 @@ namespace Tetragrama::Panels
             }
         }
         if (!m_requested)
+        {
             return nullptr;
+        }
         if (!m_work)
+        {
             m_work.reset(new (std::nothrow) Work{});
+        }
         if (!m_work)
         {
             m_requested = false;
@@ -151,7 +181,9 @@ namespace Tetragrama::Panels
             m_pending   = true;
             m_requested = false;
             if (work.Done.load(std::memory_order_acquire))
+            {
                 return Poll();
+            }
         }
         return nullptr; // Queue full/unavailable: retry next frame, never inline.
     }
@@ -163,7 +195,9 @@ namespace Tetragrama::Panels
         // Large result storage is initialized on the worker, not the first UI
         // frame. No per-refresh allocation after this channel has warmed up.
         if (!work.Output)
+        {
             work.Output.reset(new (std::nothrow) Result{});
+        }
         if (!work.Output)
         {
             work.Done.store(true, std::memory_order_release);
@@ -176,7 +210,9 @@ namespace Tetragrama::Panels
             // Task-owned scratch, never the engine/UI frame arena. Reused only
             // after the previous release/acquire completion handshake.
             if (!work.Scratch.m_memory)
+            {
                 work.Scratch.Initialize(ZMega(64), 0, "ContentBrowser/DirectoryListing");
+            }
             if (work.Scratch.m_memory)
             {
                 work.Scratch.Clear();
@@ -209,7 +245,9 @@ namespace Tetragrama::Panels
     bool DirectoryListing::EntryLess(const DirectoryEntry& a, const DirectoryEntry& b)
     {
         if (a.is_dir != b.is_dir)
+        {
             return a.is_dir;
+        }
         const int order = NaturalNameCompare(a.name, b.name);
         return order ? order < 0 : ZEngine::Helpers::secure_strcmp(a.full_path, b.full_path) < 0;
     }
@@ -223,12 +261,18 @@ namespace Tetragrama::Panels
         {
             const auto name = entry.Path.Filename();
             if (!entry.Path.IsValid() || name.Empty() || name.Data[0] == '.' || (parent && entry.Path.Parent() != *parent))
+            {
                 continue;
+            }
             if (directories_only && !entry.IsDirectory)
+            {
                 continue;
+            }
             const auto extension = entry.Path.Extension();
             if (!entry.IsDirectory && extension.Data && strcasecmp(extension.Data, ".meta") == 0)
+            {
                 continue;
+            }
             if (count == capacity)
             {
                 truncated = true;

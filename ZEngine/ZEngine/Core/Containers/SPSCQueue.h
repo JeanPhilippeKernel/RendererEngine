@@ -27,7 +27,9 @@ namespace ZEngine::Core::Containers
             uint32_t head = m_head.value.load(std::memory_order_relaxed);
             uint32_t next = (head + 1) & MASK;
             if (next == m_tail.value.load(std::memory_order_acquire))
+            {
                 return false;
+            }
             m_buffer[head] = item;
             m_head.value.store(next, std::memory_order_release);
             return true;
@@ -38,7 +40,9 @@ namespace ZEngine::Core::Containers
         {
             uint32_t tail = m_tail.value.load(std::memory_order_relaxed);
             if (tail == m_head.value.load(std::memory_order_acquire))
+            {
                 return false;
+            }
             out = m_buffer[tail];
             m_tail.value.store((tail + 1) & MASK, std::memory_order_release);
             return true;

@@ -129,7 +129,9 @@ namespace ZEngine::Core::VFS
         std::lock_guard<std::mutex> lock(m_mutex);
 
         if (m_overflow_pending)
+        {
             return; // One full rescan supersedes the remainder of this burst.
+        }
         if (ev.Kind == WatchEventKind::Overflow)
         {
             m_pending.clear();

@@ -2,13 +2,13 @@
 #include <ZEngine/ECS/SceneRuntimeCamera.h>
 #include <ZEngine/ECS/Systems/HierarchySystem.h>
 #include <ZEngine/Engine.h>
+#include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Helpers/ThreadPool.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/Profiling/Profiling.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <chrono>
-#include <cstring>
 #include <fstream>
 #include <limits>
 #include <new>
@@ -68,7 +68,11 @@ namespace ZEngine::Applications
             app.m_capture_state.store(4, std::memory_order_release);
             return;
         }
-        std::memcpy(app.m_capture_pixels.get(), data, bytes);
+        if (Helpers::secure_memcpy(app.m_capture_pixels.get(), app.m_capture_bytes, data, bytes) != Helpers::MEMORY_OP_SUCCESS)
+        {
+            CancelCapture(context);
+            return;
+        }
         app.m_capture_state.store(3, std::memory_order_release);
     }
 
@@ -98,7 +102,9 @@ namespace ZEngine::Applications
     void StandaloneRuntimeApplication::Fail(const char* message, ECS::SceneLoadStage stage)
     {
         if (!m_failed)
+        {
             ZENGINE_CORE_ERROR("[CookedRuntime] {}", message)
+        }
         RestoreStagingLimit(m_gpu.Status() == Rendering::Scenes::CookedSceneResourceRequest::State::Failed);
         auto* context = Engine::GetContext();
         if (context && context->Device && context->Device->IsDeviceLost.load(std::memory_order_acquire))
@@ -122,7 +128,9 @@ namespace ZEngine::Applications
             m_root.Reset();
             m_storage.Reset();
             if (engine->SceneLoads.Pending(m_request))
+            {
                 engine->SceneLoads.Fail(m_request, stage, ECS::SceneLoadError::Resources);
+            }
             const bool cleaned      = engine->SceneLoads.FinishCleanup(m_request);
             const bool acknowledged = m_request_retain_result || engine->SceneLoads.Acknowledge(m_request);
             ZENGINE_VALIDATE_ASSERT(cleaned && acknowledged, "Runtime failed request cleanup failed")
@@ -157,7 +165,9 @@ namespace ZEngine::Applications
     void StandaloneRuntimeApplication::RestoreStagingLimit(bool request_failed) noexcept
     {
         if (!m_staging_limit_active)
+        {
             return;
+        }
         auto*      engine          = Engine::GetContext();
         auto&      allocator       = engine->Device->GpuMem;
         const auto stats           = allocator.GetAllocationStatistics();
@@ -168,32 +178,44 @@ namespace ZEngine::Applications
         (void) restored;
         m_staging_limit_active = false;
         if (m_staging_refusal_observed)
+        {
             ZENGINE_CORE_INFO("[CookedRuntime] Replacement staging allocation was refused")
+        }
     }
 
     void StandaloneRuntimeApplication::OnInitialized()
     {
         auto* engine = Engine::GetContext();
         if (m_source_audit && (!engine || !engine->VFS || !engine->ImportCoordinator || !Managers::AssetManager::Instance() || !Managers::AssetManager::Instance()->Registry))
+        {
             return Fail("cannot activate source-independence audit");
+        }
         if (!engine || m_directory.empty() || m_scene.is_nil() || !engine->SceneSchemas || !engine->SceneDocumentWorkingBytes || engine->SceneDocumentWorkingBytes > std::numeric_limits<size_t>::max() - ECS::SceneStorageLease::MinimumBytes || !engine->SceneSchemas->FreezeForWorker(&m_scene_diagnostics) || m_cpu_allocator.Initialize(CpuBytes).Failed() || m_gpu_allocator.Initialize(GpuBytes).Failed() || !m_metadata.TryInit(&m_arena, MetadataBytes))
+        {
             return Fail("cannot initialize bounded runtime services");
+        }
         const Managers::CookedCpuAssetLimits limits = {.MaxAssets = 8192, .MaxObjectBytes = ObjectBytes, .MaxMeshWorkspaceBytes = ObjectBytes};
         if (!m_cache.Initialize(m_cpu_route, *engine->SceneSchemas, limits, 2, 32, 8192))
+        {
             return Fail("cannot initialize cooked closure cache");
+        }
         m_cache_initialized = true;
         m_backend.Initialize(m_directory.c_str(), Core::VFS::VFSBackendCaps::Read | Core::VFS::VFSBackendCaps::List, &m_arena);
         m_vfs.Initialize(&m_arena);
         m_vfs_initialized = true;
         if (m_vfs.Mount(&m_backend, Core::VFS::VFSPath::Root(), 0).Failed() || m_vfs.AcquireReadRoot(Core::VFS::VFSPath::Root(), &m_root).Failed() || engine->AdmitSceneStorage(&m_storage, engine->SceneDocumentWorkingBytes + ECS::SceneStorageLease::MinimumBytes) != ECS::SceneStorageAdmission::Acquired)
+        {
             return Fail("cannot admit cooked package or scene storage");
+        }
         m_generation = engine->ScenePublication.Generation();
         {
             ZENGINE_PROFILE_SCOPE("SceneLoad.Main.BeforeInitialAdmission");
         }
         m_admission_ns = TimestampNs();
         if (!engine->SceneLoads.Admit(m_generation, &m_request) || !engine->SceneLoads.TryStart(m_request))
+        {
             return Fail("cannot admit cooked scene request");
+        }
         m_width       = CurrentWindow ? CurrentWindow->GetWidth() : 0;
         m_height      = CurrentWindow ? CurrentWindow->GetHeight() : 0;
         m_initialized = true;
@@ -207,7 +229,9 @@ namespace ZEngine::Applications
         {
             self.m_cpu_boundary.store(true, std::memory_order_release);
             while (!self.m_cancelled.value.load(std::memory_order_acquire))
+            {
                 std::this_thread::yield();
+            }
         }
         while (self.m_cache.PumpOne(&self.m_cancelled.value))
         {
@@ -231,13 +255,17 @@ namespace ZEngine::Applications
     {
         auto* engine = Engine::GetContext();
         if (!m_initialized || m_failed || !engine || !m_host.Active() || scene.is_nil() || engine->CloseRequested.value.load(std::memory_order_acquire))
+        {
             return false;
+        }
         const uint64_t      generation            = engine->ScenePublication.Generation();
         const uint64_t      admission_ns          = TimestampNs();
         const bool          preparing_was_pending = m_request && engine->SceneLoads.Pending(m_request);
         ECS::SceneRequestId request               = {};
         if (!engine->SceneLoads.Admit(generation, &request))
+        {
             return false;
+        }
         if (m_waiting_request)
         {
             ECS::SceneLoadResult previous     = {};
@@ -254,12 +282,16 @@ namespace ZEngine::Applications
         if (m_request)
         {
             if (preparing_was_pending)
+            {
                 m_request_terminal = ECS::SceneLoadOutcome::Superseded;
+            }
             m_cancelled.value.store(true, std::memory_order_release);
             m_gpu.Cancel();
         }
         if (output)
+        {
             *output = request;
+        }
         return true;
     }
 
@@ -267,13 +299,19 @@ namespace ZEngine::Applications
     {
         auto* engine = Engine::GetContext();
         if (!engine || !m_waiting_request || m_request || m_candidate)
+        {
             return;
+        }
         if (!engine->SceneLoads.Pending(m_waiting_request) || m_waiting_generation != engine->ScenePublication.Generation())
         {
             if (engine->SceneLoads.Pending(m_waiting_request))
+            {
                 (void) engine->SceneLoads.Cancel(m_waiting_request);
+            }
             if (!m_waiting_retain_result)
+            {
                 (void) engine->SceneLoads.Acknowledge(m_waiting_request);
+            }
             m_waiting_request       = {};
             m_waiting_retain_result = false;
             return;
@@ -282,19 +320,25 @@ namespace ZEngine::Applications
         Core::VFS::VFSReadRootLease root      = {};
         const auto                  admission = engine->AdmitSceneStorage(&storage, engine->SceneDocumentWorkingBytes + ECS::SceneStorageLease::MinimumBytes);
         if (admission == ECS::SceneStorageAdmission::Busy)
+        {
             return;
+        }
         if (admission != ECS::SceneStorageAdmission::Acquired || m_vfs.AcquireReadRoot(Core::VFS::VFSPath::Root(), &root).Failed())
         {
             (void) engine->SceneLoads.Fail(m_waiting_request, ECS::SceneLoadStage::Admission, ECS::SceneLoadError::Resources);
             if (!m_waiting_retain_result)
+            {
                 (void) engine->SceneLoads.Acknowledge(m_waiting_request);
+            }
             m_waiting_request       = {};
             m_waiting_retain_result = false;
             ZENGINE_CORE_ERROR("[CookedRuntime] Waiting replacement admission failed; active scene retained")
             return;
         }
         if (!engine->SceneLoads.TryStart(m_waiting_request))
+        {
             return;
+        }
         m_scene                 = m_waiting_scene;
         m_generation            = m_waiting_generation;
         m_admission_ns          = m_waiting_admission_ns;
@@ -325,7 +369,9 @@ namespace ZEngine::Applications
     {
         auto* engine = Engine::GetContext();
         if (!engine || !m_host.Active())
+        {
             return ECS::SceneCancelResult::NotFound;
+        }
         return CancelSceneRequest(m_waiting_request ? m_waiting_request : m_request);
     }
 
@@ -345,22 +391,30 @@ namespace ZEngine::Applications
     {
         auto* engine = Engine::GetContext();
         if (!engine || !request || !m_host.Active())
+        {
             return ECS::SceneCancelResult::NotFound;
+        }
         const uint64_t cancellation_ns = m_lifecycle_stress && request == m_request ? TimestampNs() : 0;
         const auto     result          = engine->SceneLoads.Cancel(request);
         if (result != ECS::SceneCancelResult::Cancelled)
+        {
             return result;
+        }
         if (request == m_waiting_request)
         {
             if (!m_waiting_retain_result)
+            {
                 (void) engine->SceneLoads.Acknowledge(request);
+            }
             m_waiting_request       = {};
             m_waiting_retain_result = false;
         }
         else if (request == m_request)
         {
             if (m_lifecycle_stress)
+            {
                 m_stress_cancel_requested_ns = cancellation_ns;
+            }
             m_request_terminal = ECS::SceneLoadOutcome::Cancelled;
             m_cancelled.value.store(true, std::memory_order_release);
             m_gpu.Cancel();
@@ -372,23 +426,31 @@ namespace ZEngine::Applications
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Main.RuntimeUpdate");
         if (!m_initialized || m_failed)
+        {
             return;
+        }
         auto* engine = Engine::GetContext();
         if (engine->Device && engine->Device->IsDeviceLost.load(std::memory_order_acquire))
+        {
             return Fail("device lost during runtime scene work");
+        }
         if (m_observe_gpu_completion && engine->Device && engine->Device->SwapchainPtr && engine->Device->SwapchainPtr->RenderTimeline)
         {
             Rendering::Scenes::SceneSubmissionProgress::Snapshot submitted = {};
             if (RenderPipeline->SceneSubmissions().TryRead(&submitted) && submitted.Generation == engine->ScenePublication.Generation() && submitted.Generation != m_completed_generation && submitted.Count)
             {
                 if (!submitted.FirstTimelineValue)
+                {
                     return Fail("scene submission did not provide its render timeline");
+                }
                 uint64_t       completed = 0;
                 const VkResult status    = vkGetSemaphoreCounterValue(engine->Device->LogicalDevice, engine->Device->SwapchainPtr->RenderTimeline->GetHandle(), &completed);
                 if (status != VK_SUCCESS)
                 {
                     if (status == VK_ERROR_DEVICE_LOST)
+                    {
                         (void) engine->Device->CheckDeviceLost(status, "runtime completion observation");
+                    }
                     return Fail("cannot observe scene render completion");
                 }
                 if (completed >= submitted.FirstTimelineValue)
@@ -414,11 +476,15 @@ namespace ZEngine::Applications
                 const auto           old     = m_request;
                 ECS::SceneLoadResult outcome = {};
                 if (!RequestScene(m_initial_scene) || !engine->SceneLoads.Poll(old, &outcome) || outcome.Outcome != ECS::SceneLoadOutcome::Superseded || !outcome.CleanupPending)
+                {
                     return Fail("cannot supersede runtime CPU worker");
+                }
                 if (m_probe_old == old)
                 {
                     if (!AcknowledgeSceneRequest(old) || PollSceneRequest(old, &outcome))
+                    {
                         return Fail("cannot acknowledge superseded worker outcome");
+                    }
                     m_probe_old = {};
                     ZENGINE_CORE_INFO("[CookedRuntime] Superseded worker outcome acknowledged before cleanup")
                 }
@@ -428,12 +494,16 @@ namespace ZEngine::Applications
                 return;
             }
             if (CancelSceneRequest() != ECS::SceneCancelResult::Cancelled)
+            {
                 return Fail("cannot cancel runtime CPU worker");
+            }
             if (m_probe_old == m_request)
             {
                 ECS::SceneLoadResult outcome = {};
                 if (!PollSceneRequest(m_probe_old, &outcome) || outcome.Outcome != ECS::SceneLoadOutcome::Cancelled || !outcome.CleanupPending || !AcknowledgeSceneRequest(m_probe_old) || PollSceneRequest(m_probe_old, &outcome))
+                {
                     return Fail("cannot acknowledge cancelled worker outcome");
+                }
                 m_probe_old = {};
                 ZENGINE_CORE_INFO("[CookedRuntime] Cancelled worker outcome acknowledged before cleanup")
             }
@@ -444,14 +514,20 @@ namespace ZEngine::Applications
         {
             const auto outcome = m_request_terminal;
             if (outcome != ECS::SceneLoadOutcome::Cancelled && outcome != ECS::SceneLoadOutcome::Superseded)
+            {
                 return Fail("lost runtime request outcome");
+            }
             m_cancelled.value.store(true, std::memory_order_release);
             if (m_dispatched && !m_worker_done.value.load(std::memory_order_acquire))
+            {
                 return;
+            }
             m_gpu.Cancel();
             const auto state = m_gpu.Tick();
             if (state == Rendering::Scenes::CookedSceneResourceRequest::State::Cancelling || state == Rendering::Scenes::CookedSceneResourceRequest::State::GpuPending)
+            {
                 return;
+            }
             m_candidate.reset();
             m_gpu.ReleaseTerminalAssets();
             const bool reset = m_gpu.Reset();
@@ -474,16 +550,22 @@ namespace ZEngine::Applications
             if (m_lifecycle_stress && outcome == ECS::SceneLoadOutcome::Cancelled)
             {
                 if (engine->ScenePublication.Generation() != m_stress_cancel_generation)
+                {
                     return Fail("stress cancellation changed the active generation");
+                }
                 Rendering::Scenes::SceneSubmissionProgress::Snapshot submitted = {};
                 if (!RenderPipeline->SceneSubmissions().TryRead(&submitted) || submitted.Generation != m_stress_cancel_generation)
+                {
                     return Fail("stress cancellation lost the active scene submission");
+                }
                 m_stress_submission_baseline = submitted.Count;
                 m_stress_waiting_frame       = true;
                 ++m_stress_cancelled;
                 const auto cleanup_ns = TimestampNs();
                 if (!m_stress_cancel_requested_ns || cleanup_ns < m_stress_cancel_requested_ns)
+                {
                     return Fail("invalid stress cancellation timing");
+                }
                 ZENGINE_CORE_INFO("[CookedCancelTiming] cancelled={} boundary={} request_ns={} cleanup_ns={} elapsed_ns={}", m_stress_cancelled, (m_stress_cancelled % 2) ? "cpu" : "gpu", m_stress_cancel_requested_ns, cleanup_ns, cleanup_ns - m_stress_cancel_requested_ns)
                 m_stress_cancel_requested_ns = 0;
             }
@@ -503,28 +585,42 @@ namespace ZEngine::Applications
         if (m_request && !m_dispatched)
         {
             if (m_cache_drain_running.value.load(std::memory_order_acquire))
+            {
                 return;
+            }
             auto* pool = Helpers::ThreadPoolHelper::Pool.get();
             if (pool && pool->Submit(this, &RunWorker))
+            {
                 m_dispatched = true;
+            }
             return;
         }
         if (m_request && !m_worker_done.value.load(std::memory_order_acquire))
+        {
             return;
+        }
         if (m_request && m_worker_result != CookedRuntimeReconstructionError::None)
         {
             if (m_worker_result == CookedRuntimeReconstructionError::Assets)
+            {
                 ZENGINE_CORE_ERROR("[CookedRuntime] Asset closure reconstruction failed")
+            }
             for (uint32_t i = 0; i < m_cook_diagnostics.Count; ++i)
+            {
                 ZENGINE_CORE_ERROR("[CookedRuntime] {}", m_cook_diagnostics.Entries[i].Message)
+            }
             for (uint32_t i = 0; i < m_scene_diagnostics.Count; ++i)
+            {
                 ZENGINE_CORE_ERROR("[CookedRuntime] {}", m_scene_diagnostics.Entries[i].Message)
+            }
             return Fail("cooked reconstruction failed");
         }
         if (m_request)
         {
             if (!m_width || !m_height)
+            {
                 return;
+            }
             if (!m_gpu_started)
             {
                 RenderFrameState frame = {};
@@ -535,7 +631,9 @@ namespace ZEngine::Applications
                 if (!ECS::CaptureSceneRuntimeCamera(m_candidate->Instance().World(), m_camera, m_width, m_height, &frame.Camera, &m_scene_diagnostics))
                 {
                     for (uint32_t i = 0; i < m_scene_diagnostics.Count; ++i)
+                    {
                         ZENGINE_CORE_ERROR("[CookedRuntime] {}", m_scene_diagnostics.Entries[i].Message)
+                    }
                     return Fail("runtime camera is invalid");
                 }
                 if (!m_host.Active())
@@ -556,13 +654,17 @@ namespace ZEngine::Applications
                     m_saved_gpu_limits          = limited;
                     limited.DomainBytes[domain] = stats.DomainAdmittedBytes[domain];
                     if (!allocator.SetAllocationLimits(limited))
+                    {
                         return;
+                    }
                     m_staging_refusal_baseline = stats.DomainBudgetRefusals[domain];
                     m_staging_limit_active     = true;
                     m_fail_staging_probe       = false;
                 }
                 if (!m_gpu.Begin(m_candidate->Instance(), m_candidate->Render(), m_candidate->Resources(), m_candidate->RequiredMeshes(), std::move(m_assets), m_request, m_generation, view, m_gpu_route, m_metadata, *engine->RenderResourceManager, *engine->Device, RenderPipeline->CookedSceneUploads, Rendering::RenderResourceManager::SceneCookedTextureCapacity, m_host.Active() && (m_cancel_upload_probe || m_supersede_gpu_probe || m_device_loss_probe || m_shutdown_probe_gpu)))
+                {
                     return Fail("cannot begin cooked GPU preparation");
+                }
                 if (m_host.Active() && m_reject_upload_probe)
                 {
                     engine->RenderResourceManager->ArmCookedBatchRejectionProbe();
@@ -585,7 +687,9 @@ namespace ZEngine::Applications
                 return;
             }
             if (m_staging_limit_active && state == Rendering::Scenes::CookedSceneResourceRequest::State::GpuPending)
+            {
                 m_staging_gpu_started = true;
+            }
             if (m_device_loss_probe && m_host.Active() && state == Rendering::Scenes::CookedSceneResourceRequest::State::GpuPending && m_gpu.MeshUploadRecorded())
             {
                 m_device_loss_probe = false;
@@ -598,7 +702,9 @@ namespace ZEngine::Applications
                 const auto           old     = m_request;
                 ECS::SceneLoadResult outcome = {};
                 if (!RequestScene(m_initial_scene) || !engine->SceneLoads.Poll(old, &outcome) || outcome.Outcome != ECS::SceneLoadOutcome::Superseded || !outcome.CleanupPending)
+                {
                     return Fail("cannot supersede recorded runtime upload");
+                }
                 m_supersede_gpu_probe = false;
                 ZENGINE_CORE_INFO("[CookedRuntime] Superseded recorded upload with cleanup pending")
                 return;
@@ -606,12 +712,16 @@ namespace ZEngine::Applications
             if (m_cancel_upload_probe && m_host.Active() && state == Rendering::Scenes::CookedSceneResourceRequest::State::GpuPending && m_gpu.MeshUploadRecorded())
             {
                 if (CancelSceneRequest() != ECS::SceneCancelResult::Cancelled)
+                {
                     return Fail("cannot cancel recorded runtime upload");
+                }
                 if (m_probe_old == m_request)
                 {
                     ECS::SceneLoadResult outcome = {};
                     if (!PollSceneRequest(m_probe_old, &outcome) || outcome.Outcome != ECS::SceneLoadOutcome::Cancelled || !outcome.CleanupPending || !AcknowledgeSceneRequest(m_probe_old) || PollSceneRequest(m_probe_old, &outcome))
+                    {
                         return Fail("cannot acknowledge cancelled upload outcome");
+                    }
                     m_probe_old = {};
                     ZENGINE_CORE_INFO("[CookedRuntime] Cancelled upload outcome acknowledged before cleanup")
                 }
@@ -626,9 +736,13 @@ namespace ZEngine::Applications
                 ZENGINE_CORE_INFO("[CookedRuntime] GPU preparation state {}", static_cast<unsigned>(state))
             }
             if (state == Rendering::Scenes::CookedSceneResourceRequest::State::Failed || state == Rendering::Scenes::CookedSceneResourceRequest::State::Cancelled)
+            {
                 return Fail("cooked GPU preparation failed");
+            }
             if (state != Rendering::Scenes::CookedSceneResourceRequest::State::Ready)
+            {
                 return;
+            }
             if (m_host.Active() && m_fail_preflight_probe)
             {
                 m_fail_preflight_probe = false;
@@ -641,12 +755,16 @@ namespace ZEngine::Applications
             if (!m_host.Publish(*engine, *this, m_candidate, m_request, m_generation, m_camera, frame, &m_scene_diagnostics))
             {
                 if (!m_publication_wait_logged)
+                {
                     ZENGINE_CORE_WARN("[CookedRuntime] Waiting for scene publication preflight")
+                }
                 m_publication_wait_logged = true;
                 return;
             }
             if (!m_gpu.TakeReady())
+            {
                 return Fail("cannot finish cooked GPU preparation");
+            }
             const bool cleaned      = engine->SceneLoads.FinishCleanup(m_request);
             const bool acknowledged = m_request_retain_result || engine->SceneLoads.Acknowledge(m_request);
             ZENGINE_VALIDATE_ASSERT(cleaned && acknowledged, "Runtime scene request cleanup failed")
@@ -654,14 +772,18 @@ namespace ZEngine::Applications
             m_request_retain_result = false;
             m_active_scene          = m_scene;
             if (m_lifecycle_stress && m_stress_admitted)
+            {
                 ++m_stress_committed;
+            }
             m_active_admission_ns = m_admission_ns;
             ZENGINE_CORE_INFO("[CookedRuntime] Published cooked scene generation {} scene={}", engine->ScenePublication.Generation(), uuids::to_string(m_active_scene))
             if (m_probe_latest)
             {
                 ECS::SceneLoadResult outcome = {};
                 if (!PollSceneRequest(m_probe_latest, &outcome) || outcome.Outcome != ECS::SceneLoadOutcome::Committed || outcome.CommittedGeneration != engine->ScenePublication.Generation() || outcome.CleanupPending || CancelSceneRequest(m_probe_latest) != ECS::SceneCancelResult::TooLate || !AcknowledgeSceneRequest(m_probe_latest) || PollSceneRequest(m_probe_latest, &outcome))
+                {
                     return Fail("runtime committed request outcome was not retained correctly");
+                }
                 m_probe_latest = {};
                 ZENGINE_CORE_INFO("[CookedRuntime] Committed request outcome retained and acknowledged")
             }
@@ -674,7 +796,9 @@ namespace ZEngine::Applications
                 auto* pool = Helpers::ThreadPoolHelper::Pool.get();
                 m_cache_drain_running.value.store(true, std::memory_order_release);
                 if (!pool || !pool->Submit(this, &DrainCacheWorker))
+                {
                     m_cache_drain_running.value.store(false, std::memory_order_release);
+                }
             }
         }
         if (m_exit_after_frame)
@@ -683,7 +807,9 @@ namespace ZEngine::Applications
             if (m_stress_waiting_frame)
             {
                 if (!RenderPipeline->SceneSubmissions().TryRead(&submitted) || submitted.Generation != m_stress_cancel_generation || submitted.Count <= m_stress_submission_baseline)
+                {
                     return;
+                }
                 m_stress_waiting_frame = false;
                 ZENGINE_CORE_INFO("[CookedStress] cancelled={} generation={} rendered_after_cleanup=1", m_stress_cancelled, submitted.Generation)
             }
@@ -700,18 +826,28 @@ namespace ZEngine::Applications
             if (RenderPipeline->SceneSubmissions().TryRead(&submitted) && submitted.Generation == engine->ScenePublication.Generation() && submitted.Count >= 8)
             {
                 if (m_expected_draws && submitted.DrawCount != m_expected_draws)
+                {
                     return Fail("submitted draw count does not match fixture");
+                }
                 if (m_reported_generation != submitted.Generation)
                 {
                     if (m_observe_gpu_completion && m_completed_generation != submitted.Generation)
+                    {
                         return;
+                    }
                     Managers::CookedCpuClosureCache::Statistics cache = {};
                     if (!m_cache.TryGetStatistics(&cache))
+                    {
                         return;
+                    }
                     if (cache.Retiring || m_cache_drain_running.value.load(std::memory_order_acquire))
+                    {
                         return;
+                    }
                     if (!m_active_admission_ns || submitted.FirstTimestampNs < m_active_admission_ns)
+                    {
                         return Fail("invalid runtime admission-to-submission timing");
+                    }
                     const auto cpu        = m_cpu_allocator.Statistics();
                     const auto staging    = m_gpu_allocator.Statistics();
                     const auto metadata   = m_metadata.GetStatistics();
@@ -721,7 +857,9 @@ namespace ZEngine::Applications
                     if (m_observe_gpu_completion)
                     {
                         if (m_completion_observed_ns < submitted.FirstTimestampNs)
+                        {
                             return Fail("invalid observed render completion timing");
+                        }
                         ZENGINE_CORE_INFO("[CookedGpuCompletion] generation={} observed_ns={} timeline_value={}", submitted.Generation, m_completion_observed_ns, submitted.FirstTimelineValue)
                     }
                     ZENGINE_CORE_INFO("[CookedLifecycle] generation={} cpu_live={} cpu_peak={} staging_live={} staging_peak={} metadata_live={} metadata_blocks={} gpu_live={} gpu_peak={} retirement_queued={} retirement_draining={}", submitted.Generation, cpu.LiveBytes, cpu.PeakBytes, staging.LiveBytes, staging.PeakBytes, metadata.LiveBytes, metadata.LiveBlocks, gpu.AllocationBytes, gpu.PeakAllocationBytes, retirement.Queued, retirement.Draining)
@@ -741,7 +879,9 @@ namespace ZEngine::Applications
                         m_steady_start_ns    = TimestampNs();
                     }
                     if (submitted.Count - m_steady_start_count < m_steady_frames)
+                    {
                         return;
+                    }
                     const auto end_ns = TimestampNs();
                     ZENGINE_CORE_INFO("[CookedSteady] generation={} start_ns={} end_ns={} submitted_frames={}", submitted.Generation, m_steady_start_ns, end_ns, submitted.Count - m_steady_start_count)
                     m_steady_complete = true;
@@ -760,13 +900,17 @@ namespace ZEngine::Applications
                     {
                         --m_reloads_remaining;
                         if (m_lifecycle_stress)
+                        {
                             ++m_stress_admitted;
+                        }
                         if (m_supersede_waiting_probe)
                         {
                             m_waiting_superseded_observed = false;
                             ECS::SceneLoadResult outcome  = {};
                             if (!RequestScene(m_initial_scene, &m_probe_latest) || !m_waiting_superseded_observed || !PollSceneRequest(m_probe_old, &outcome) || outcome.Outcome != ECS::SceneLoadOutcome::Superseded || outcome.CleanupPending || CancelSceneRequest(m_probe_old) != ECS::SceneCancelResult::AlreadyTerminal || !AcknowledgeSceneRequest(m_probe_old) || PollSceneRequest(m_probe_old, &outcome))
+                            {
                                 return Fail("cannot retain superseded waiting request outcome");
+                            }
                             m_probe_old               = {};
                             m_supersede_waiting_probe = false;
                             ZENGINE_CORE_INFO("[CookedRuntime] Superseded waiting request before worker admission")
@@ -783,7 +927,9 @@ namespace ZEngine::Applications
                         m_post_steady_start_ns    = TimestampNs();
                     }
                     if (submitted.Count - m_post_steady_start_count < m_post_steady_frames)
+                    {
                         return;
+                    }
                     const auto end_ns = TimestampNs();
                     ZENGINE_CORE_INFO("[CookedPostSteady] generation={} start_ns={} end_ns={} submitted_frames={}", submitted.Generation, m_post_steady_start_ns, end_ns, submitted.Count - m_post_steady_start_count)
                     m_post_steady_complete = true;
@@ -793,7 +939,9 @@ namespace ZEngine::Applications
                     if (m_lifecycle_stress)
                     {
                         if (m_stress_cancelled + m_stress_committed != m_stress_admitted)
+                        {
                             return Fail("stress cycle lost a terminal outcome");
+                        }
                         ZENGINE_CORE_INFO("[CookedStress] admitted={} cancelled={} committed={}", m_stress_admitted, m_stress_cancelled, m_stress_committed)
                     }
                     m_frame_recorded = true;
@@ -806,14 +954,18 @@ namespace ZEngine::Applications
                     if (capture == 0)
                     {
                         if (!m_width || !m_height || uint64_t(m_width) * m_height > 32ULL * 1024 * 1024)
+                        {
                             return Fail("invalid capture extent");
+                        }
                         m_capture_width      = m_width;
                         m_capture_height     = m_height;
                         m_capture_generation = submitted.Generation;
                         m_capture_bytes      = size_t(m_width) * m_height * 4;
                         m_capture_pixels.reset(new (std::nothrow) uint8_t[m_capture_bytes]);
                         if (!m_capture_pixels)
+                        {
                             return Fail("cannot allocate capture buffer");
+                        }
                         m_capture_state.store(1, std::memory_order_release);
                     }
                     else if (capture == 3)
@@ -830,13 +982,17 @@ namespace ZEngine::Applications
                         output.write(reinterpret_cast<const char*>(m_capture_pixels.get()), static_cast<std::streamsize>(pixels * 3));
                         output.close();
                         if (output.fail())
+                        {
                             return Fail("cannot write scene capture");
+                        }
                         m_frame_recorded = true;
                         ZENGINE_CORE_INFO("[CookedRuntime] Submitted {} draws", submitted.DrawCount)
                         Engine::RequestClose();
                     }
                     else if (capture == 4)
+                    {
                         return Fail("scene capture failed");
+                    }
                 }
             }
         }
@@ -851,13 +1007,19 @@ namespace ZEngine::Applications
         state.Gizmo.Reset();
         state.SceneCapture = {};
         if (m_capture_state.load(std::memory_order_acquire) == 1)
+        {
             state.SceneCapture = {this, &BeginCapture, &CompleteCapture, &CancelCapture};
+        }
         if (!m_host.Active())
+        {
             state.Camera = m_bootstrap_camera;
+        }
         if (auto* active = m_host.Active())
         {
             if (m_width && m_height && !ECS::CaptureSceneRuntimeCamera(active->Instance().World(), m_camera, m_width, m_height, &state.Camera, &m_scene_diagnostics))
+            {
                 return Fail("active runtime camera is invalid");
+            }
             state.SceneResources = active->Resources().InitialResources();
         }
     }
@@ -866,7 +1028,9 @@ namespace ZEngine::Applications
     {
         auto* ctx = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
         if (!ctx || !RenderPipeline->SceneRenderer)
+        {
             return;
+        }
         if (ctx->ScreenW && ctx->ScreenH && (ctx->ScreenW != m_width || ctx->ScreenH != m_height))
         {
             m_width  = ctx->ScreenW;
@@ -906,7 +1070,9 @@ namespace ZEngine::Applications
         if (m_request)
         {
             if (engine.SceneLoads.Pending(m_request))
+            {
                 engine.SceneLoads.Cancel(m_request);
+            }
             ECS::SceneLoadResult shutdown_result = {};
             const bool           terminal        = !m_shutdown_probe_started || (engine.SceneLoads.Poll(m_request, &shutdown_result) && shutdown_result.Outcome == ECS::SceneLoadOutcome::Cancelled && shutdown_result.CleanupPending && shutdown_result.ExpectedGeneration == m_shutdown_probe_generation && engine.ScenePublication.Generation() == m_shutdown_probe_generation);
             const bool           cleaned         = engine.SceneLoads.FinishCleanup(m_request);
@@ -914,21 +1080,31 @@ namespace ZEngine::Applications
             {
                 m_shutdown_probe_passed = terminal && cleaned && engine.SceneLoads.Poll(m_request, &shutdown_result) && !shutdown_result.CleanupPending && shutdown_result.Outcome == ECS::SceneLoadOutcome::Cancelled;
                 if (m_shutdown_probe_passed)
+                {
                     ZENGINE_CORE_INFO("[CookedRuntime] Shutdown cancelled and drained pending replacement")
+                }
                 else
+                {
                     ZENGINE_CORE_ERROR("[CookedRuntime] Shutdown replacement outcome or cleanup invalid")
+                }
             }
             if (!m_request_retain_result)
+            {
                 (void) engine.SceneLoads.Acknowledge(m_request);
+            }
             m_request               = {};
             m_request_retain_result = false;
         }
         if (m_waiting_request)
         {
             if (engine.SceneLoads.Pending(m_waiting_request))
+            {
                 (void) engine.SceneLoads.Cancel(m_waiting_request);
+            }
             if (!m_waiting_retain_result)
+            {
                 (void) engine.SceneLoads.Acknowledge(m_waiting_request);
+            }
             m_waiting_request       = {};
             m_waiting_retain_result = false;
         }
@@ -940,7 +1116,9 @@ namespace ZEngine::Applications
             m_source_audit_passed = !vfs && !registry && !imports;
             ZENGINE_CORE_INFO("[CookedSourceAudit] vfs_denied={} registry_denied={} imports_denied={}", vfs, registry, imports)
             if (!m_source_audit_passed)
+            {
                 ZENGINE_CORE_ERROR("[CookedRuntime] Source-independence audit observed denied access")
+            }
         }
     }
 
@@ -956,9 +1134,13 @@ namespace ZEngine::Applications
             (void) closed;
         }
         if (m_vfs_initialized)
+        {
             m_vfs.Shutdown();
+        }
         if (m_metadata.Pool)
+        {
             m_metadata.Shutdown();
+        }
         m_capture_pixels.reset();
     }
     bool StandaloneRuntimeApplication::UploadCancellationObserved() const noexcept

@@ -39,9 +39,13 @@ namespace ZEngine::UI
         {
             auto* slot = ZUIStateGetOrInsert(&ctx->StateStore, owner);
             if (!slot)
+            {
                 return nullptr;
+            }
             if (!slot->ColorState)
+            {
                 slot->ColorState = ZPushStructCtor<ZUIColorWidgetState>(&ctx->PersistentArena);
+            }
             return slot->ColorState;
         }
 
@@ -110,7 +114,9 @@ namespace ZEngine::UI
             data->Opacity = ctx->Disabled ? 0.4f : 1.f;
             data->Split   = old != nullptr;
             if (old)
+            {
                 data->OldColor = *old;
+            }
             box->CustomDraw     = DrawSwatch;
             box->CustomDrawData = data;
             // Keep the display color inspectable without drawing it twice over the checker.
@@ -124,9 +130,13 @@ namespace ZEngine::UI
             bool   negative = false;
             size_t pos      = 0;
             if (text[pos] == '-' || text[pos] == '+')
+            {
                 negative = text[pos++] == '-';
+            }
             if (!text[pos])
+            {
                 return false;
+            }
             int  value        = 0;
             bool digit        = false;
             bool decimal      = false;
@@ -139,12 +149,18 @@ namespace ZEngine::UI
                     continue;
                 }
                 if (text[pos] < '0' || text[pos] > '9')
+                {
                     return false;
+                }
                 digit = true;
                 if (!decimal)
+                {
                     value = std::min(maximum, value * 10 + text[pos] - '0');
+                }
                 else if (firstDecimal < 0)
+                {
                     firstDecimal = text[pos] - '0';
+                }
             }
             result = negative ? 0 : std::min(maximum, value + (firstDecimal >= 5 ? 1 : 0));
             return digit;
@@ -162,18 +178,24 @@ namespace ZEngine::UI
             Key(key, owner, part, index);
             const auto hash = ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
             if (maximum < 0)
+            {
                 maximum = index == 3 ? 100 : 255;
+            }
             const int  previous = value;
             const bool focused  = !ctx->Disabled && ctx->FocusKey == hash;
             const bool blurred  = !focused || (ctx->MousePressed[0] && ctx->HotKey != hash);
             if (ctx->Disabled)
+            {
                 state = {};
+            }
             const bool cancel = state.Editing && focused && ctx->EscapePressed;
             const bool finish = state.Editing && !cancel && (blurred || ctx->EnterPressed || ctx->TabPressed || ctx->ShiftTabPressed);
             if (cancel)
             {
                 if (axisStrip)
+                {
                     ctx->EscapePressed = false; // Closed control cancels only its edit; the popup still closes.
+                }
                 ctx->FocusKey = 0;
                 state.Editing = false;
             }
@@ -222,9 +244,13 @@ namespace ZEngine::UI
                 {
                     const double delta = static_cast<double>(ctx->MousePos[0]) - state.PressX;
                     if (std::isfinite(delta) && std::abs(delta) >= 2.0)
+                    {
                         state.Dragging = true;
+                    }
                     if (state.Dragging && std::isfinite(delta))
+                    {
                         value = static_cast<int>(std::clamp(std::round(state.PressValue + delta), 0.0, static_cast<double>(maximum)));
+                    }
                 }
                 if (ctx->MouseReleased[0] || (!ctx->MouseDown[0] && !ctx->MousePressed[0]))
                 {
@@ -252,7 +278,9 @@ namespace ZEngine::UI
                 state.Editing     = false;
                 field->FirstChild = field->LastChild = nullptr; // No stale selection/caret on a completed edit.
                 if (ctx->EnterPressed && focused)
+                {
                     ctx->FocusKey = 0;
+                }
             }
             if (!textField || finish)
             {
@@ -274,7 +302,9 @@ namespace ZEngine::UI
             const float* axes[] = {AccentRed, AccentGreen, AccentBlue, BorderStrong};
             CopyColor(axis, axes[index]);
             if (ctx->Disabled)
+            {
                 axis[3] *= 0.4f;
+            }
             field->CustomDraw     = DrawAxis;
             field->CustomDrawData = axis;
             return value != previous;
@@ -308,18 +338,24 @@ namespace ZEngine::UI
             {
                 const double dx = pointer.X - points[i + 1].X, dy = pointer.Y - points[i + 1].Y;
                 if (dx * dx + dy * dy <= 81.0)
+                {
                     return i;
+                }
             }
             for (int i = 2; i >= 0; --i)
             {
                 const double dx = points[i + 1].X - points[i].X, dy = points[i + 1].Y - points[i].Y;
                 const double length2 = dx * dx + dy * dy;
                 if (length2 < 1.0)
+                {
                     continue;
+                }
                 const double t  = std::clamp(((pointer.X - points[i].X) * dx + (pointer.Y - points[i].Y) * dy) / length2, 0.0, 1.0);
                 const double px = pointer.X - points[i].X - t * dx, py = pointer.Y - points[i].Y - t * dy;
                 if (px * px + py * py <= 25.0)
+                {
                     return i + 3;
+                }
             }
             return -1;
         }
@@ -337,14 +373,22 @@ namespace ZEngine::UI
                 const int    values[]  = {result.R, result.G, result.B};
                 const int    value     = byte(values[i] + delta);
                 if (i == 0)
+                {
                     result.R = value;
+                }
                 else if (i == 1)
+                {
                     result.G = value;
+                }
                 else
+                {
                     result.B = value;
+                }
             }
             else if (state.ChainTarget == 0)
+            {
                 result.R = byte((pointer.X - 120.0) / scale);
+            }
             else if (state.ChainTarget == 1)
             {
                 const double green = (116.0 - pointer.Y) / (0.86602540378443864676 * scale);
@@ -371,7 +415,9 @@ namespace ZEngine::UI
             const float  dx = static_cast<float>(std::cos(angle)), dy = static_cast<float>(-std::sin(angle));
             // Hue ray is dashed in the Cursor specimen.
             for (float t = 0.f; t < 96.f; t += 6.f)
+            {
                 ZUIDrawListAddLine(draw, cx + dx * t, cy + dy * t, cx + dx * std::min(96.f, t + 3.f), cy + dy * std::min(96.f, t + 3.f), data.Border);
+            }
             const auto     chain    = BuildChain(data.Color);
             const uint32_t colors[] = {ZUIPackColor(AccentRed), ZUIPackColor(AccentGreen), ZUIPackColor(AccentBlue)};
             for (int i = 0; i < 3; ++i)
@@ -384,9 +430,13 @@ namespace ZEngine::UI
                 const float hx = x + static_cast<float>(chain[i + 1].X), hy = y + static_cast<float>(chain[i + 1].Y);
                 const bool  active = data.Dragging && (data.ActiveHandle < 0 ? i == 2 : data.ActiveHandle % 3 == i);
                 if (active)
+                {
                     ZUIDrawListAddCircleFilled(draw, hx, hy, 12.f, ZUIPackColor(Tokens::AccentBlue.R, Tokens::AccentBlue.G, Tokens::AccentBlue.B, 0.2f), 32);
+                }
                 if (active || (data.HoverHandle >= 0 && data.HoverHandle % 3 == i))
+                {
                     ZUIDrawListAddCircleFilled(draw, hx, hy, 6.f, colors[i], 24);
+                }
                 ZUIDrawListAddCircle(draw, hx, hy, 6.f, colors[i], 24, 2.f);
             }
 
@@ -397,7 +447,9 @@ namespace ZEngine::UI
                 ZUIDrawListAddColorRect(draw, x + 244.f, y + 20.f, x + 258.f, y + 212.f, stops, 3, 2.f, false, true);
             }
             else
+            {
                 Gradient(draw, x + 244.f, y + 20.f, 14.f, 192.f, Pack(top), Pack({}), true);
+            }
             ZUIDrawListAddRect(draw, x + 244.f, y + 20.f, x + 258.f, y + 212.f, data.Border, 2.f);
             const RGB sat0 = data.LightnessMode ? HslToRgb(data.Hsl.H, 0, data.Hsl.L) : HsbToRgb(data.Hsb.H, 0, data.Hsb.B);
             const RGB sat1 = data.LightnessMode ? HslToRgb(data.Hsl.H, 100, data.Hsl.L) : HsbToRgb(data.Hsb.H, 100, data.Hsb.B);
@@ -428,14 +480,18 @@ namespace ZEngine::UI
             const float x = box->ScreenMin[0], y = box->ScreenMin[1] + 6.f, w = box->ComputedSize[0];
             uint32_t    stops[7] = {};
             for (int i = 0; i < data.Count; ++i)
+            {
                 stops[i] = Pack(data.Stops[i], data.Alpha && i == 0 ? 0 : 255);
+            }
             ZUIDrawListAddColorRect(draw, x, y, x + w, y + 10.f, stops, data.Count, 5.f, data.Alpha);
             ZUIDrawListAddRect(draw, x, y, x + w, y + 10.f, data.Border, 5.f);
             const float thumb = x + 6.f + (w - 12.f) * data.Value;
             ZUIDrawListAddCircleFilled(draw, thumb, y + 5.f, 6.f, data.Thumb, 24);
             ZUIDrawListAddCircle(draw, thumb, y + 5.f, 7.f, data.Window, 24);
             if (data.Highlight)
+            {
                 ZUIDrawListAddCircle(draw, thumb, y + 5.f, 8.f, ZUIPackColor(AccentBlue), 24, 2.f);
+            }
         }
 
         void ConfigureTrack(ZUIContext* ctx, TrackData& data, const ZUIColorWidgetState& state, const float color[4], int channel)
@@ -458,23 +514,35 @@ namespace ZEngine::UI
                 else if (ctx->ColorModel == ZUIColorModel::RGB)
                 {
                     if (channel == 0)
+                    {
                         endpoint.R = stop * 255;
+                    }
                     if (channel == 1)
+                    {
                         endpoint.G = stop * 255;
+                    }
                     if (channel == 2)
+                    {
                         endpoint.B = stop * 255;
+                    }
                 }
                 else if (channel == 1)
+                {
                     endpoint = lightness ? HslToRgb(hsl.H, stop * 100, hsl.L) : HsbToRgb(hsb.H, stop * 100, hsb.B);
+                }
                 else if (channel == 2)
+                {
                     endpoint = lightness ? HslToRgb(hsl.H, hsl.S, stop * 100) : HsbToRgb(hsb.H, hsb.S, stop * 100);
+                }
                 data.Stops[stop] = endpoint;
             }
             if (channel == 0 && ctx->ColorModel != ZUIColorModel::RGB)
             {
                 data.Count = 7;
                 for (int stop = 0; stop < 7; ++stop)
+                {
                     data.Stops[stop] = lightness ? HslToRgb(stop * 60, hsl.S, hsl.L) : HsbToRgb(stop * 60, hsb.S, hsb.B);
+                }
             }
             else if (channel == 2 && lightness)
             {
@@ -494,16 +562,24 @@ namespace ZEngine::UI
         bool Same(const ColorValue& a, const ColorValue& b)
         {
             for (size_t i = 0; i < a.size(); ++i)
+            {
                 if (std::bit_cast<uint32_t>(a[i]) != std::bit_cast<uint32_t>(b[i]))
+                {
                     return false;
+                }
+            }
             return true;
         }
 
         bool SameRgb(const ColorValue& a, const float b[4])
         {
             for (int i = 0; i < 3; ++i)
+            {
                 if (ToByte(a[i]) != ToByte(b[i]))
+                {
                     return false;
+                }
+            }
             return true;
         }
 
@@ -522,8 +598,12 @@ namespace ZEngine::UI
             const int values[] = {rgb.R, rgb.G, rgb.B};
             // An unchanged byte is not permission to quantize an exact float.
             for (int i = 0; i < 3; ++i)
+            {
                 if (ToByte(color[i]) != values[i])
+                {
                     color[i] = values[i] / 255.f;
+                }
+            }
         }
 
         void SetHsb(ZUIColorWidgetState& state, float color[4], HSB hsb)
@@ -545,9 +625,13 @@ namespace ZEngine::UI
             const auto bytes = Bytes(color);
             const int  a     = static_cast<int>(std::round(color[3] * 100.f));
             if (model == ZUIColorModel::RGB)
+            {
                 return {bytes.R, bytes.G, bytes.B, a};
+            }
             if (model == ZUIColorModel::HSL)
+            {
                 return {state.Hsl.H, state.Hsl.S, state.Hsl.L, a};
+            }
             return {state.Hsb.H, state.Hsb.S, state.Hsb.B, a};
         }
 
@@ -556,7 +640,9 @@ namespace ZEngine::UI
             auto values = ChannelValues(state, color, model);
             value       = std::clamp(value, 0, ChannelMaximum(model, index));
             if (values[index] == value)
+            {
                 return;
+            }
             if (index == 3)
             {
                 color[3] = value / 100.f;
@@ -569,7 +655,9 @@ namespace ZEngine::UI
                 Sync(state, color);
             }
             else if (model == ZUIColorModel::HSB)
+            {
                 SetHsb(state, color, {values[0], values[1], values[2]});
+            }
             else
             {
                 state.Hsl      = {values[0], values[1], values[2]};
@@ -584,26 +672,40 @@ namespace ZEngine::UI
         {
             uint32_t found = 0;
             while (found < ctx->RecentColorCount && ctx->RecentColors[found] != color)
+            {
                 ++found;
+            }
             if (found == ctx->RecentColorCount)
+            {
                 ctx->RecentColorCount = std::min(24u, ctx->RecentColorCount + 1);
+            }
             for (uint32_t i = std::min(found, ctx->RecentColorCount - 1); i > 0; --i)
+            {
                 ctx->RecentColors[i] = ctx->RecentColors[i - 1];
+            }
             ctx->RecentColors[0] = color;
         }
 
         bool Nudge(ZUIContext* ctx, uint64_t key, int& value, int maximum)
         {
             if (ctx->Disabled || ctx->FocusKey != key)
+            {
                 return false;
+            }
             const int old  = value;
             const int step = ctx->ShiftDown ? 10 : 1;
             if (ctx->HomePressed)
+            {
                 value = 0;
+            }
             else if (ctx->EndPressed)
+            {
                 value = maximum;
+            }
             else
+            {
                 value = std::clamp(value + step * ((ctx->ArrowRightPressed || ctx->ArrowUpPressed) - (ctx->ArrowLeftPressed || ctx->ArrowDownPressed)), 0, maximum);
+            }
             // A focused slider owns arrows even at a limit; do not move menu focus.
             ctx->ArrowLeftPressed = ctx->ArrowRightPressed = ctx->ArrowUpPressed = ctx->ArrowDownPressed = false;
             ctx->HomePressed = ctx->EndPressed = false;
@@ -614,9 +716,13 @@ namespace ZEngine::UI
         {
             const auto signal = ZUISignalFromBox(ctx, box);
             if (!ctx->Disabled && allowPress && (signal.Flags & ZUI_SignalPressed))
+            {
                 state.DragKey = box->Key;
+            }
             if (ctx->Disabled || state.DragKey != box->Key)
+            {
                 return false;
+            }
             if (ctx->EscapePressed || (!ctx->MouseDown[0] && !ctx->MousePressed[0]))
             {
                 state.DragKey = 0;
@@ -642,7 +748,9 @@ namespace ZEngine::UI
                     if (count == ZUIContext::ColorUndoCapacity)
                     {
                         for (uint32_t i = 1; i < count; ++i)
+                        {
                             ctx->ColorUndo[i - 1] = ctx->ColorUndo[i];
+                        }
                         --count;
                     }
                     ctx->ColorUndo[count++] = {owner, state.TransactionBefore, after, space, alpha, state.BindingIdentity};
@@ -674,27 +782,39 @@ namespace ZEngine::UI
                 {      "vertex",  6}
             };
             for (const auto& part : parts)
+            {
                 for (int i = 0; i < part.Count; ++i)
                 {
                     char key[64] = {};
                     Key(key, owner, part.Name, i);
                     const auto hash = ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
                     if (ctx->FocusKey == hash)
+                    {
                         ctx->FocusKey = 0;
+                    }
                     if (ctx->ActiveKey == hash)
+                    {
                         ctx->ActiveKey = 0;
+                    }
                     if (ctx->HotKey == hash)
+                    {
                         ctx->HotKey = 0;
+                    }
                 }
+            }
             // An explicit open queued for this build belongs to the new binding;
             // retire an inherited popup, not a newly requested one.
             if (ctx->PendingPopupKey != owner)
+            {
                 for (uint32_t depth = 0; depth < ctx->PopupStackSize; ++depth)
+                {
                     if (ctx->PopupStack[depth].Key == owner)
                     {
                         ctx->PopupStackSize = depth;
                         break;
                     }
+                }
+            }
         }
 
         void PrepareBinding(ZUIContext* ctx, ZUIColorWidgetState& state, uint64_t owner, const float* color, bool alpha, ZUIColorSpace space, uintptr_t binding_identity = 0)
@@ -702,14 +822,18 @@ namespace ZEngine::UI
             const auto identity = binding_identity ? binding_identity : reinterpret_cast<uintptr_t>(color);
             const bool rebound  = state.BoundAlpha != alpha || state.BoundSpace != space || (state.LastStorageFrame && state.BindingIdentity != identity);
             if (rebound && state.LastStorageFrame)
+            {
                 RetireBindingInput(ctx, owner);
+            }
             const bool frameGap = state.LastStorageFrame && state.LastStorageFrame + 1 != ctx->FrameIndex;
             const bool external = state.LastStorageFrame && !Same(state.LastStored, Snapshot(color, alpha));
             // A hidden widget can miss the release event. Its live value is
             // already applied; commit that gesture when the unchanged binding
             // returns, without ever following an old pointer or stale value.
             if (frameGap && !rebound && !external && state.TransactionActive)
+            {
                 FinishHistory(ctx, state, owner, state.LastStored, color, alpha, space, false);
+            }
             if (rebound || frameGap || external)
             {
                 state.DragKey           = 0;
@@ -717,11 +841,17 @@ namespace ZEngine::UI
                 state.HexEditing        = false;
                 state.Initialized       = false;
                 for (auto& number : state.Numbers)
+                {
                     number = {};
+                }
                 for (auto& number : state.Channels)
+                {
                     number = {};
+                }
                 if (rebound)
+                {
                     state.LastPickerFrame = 0;
+                }
             }
             state.BoundAlpha      = alpha;
             state.BoundSpace      = space;
@@ -731,7 +861,9 @@ namespace ZEngine::UI
         bool Undo(ZUIContext* ctx, ZUIColorWidgetState& state, uint64_t owner, float* color, bool alpha, ZUIColorSpace space)
         {
             if (ctx->Disabled || state.TransactionActive || ctx->TextInputActive || (!ctx->CtrlZPressed && !ctx->CtrlYPressed))
+            {
                 return false;
+            }
             enum class Editor
             {
                 None,
@@ -766,31 +898,49 @@ namespace ZEngine::UI
                     char key[64] = {};
                     Key(key, owner, part.Name, i);
                     if (ctx->FocusKey != ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key))))
+                    {
                         continue;
+                    }
                     if ((part.Editing == Editor::Number && state.Numbers[i].Editing) || (part.Editing == Editor::Channel && state.Channels[i].Editing) || (part.Editing == Editor::Hex && state.HexEditing))
+                    {
                         return false; // Text editor owns its own undo until it commits.
+                    }
                     ownsFocus = true;
                 }
             }
             if (!ownsFocus)
+            {
                 return false;
+            }
             const bool redo   = ctx->CtrlYPressed;
             auto&      cursor = ctx->ColorUndoCursor;
             if ((!redo && !cursor) || (redo && cursor == ctx->ColorUndoCount))
+            {
                 return false;
+            }
             const auto& entry = ctx->ColorUndo[redo ? cursor : cursor - 1];
             if (entry.Owner != owner || entry.Space != space || entry.Alpha != alpha || entry.BindingIdentity != state.BindingIdentity)
+            {
                 return false;
+            }
             const auto& expected = redo ? entry.Before : entry.After;
             if (!Same(Snapshot(color, alpha), expected))
+            {
                 return false; // External mutation must never be overwritten by stale history.
+            }
             const auto& restored = redo ? entry.After : entry.Before;
             for (int i = 0; i < (alpha ? 4 : 3); ++i)
+            {
                 color[i] = restored[i];
+            }
             if (redo)
+            {
                 ++cursor;
+            }
             else
+            {
                 --cursor;
+            }
             ctx->CtrlZPressed = ctx->CtrlYPressed = false;
             return true;
         }
@@ -811,7 +961,9 @@ namespace ZEngine::UI
                 const auto inputModel = state.Channels[i].Editing || state.Channels[i].Pressed ? state.ChannelModel : ctx->ColorModel;
                 int        value      = ChannelValues(state, color, inputModel)[i];
                 if (Number(ctx, owner, i, state.Channels[i], value, ChannelMaximum(inputModel, i), ZPx(52.f), "channelValue", false))
+                {
                     SetChannel(state, color, inputModel, i, value);
+                }
                 auto* number        = canvas->LastChild;
                 number->Flags       = number->Flags | ZUI_FloatX | ZUI_FloatY;
                 number->FloatPos[0] = 255.f;
@@ -825,7 +977,9 @@ namespace ZEngine::UI
             const bool focused = !ctx->Disabled && ctx->FocusKey == hexHash;
             const bool finish  = state.HexEditing && (!focused || (ctx->MousePressed[0] && ctx->HotKey != hexHash) || ctx->EnterPressed || ctx->TabPressed || ctx->ShiftTabPressed);
             if (!state.HexEditing)
+            {
                 FormatHex(Bytes(color), state.HexBuffer, sizeof(state.HexBuffer));
+            }
             state.HexEditing |= focused;
             ZUITextField(ctx, hexKey, state.HexBuffer, sizeof(state.HexBuffer), 246.f);
             if (focused)
@@ -843,13 +997,17 @@ namespace ZEngine::UI
             if (ctx->EscapePressed || ctx->Disabled || finish || (focused && ctx->EnterPressed))
             {
                 if (!ctx->EscapePressed && !ctx->Disabled && (finish || ctx->EnterPressed))
+                {
                     if (const auto parsed = ParseHex(state.HexBuffer))
                     {
                         SetRgb(color, {parsed->R, parsed->G, parsed->B});
                         if (alpha && ToByte(color[3]) != parsed->A)
+                        {
                             color[3] = parsed->A / 255.f;
+                        }
                         Sync(state, color);
                     }
+                }
                 FormatHex(Bytes(color), state.HexBuffer, sizeof(state.HexBuffer));
                 box->Label      = ZUIPushStr(&ctx->FrameArena, state.HexBuffer, static_cast<uint32_t>(Helpers::secure_strlen(state.HexBuffer)));
                 box->FirstChild = box->LastChild = nullptr;
@@ -858,7 +1016,9 @@ namespace ZEngine::UI
                 {
                     ctx->FocusKey = 0;
                     if (ctx->PopupBuildDepth)
+                    {
                         ZUIClosePopup(ctx);
+                    }
                 }
             }
             return boxes;
@@ -868,9 +1028,13 @@ namespace ZEngine::UI
         {
             auto* state = State(ctx, owner);
             if (!state)
+            {
                 return;
+            }
             if (!state->Initialized || !SameRgb(state->LastDisplay, color))
+            {
                 Sync(*state, color);
+            }
             auto bytes = Bytes(color);
             RGB  rgb   = {bytes.R, bytes.G, bytes.B};
             if (!state->LastPickerFrame || state->LastPickerFrame + 1 != ctx->FrameIndex)
@@ -880,11 +1044,15 @@ namespace ZEngine::UI
                 state->DragKey    = 0;
                 state->HexEditing = false;
                 for (auto& channel : state->Channels)
+                {
                     channel = {};
+                }
             }
             state->LastPickerFrame = ctx->FrameIndex;
             if (ctx->Disabled)
+            {
                 state->DragKey = 0;
+            }
             HSB hsb              = state->Hsb;
             HSL hsl              = state->Hsl;
             canvas->Size[0]      = ZPx(320.f);
@@ -985,7 +1153,9 @@ namespace ZEngine::UI
                     const auto* b        = ZUIStateGetOrInsert(&ctx->StateStore, bar->Key);
                     const float position = ctx->MousePos[i == 0 ? 1 : 0] - (i == 0 ? b->ScreenMinY : b->ScreenMinX) - 6.f;
                     if (std::isfinite(position))
+                    {
                         value = static_cast<int>(std::round(std::clamp(i == 0 ? 1.f - position / 192.f : position / 192.f, 0.f, 1.f) * 100.f));
+                    }
                 }
                 Nudge(ctx, bar->Key, value, 100);
                 SetChannel(*state, color, lightness ? ZUIColorModel::HSL : ZUIColorModel::HSB, channel, value);
@@ -1062,20 +1232,26 @@ namespace ZEngine::UI
             snprintf(hue, sizeof(hue), "%d" ZUI_GLYPH_DEGREE, hsb.H);
             float measured[2] = {25.f, 11.f};
             if (auto* font = ctx->GetFont(ZUIFontSize::Body))
+            {
                 ZUIMeasureText(font, hue, static_cast<uint32_t>(Helpers::secure_strlen(hue)), measured);
+            }
             const float  badgeW = measured[0] + 16.f;
             const double angle  = hsb.H * std::numbers::pi / 180.0;
             ctx->Current        = field;
             auto* badge         = At(ctx, owner, "hue", 0, 120.f + 103.f * static_cast<float>(std::cos(angle)) - badgeW * 0.5f, 116.f - 103.f * static_cast<float>(std::sin(angle)) - 10.f, badgeW, 20, ZUI_DrawBackground | ZUI_DrawBorder | ZUI_DrawText | ZUI_Clickable | ZUI_NoKeyboardFocus);
             if (!ctx->Disabled && ctx->MousePressed[0] && ctx->HotKey == badge->Key)
+            {
                 state->HueOrigin = state->Hsb;
+            }
             if (Drag(ctx, *state, badge) && std::isfinite(point.X) && std::isfinite(point.Y) && std::hypot(dx, dy) > 0.0001)
             {
                 auto value = state->HueOrigin;
                 value.H    = (static_cast<int>(std::round(std::atan2(-dy, dx) * 180.0 / std::numbers::pi)) + 360) % 360;
                 SetHsb(*state, color, value);
                 if (ctx->MouseReleased[0])
+                {
                     ctx->FocusKey = field->Key;
+                }
             }
             Frame(badge, AccentSelection, AccentBlue, 10.f);
             badge->Label = ZUIPushStr(&ctx->FrameArena, hue, static_cast<uint32_t>(Helpers::secure_strlen(hue)));
@@ -1101,7 +1277,9 @@ namespace ZEngine::UI
                     const auto* b        = ZUIStateGetOrInsert(&ctx->StateStore, track->Key);
                     const float position = ctx->MousePos[0] - b->ScreenMinX - 6.f;
                     if (std::isfinite(position))
+                    {
                         value = static_cast<int>(std::round(std::clamp(position / 200.f, 0.f, 1.f) * maximum));
+                    }
                 }
                 Nudge(ctx, track->Key, value, maximum);
                 SetChannel(*state, color, ctx->ColorModel, i, value);
@@ -1134,7 +1312,9 @@ namespace ZEngine::UI
                     {
                         SetRgb(color, {selected.R, selected.G, selected.B});
                         if (alpha && ToByte(color[3]) != selected.A)
+                        {
                             color[3] = selected.A / 255.f;
+                        }
                         Sync(*state, color);
                     }
                     if (Bytes(color) == selected)
@@ -1143,7 +1323,9 @@ namespace ZEngine::UI
                         recent->BorderThickness = 2.f;
                     }
                     else if (ctx->HotKey == recent->Key)
+                    {
                         CopyColor(recent->BorderColor, ctx->Theme.TextDim);
+                    }
                 }
                 ZUIPopBox(ctx);
             }
@@ -1162,7 +1344,9 @@ namespace ZEngine::UI
             hArrow->FloatPos[0] = 20.f + 192.f * (lightness ? hsl.S : hsb.S) / 100.f;
             snprintf(hue, sizeof(hue), "%d" ZUI_GLYPH_DEGREE, hsb.H);
             if (auto* font = ctx->GetFont(ZUIFontSize::Body))
+            {
                 ZUIMeasureText(font, hue, static_cast<uint32_t>(Helpers::secure_strlen(hue)), measured);
+            }
             const float  finalBadgeW = measured[0] + 16.f;
             const double finalAngle  = hsb.H * std::numbers::pi / 180.0;
             badge->Size[0]           = ZPx(finalBadgeW);
@@ -1195,25 +1379,39 @@ namespace ZEngine::UI
         bool Edit(ZUIContext* ctx, const char* key, float* color, ZUIColorSpace space, bool alpha, ZUISize width, uintptr_t binding_identity = 0)
         {
             if (!color || !key)
+            {
                 return false;
+            }
             const uint64_t owner = ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
             auto*          state = State(ctx, owner);
             if (!state)
+            {
                 return false;
+            }
             PrepareBinding(ctx, *state, owner, color, alpha, space, binding_identity);
             const bool undone = Undo(ctx, *state, owner, color, alpha, space);
             if (undone)
+            {
                 state->Initialized = false;
+            }
             const auto before = Snapshot(color, alpha);
             if (state->LastEditFrame + 1 != ctx->FrameIndex)
+            {
                 for (auto& number : state->Numbers)
+                {
                     number = {};
+                }
+            }
             state->LastEditFrame = ctx->FrameIndex;
             float display[4]     = {0.f, 0.f, 0.f, 1.f};
             for (int i = 0; i < (alpha ? 4 : 3); ++i)
+            {
                 display[i] = static_cast<float>(ToDisplay(color[i], i == 3 ? ZUIColorSpace::Srgb : space));
+            }
             if (!state->Initialized || !SameRgb(state->LastDisplay, display))
+            {
                 Sync(*state, display);
+            }
             const auto initialDisplay = Snapshot(display);
             char       rowKey[64]     = {};
             Key(rowKey, owner, "edit");
@@ -1235,7 +1433,9 @@ namespace ZEngine::UI
             }
             ZUIEndRow(ctx);
             if (!SameRgb(state->LastDisplay, display))
+            {
                 Sync(*state, display);
+            }
             Frame(swatch, ctx->Theme.PanelBg, ctx->Disabled ? BorderSubtle : (ctx->HotKey == swatch->Key ? BorderStrong : BorderField));
             if (!ctx->Disabled && (signal.Flags & ZUI_SignalClicked))
             {
@@ -1243,7 +1443,9 @@ namespace ZEngine::UI
                 const float x      = std::clamp(bounds->ScreenMinX, 0.f, std::max(0.f, static_cast<float>(ctx->ScreenW) - 320.f));
                 float       y      = bounds->ScreenMaxY;
                 if (y + 567.f > ctx->ScreenH)
+                {
                     y = bounds->ScreenMinY - 567.f;
+                }
                 y = std::clamp(y, 0.f, std::max(0.f, static_cast<float>(ctx->ScreenH) - 567.f));
                 ZUIOpenPopup(ctx, key, x, y);
                 state->LastPickerFrame = 0;
@@ -1252,7 +1454,9 @@ namespace ZEngine::UI
             if (popupOpen)
             {
                 if (!state->LastPickerFrame || state->LastPickerFrame + 1 != ctx->FrameIndex)
+                {
                     state->OldStored = before;
+                }
                 auto* popup    = ctx->Current;
                 popup->Size[0] = ZPx(320.f);
                 popup->Size[1] = ZPx(567.f);
@@ -1272,22 +1476,32 @@ namespace ZEngine::UI
                 state->DragKey    = 0;
                 state->HexEditing = false;
                 for (auto& channel : state->Channels)
+                {
                     channel = {};
+                }
             }
             for (int i = 0; i < (alpha ? 4 : 3); ++i)
             {
                 if (state->RestoreOld)
+                {
                     color[i] = state->OldStored[i];
+                }
                 else if (display[i] != initialDisplay[i])
+                {
                     color[i] = static_cast<float>(FromDisplay(display[i], i == 3 ? ZUIColorSpace::Srgb : space));
+                }
             }
             state->RestoreOld  = false;
             state->LastDisplay = Snapshot(display);
             bool active        = state->DragKey != 0;
             for (const auto& number : state->Numbers)
+            {
                 active |= number.Pressed;
+            }
             for (const auto& number : state->Channels)
+            {
                 active |= number.Pressed;
+            }
             FinishHistory(ctx, *state, owner, before, color, alpha, space, active);
             state->LastStored       = Snapshot(color, alpha);
             state->LastStorageFrame = ctx->FrameIndex;
@@ -1309,15 +1523,21 @@ namespace ZEngine::UI
     bool ZUIColorPicker4(ZUIContext* ctx, const char* key, float color[4])
     {
         if (!color || !key)
+        {
             return false;
+        }
         const auto owner = ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
         auto*      state = State(ctx, owner);
         if (!state)
+        {
             return false;
+        }
         PrepareBinding(ctx, *state, owner, color, true, ZUIColorSpace::Srgb);
         const bool undone = Undo(ctx, *state, owner, color, true, ZUIColorSpace::Srgb);
         if (undone)
+        {
             state->Initialized = false;
+        }
         const auto before         = Snapshot(color);
         char       contentKey[64] = {};
         Key(contentKey, owner, "picker");
@@ -1326,23 +1546,33 @@ namespace ZEngine::UI
         Frame(canvas, ctx->Theme.PopupBg, ctx->Theme.PopupBorder, Metrics::Radius6);
         float display[4] = {};
         for (int i = 0; i < 4; ++i)
+        {
             display[i] = static_cast<float>(ToDisplay(color[i], ZUIColorSpace::Srgb));
+        }
         const auto initialDisplay = Snapshot(display);
         if (!state->LastPickerFrame || state->LastPickerFrame + 1 != ctx->FrameIndex)
+        {
             state->OldStored = before;
+        }
         PickerContent(ctx, canvas, owner, display, true);
         ZUIEndColumn(ctx);
         for (int i = 0; i < 4; ++i)
         {
             if (state->RestoreOld)
+            {
                 color[i] = state->OldStored[i];
+            }
             else if (display[i] != initialDisplay[i])
+            {
                 color[i] = display[i];
+            }
         }
         state->RestoreOld = false;
         bool active       = state->DragKey != 0;
         for (const auto& number : state->Channels)
+        {
             active |= number.Pressed;
+        }
         FinishHistory(ctx, *state, owner, before, color, true, ZUIColorSpace::Srgb, active);
         state->LastStored       = Snapshot(color);
         state->LastStorageFrame = ctx->FrameIndex;

@@ -943,10 +943,14 @@ namespace Tetragrama::Panels
         }
 
         for (const auto& output : outputs)
+        {
             RecordPublishedPath(*task, output.Path.c_str());
+        }
         task->Error.clear();
         if (PrepareImportMetadata(*task, outputs))
+        {
             task->Outcome = ImportTaskOutcome::Completed;
+        }
     }
 
     void AssetImporterPanel::OnImportArtifactPublished(void* ctx, ZEngine::Importers::AssetFileType, const char* path)

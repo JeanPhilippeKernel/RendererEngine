@@ -15,28 +15,42 @@ namespace Tetragrama::Panels
         using namespace ZEngine::Helpers;
         using ZEngine::UI::ZUIDragPayloadKind;
         if (!out || !out_size)
+        {
             return false;
+        }
         out[0] = '\0';
         if (!path || !path[0])
+        {
             return false;
+        }
         if (kind == ZUIDragPayloadKind::NativePath)
+        {
             return secure_strcpy(out, out_size, path) == MEMORY_OP_SUCCESS;
+        }
         if (kind != ZUIDragPayloadKind::VFSPath || path[0] != '/')
+        {
             return false;
+        }
         auto logical = VFSPath::Parse(path);
         if (logical.Failed() || logical.Value().IsRoot())
+        {
             return false;
+        }
         const char* root = project_root;
         if (logical.Value().ComponentAt(0).Equals("ZodiacEngine"))
         {
             root    = engine_root;
             logical = VFSPath::Parse(logical.Value().CStr() + sizeof("/ZodiacEngine") - 1);
             if (logical.Failed() || logical.Value().IsRoot())
+            {
                 return false;
+            }
         }
         const size_t root_len = secure_strlen(root);
         if (!root_len || root_len >= out_size || logical.Value().Length() >= out_size - root_len)
+        {
             return false;
+        }
         // ResolveNative itself permits truncation; the exact bound above rules it out.
         logical.Value().ResolveNative(root, out, out_size);
         return true;

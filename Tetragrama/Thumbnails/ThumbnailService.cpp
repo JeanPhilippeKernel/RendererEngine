@@ -23,7 +23,9 @@ namespace Tetragrama::Thumbnails
     bool ThumbnailService::AssetLoad::Load()
     {
         if (Cancelled.load(std::memory_order_acquire) || !Assets->Registry)
+        {
             return false;
+        }
         ZEngine::Managers::AssetManager::SourceRead source_read = {};
         if (!Assets->TryBeginSourceRead(&source_read))
         {
@@ -33,9 +35,13 @@ namespace Tetragrama::Thumbnails
         }
         ZEngine::Core::VFS::AssetRecordSnapshot current{};
         if (!Assets->Registry->TryReadRecord(Record.Record.UUID, &current) || !IsPreviewable(current))
+        {
             return false;
+        }
         if (current.Record.Type != Record.Record.Type || current.Record.Path != Record.Record.Path || current.Record.Meta.SourceHash != Record.Record.Meta.SourceHash)
+        {
             return false;
+        }
         if (current.Record.Type == ZEngine::Managers::AssetType::MESH)
         {
             const auto result = Assets->LoadMeshAsset(*VFS, current.Record.UUID, {}, &Cancelled);
@@ -46,7 +52,9 @@ namespace Tetragrama::Thumbnails
             return result.Succeeded();
         }
         if (current.Record.Type != ZEngine::Managers::AssetType::MATERIAL)
+        {
             return false;
+        }
 
         // Each fixed load slot reuses its own transient material storage. Only
         // the worker touches it; deinitialization releases it after pool join.
@@ -55,7 +63,9 @@ namespace Tetragrama::Thumbnails
             Scratch.Initialize(MaterialScratchBytes, 0, "Thumbnail/MaterialRead");
         }
         if (!Scratch.m_memory)
+        {
             return false;
+        }
         Scratch.Clear();
         return ZEngine::Managers::AssetManager::IngestMaterialFromUUID(&Scratch, current.Record.UUID);
     }
@@ -70,17 +80,25 @@ namespace Tetragrama::Thumbnails
         using ZEngine::Managers::AssetManager;
         using ZEngine::Managers::AssetType;
         if (record.Record.Type == AssetType::TEXTURE)
+        {
             return true;
+        }
         auto* assets = AssetManager::Instance();
         if (!assets || assets->Registry != m_registry)
+        {
             return false;
+        }
         {
             std::unique_lock lock(assets->IngestMutex, std::try_to_lock);
             if (!lock.owns_lock())
+            {
                 return false;
+            }
             uint32_t draws = 0;
             if (record.Record.Type == AssetType::MESH ? assets->TryGetMeshDrawCount(record.Record.UUID, &draws) : assets->UUIDToMaterialSlot.contains(record.Record.UUID))
+            {
                 return true;
+            }
             if (assets->SourceLoadsPausedLocked())
             {
                 return false;
@@ -90,12 +108,18 @@ namespace Tetragrama::Thumbnails
         for (auto& work : m_asset_loads)
         {
             if (work.Active && work.Record.Record.UUID == record.Record.UUID && work.Record.Record.Meta.SourceHash == record.Record.Meta.SourceHash)
+            {
                 return false; // Includes cancelled leases awaiting worker completion.
+            }
             if (!work.Active)
+            {
                 available = &work;
+            }
         }
         if (!available || !m_vfs || !TakeSubmissionBudget())
+        {
             return false;
+        }
         auto* work   = available;
         work->Assets = assets;
         work->VFS    = m_vfs;
@@ -117,10 +141,16 @@ namespace Tetragrama::Thumbnails
         for (auto& work : m_asset_loads)
         {
             if (!work.Active || !work.Done.load(std::memory_order_acquire))
+            {
                 continue;
+            }
             if (!work.Succeeded && !work.Cancelled.load(std::memory_order_acquire))
+            {
                 if (auto* entry = Find(work.Record.Record.UUID, work.Record.Record.Meta.SourceHash))
+                {
                     MarkFailed(*entry);
+                }
+            }
             work.Active = false;
         }
     }
@@ -128,8 +158,12 @@ namespace Tetragrama::Thumbnails
     void ThumbnailService::CancelAssetLoads(const uuids::uuid& uuid)
     {
         for (auto& work : m_asset_loads)
+        {
             if (work.Active && work.Record.Record.UUID == uuid)
+            {
                 work.Cancelled.store(true, std::memory_order_release);
+            }
+        }
     }
 
     void ThumbnailService::Initialize(ZEngine::Core::VFS::AssetRegistry* registry, ZEngine::Rendering::RenderResourceManager* resource_manager, cstring project_root, ZEngine::Rendering::Renderers::AssetPreviewPass* previews, ZEngine::Core::VFS::IVFSContext* vfs)
@@ -160,7 +194,9 @@ namespace Tetragrama::Thumbnails
         for (auto& work : m_asset_loads)
         {
             if (work.Active)
+            {
                 work.Cancelled.store(true, std::memory_order_release);
+            }
             work.Active = false;
             work.Scratch.Shutdown();
         }
@@ -295,9 +331,13 @@ namespace Tetragrama::Thumbnails
     {
         ZENGINE_PROFILE_SCOPE("ThumbnailProfile.Acquire");
         if (fully_transparent)
+        {
             *fully_transparent = false;
+        }
         if (alpha_info)
+        {
             *alpha_info = {};
+        }
         if (!m_resource_manager)
         {
             return {};
@@ -314,19 +354,25 @@ namespace Tetragrama::Thumbnails
         const uint64_t    source_hash = record.Record.Meta.SourceHash;
         Entry*            entry       = PrepareRequest(uuid, source_hash);
         if (!entry)
+        {
             return {};
+        }
         if (entry->Kind != record.Record.Type && (entry->Texture.Valid() || entry->CurrentState != State::Pending))
         {
             Invalidate(uuid);
             entry = PrepareRequest(uuid, source_hash);
             if (!entry)
+            {
                 return {};
+            }
         }
         entry->Kind = record.Record.Type;
         // Material fingerprints require their authored factors/dependencies.
         // Mesh fingerprints do not: let a warm PNG avoid geometry loading.
         if (record.Record.Type == ZEngine::Managers::AssetType::MATERIAL && !EnsureAssetLoaded(record))
+        {
             return {};
+        }
         uint64_t dependency_hash = 0;
         uint64_t persistent_hash = 0;
         bool     transparent     = false;
@@ -340,7 +386,9 @@ namespace Tetragrama::Thumbnails
             Invalidate(uuid);
             entry = PrepareRequest(uuid, source_hash);
             if (!entry)
+            {
                 return {};
+            }
         }
         entry->Kind           = record.Record.Type;
         entry->DependencyHash = dependency_hash;
@@ -351,7 +399,9 @@ namespace Tetragrama::Thumbnails
             // a transparent PNG. Keep the result keyed/invalidated like any preview.
             entry->CurrentState = State::FullyTransparent;
             if (fully_transparent)
+            {
                 *fully_transparent = true;
+            }
             return {};
         }
         if (entry->CurrentState == State::Resident)
@@ -377,17 +427,25 @@ namespace Tetragrama::Thumbnails
             // preview. The next budgeted attempt renders through the graph.
             entry->GraphRequest = entry->CacheMiss || !cache_path[0];
             if (entry->GraphRequest && !EnsureAssetLoaded(record))
+            {
                 return {};
+            }
             if (!TakeSubmissionBudget())
+            {
                 return {};
+            }
             entry->Texture = entry->GraphRequest ? m_previews->Request(record, dependency_hash, cache_path, &identity) : m_resource_manager->SubmitThumbnailTextureFile(cache_path, kThumbnailExtent, true, cache_path, &identity, true);
             if (!entry->Texture.Valid() && !ReclaimForResourcePressure())
+            {
                 MarkFailed(*entry);
+            }
             return {};
         }
 
         if (!TakeSubmissionBudget())
+        {
             return {};
+        }
         char native_path[MAX_FILE_PATH_COUNT] = {};
         record.Record.Path.ResolveNative(m_project_root, native_path, sizeof(native_path));
         // Lookup, metadata/checksum validation, corrupt-cache fallback and writes
@@ -407,19 +465,31 @@ namespace Tetragrama::Thumbnails
         stats.Evictions          = m_evictions;
         stats.BudgetDeferrals    = m_budget_deferrals;
         for (const auto& work : m_asset_loads)
+        {
             stats.AssetLoads += work.Active;
+        }
         for (const Entry& entry : m_entries)
         {
             if (entry.CurrentState == State::Resident)
+            {
                 ++stats.Resident;
+            }
             else if (entry.CurrentState == State::FullyTransparent)
+            {
                 ++stats.FullyTransparent;
+            }
             else if (entry.CurrentState == State::Pending && !entry.Texture.Valid())
+            {
                 ++stats.Queued;
+            }
             else if (entry.CurrentState == State::Pending || entry.CurrentState == State::Discarded)
+            {
                 ++stats.InFlight;
+            }
             else if (entry.CurrentState == State::Failed)
+            {
                 ++stats.Failed;
+            }
         }
         stats.ResidentPixelBytes = static_cast<uint64_t>(stats.Resident) * kThumbnailExtent * kThumbnailExtent * 4;
         return stats;
@@ -452,10 +522,16 @@ namespace Tetragrama::Thumbnails
         // table. Make room for the current view even before that table is full.
         Entry* oldest = nullptr;
         for (Entry& entry : m_entries)
+        {
             if (entry.CurrentState == State::Resident && entry.LastUseFrame < m_frame && (!oldest || entry.LastUseFrame < oldest->LastUseFrame))
+            {
                 oldest = &entry;
+            }
+        }
         if (!oldest)
+        {
             return false;
+        }
         ReleaseAndClear(*oldest);
         ++m_evictions;
         // Release is timeline-deferred. Avoid further allocation/eviction bursts
@@ -508,7 +584,9 @@ namespace Tetragrama::Thumbnails
         {
             auto* context = ZEngine::Engine::GetContext();
             if (context && !context->VFSScanner.IsScanning() && m_resource_manager->SubmitThumbnailCacheCleanup(m_project_root, kSchemaRevision, ZEngine::Rendering::Renderers::AssetPreviewPass::RendererRevision))
+            {
                 m_next_cleanup_frame = m_frame + 3600;
+            }
         }
 
         for (Entry& entry : m_entries)
@@ -519,7 +597,9 @@ namespace Tetragrama::Thumbnails
             }
             auto state = ZEngine::Rendering::RenderResourceManager::TextureDecodeState::Failed;
             if (!entry.GraphRequest)
+            {
                 state = m_resource_manager->GetTextureDecodeState(entry.Texture);
+            }
             else if (m_previews)
             {
                 const auto preview = m_previews->Observe(entry.Texture);
@@ -533,9 +613,13 @@ namespace Tetragrama::Thumbnails
             if (state == ZEngine::Rendering::RenderResourceManager::TextureDecodeState::Failed)
             {
                 if (!entry.GraphRequest)
+                {
                     m_resource_manager->ForgetTextureDecode(entry.Texture);
+                }
                 else if (m_previews)
+                {
                     m_previews->Forget(entry.Texture);
+                }
                 if (entry.CurrentState == State::Discarded)
                 {
                     ReleaseAndClear(entry);
@@ -553,9 +637,13 @@ namespace Tetragrama::Thumbnails
             }
 
             if (!entry.GraphRequest)
+            {
                 m_resource_manager->ForgetTextureDecode(entry.Texture);
+            }
             else if (m_previews)
+            {
                 m_previews->Forget(entry.Texture);
+            }
             if (entry.CurrentState == State::Discarded)
             {
                 ReleaseAndClear(entry);

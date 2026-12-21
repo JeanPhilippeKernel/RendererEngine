@@ -14,7 +14,9 @@ namespace ZEngine::Rendering::Renderers
     {
         ECS::SceneGridSettings value = {};
         if (!Scenes::ReadSceneGridRenderSnapshot(config, value))
+        {
             return false;
+        }
         GridPushConstantData push = {};
         // Log-space positive values survive GPU denormal flushing and avoid
         // overflowing reciprocal spacing/LOD intermediates for valid extremes.
@@ -67,7 +69,9 @@ namespace ZEngine::Rendering::Renderers
     bool GridPass::Register(Hardwares::VulkanDevicePtr, cstring, const RenderGraphFrameContext& context, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr)
     {
         if (!m_enabled || !builder || !context.RenderWidth || !context.RenderHeight)
+        {
             return false;
+        }
         builder->ReadTexture(RendererResourceName::FrameDepthRenderTargetName, "SceneDepth");
         builder->UpdateColorAttachment(RendererResourceName::FrameColorRenderTargetName, {.LoadOp = Specifications::LoadOperation::LOAD});
         return true;
@@ -76,12 +80,16 @@ namespace ZEngine::Rendering::Renderers
     void GridPass::Prepare(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr scene, RenderGraphResourceInspectorPtr inspector, RenderPasses::RenderPass* pass)
     {
         if (!m_enabled || !device || !scene || !inspector || !pass)
+        {
             return;
+        }
         auto*      gp    = static_cast<RenderPasses::GraphicPass*>(pass);
         const auto depth = inspector->GetRenderTarget(RendererResourceName::FrameDepthRenderTargetName);
         gp->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
         if (depth.Valid())
+        {
             gp->SetTexture("SceneDepth", depth);
+        }
         // texelFetch does not filter: reuse this sampler, never allocate one.
         gp->SetSampler("DepthSampler", device->GlobalLinearClampToEdgeSamplerImageInfo);
     }
@@ -89,10 +97,14 @@ namespace ZEngine::Rendering::Renderers
     void GridPass::Execute(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr inspector, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext* framebuffer, Hardwares::CommandBufferPtr command_buffer)
     {
         if (!m_enabled || !device || !scene || !pass || !command_buffer || !framebuffer || framebuffer->Handle == VK_NULL_HANDLE)
+        {
             return;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(gp, framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -100,10 +112,14 @@ namespace ZEngine::Rendering::Renderers
     bool GridPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr inspector, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr command_buffer)
     {
         if (!m_enabled || !device || !device->SwapchainPtr || !device->SwapchainPtr->CurrentFrame || !scene || !pass || !command_buffer || !inspector || !inspector->GetRenderTarget(RendererResourceName::FrameDepthRenderTargetName).Valid())
+        {
             return false;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!gp->GetRenderAreaWidth() || !gp->GetRenderAreaHeight())
+        {
             return false;
+        }
         command_buffer->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->BindPipeline(gp->Pipeline);

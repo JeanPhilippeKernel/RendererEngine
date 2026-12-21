@@ -29,7 +29,9 @@ namespace ZEngine::Core::VFS
         uuids::uuid operator[](uint32_t i) const
         {
             if (i < InlineCount)
+            {
                 return InlineStorage[i];
+            }
             return Overflow[i - InlineCount];
         }
 

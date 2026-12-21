@@ -121,22 +121,34 @@ namespace ZEngine::Core::Maths
     T atan2(T y, T x)
     {
         if (x > T(0))
+        {
             return atan(y / x);
+        }
         else if (x < T(0))
         {
             if (y >= T(0))
+            {
                 return atan(y / x) + PI<T>;
+            }
             else
+            {
                 return atan(y / x) - PI<T>;
+            }
         }
         else
         {
             if (y > T(0))
+            {
                 return HALF_PI<T>;
+            }
             else if (y < T(0))
+            {
                 return -HALF_PI<T>;
+            }
             else
+            {
                 return T(0);
+            }
         }
     }
 
@@ -144,10 +156,14 @@ namespace ZEngine::Core::Maths
     T acos(T x)
     {
         if (abs(x) > T(1))
+        {
             return T(0);
+        }
 
         if (x == T(0))
+        {
             return HALF_PI<T>;
+        }
 
         T sqrt_term = sqrt(T(1) - x * x);
         return atan2(sqrt_term, x);
@@ -169,14 +185,22 @@ namespace ZEngine::Core::Maths
     T asin(T x)
     {
         if (abs(x) > T(1))
+        {
             return T(0);
+        }
 
         if (x == T(1))
+        {
             return HALF_PI<T>;
+        }
         else if (x == T(-1))
+        {
             return -HALF_PI<T>;
+        }
         else if (x == T(0))
+        {
             return T(0);
+        }
 
         T sqrt_term = sqrt(T(1) - x * x);
         return atan2(x, sqrt_term);
@@ -204,9 +228,13 @@ namespace ZEngine::Core::Maths
         float diff = b - a;
         // Wrap to [-180, 180]
         while (diff > 180.0f)
+        {
             diff -= 360.0f;
+        }
         while (diff < -180.0f)
+        {
             diff += 360.0f;
+        }
         return a + diff * t;
     }
 

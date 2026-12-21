@@ -273,10 +273,14 @@ namespace ZEngine::Managers
     {
         std::lock_guard lock(m_mutex);
         if (!m_entries || token.Owner != this || !token.Serial || token.Slot >= m_capacity)
+        {
             return false;
+        }
         auto& entry = m_entries[token.Slot];
         if (entry.Serial != token.Serial || entry.Leases != 1 || entry.PhaseValue != Phase::Building)
+        {
             return false;
+        }
         entry.Cancelled.store(true, std::memory_order_release);
         return true;
     }
@@ -284,23 +288,33 @@ namespace ZEngine::Managers
     bool CookedCpuClosureCache::TryGetStatistics(Statistics* output)
     {
         if (!output)
+        {
             return false;
+        }
         std::unique_lock worker_lock(m_worker_mutex, std::try_to_lock);
         if (!worker_lock.owns_lock())
+        {
             return false;
+        }
         std::lock_guard lock(m_mutex);
         if (!m_entries || !m_pool)
+        {
             return false;
+        }
         Statistics result    = {};
         result.AssetVersions = m_pool->m_live;
         for (uint32_t i = 0; i < m_capacity; ++i)
         {
             const auto& entry = m_entries[i];
             if (entry.PhaseValue != Phase::Free)
+            {
                 ++result.Closures;
+            }
             result.Leases += entry.Leases;
             if (entry.PhaseValue == Phase::Retiring || entry.PhaseValue == Phase::Cleaning)
+            {
                 ++result.Retiring;
+            }
         }
         *output = result;
         return true;
@@ -333,7 +347,9 @@ namespace ZEngine::Managers
                     build            = entry.PhaseValue == Phase::Queued && entry.Leases && !entry.Cancelled.load(std::memory_order_acquire);
                     entry.PhaseValue = build ? Phase::Building : Phase::Cleaning;
                     if (build && entry.Leases == 1 && owner_cancelled && owner_cancelled->load(std::memory_order_acquire))
+                    {
                         entry.Cancelled.store(true, std::memory_order_release);
+                    }
                     break;
                 }
             }

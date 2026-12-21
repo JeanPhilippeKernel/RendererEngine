@@ -53,7 +53,9 @@ namespace ZEngine::Core::Memory
             for (const BudgetSlot& slot : slots)
             {
                 if (slot.SizeBytes > std::numeric_limits<uint64_t>::max() - total)
+                {
                     return std::numeric_limits<uint64_t>::max();
+                }
                 total += slot.SizeBytes;
             }
             return total;
@@ -74,7 +76,9 @@ namespace ZEngine::Core::Memory
 
         const uint64_t capacity = SumBudgetSlots(slots);
         if (capacity <= total_available_bytes)
+        {
             return true;
+        }
 
         // MemoryManager is initialized before the logger. Keep this diagnostic
         // allocation-free and send it directly to stderr as well as the assertion
@@ -83,11 +87,15 @@ namespace ZEngine::Core::Memory
         size_t     written          = 0;
         const auto append           = [&diagnostic, &written](const char* format, auto... args) {
             if (written >= sizeof(diagnostic) - 1)
+            {
                 return;
+            }
 
             const int result = std::snprintf(diagnostic + written, sizeof(diagnostic) - written, format, args...);
             if (result <= 0)
+            {
                 return;
+            }
 
             const size_t appended   = static_cast<size_t>(result);
             const size_t remaining  = sizeof(diagnostic) - written;
@@ -135,10 +143,14 @@ namespace ZEngine::Core::Memory
         // tests and callers that deliberately want one general-purpose arena.
         m_uses_independent_owners = config.TotalCapacity() > 0;
         if (!m_uses_independent_owners)
+        {
             MainArena.Initialize(buffer_size, m_page_size, "MainArena");
+        }
 
         if (Budget.Bootstrap.SizeBytes > 0)
+        {
             CreateBudgetedArena(Budget.Bootstrap, &BootstrapArena);
+        }
     }
 
     void MemoryManager::CreateBudgetedArena(const SubArenaConfig& config, ArenaAllocator* result)
