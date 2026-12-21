@@ -106,6 +106,11 @@ namespace ZEngine::Cook
         return VFS::VFSResult<void>::Ok();
     }
 
+    const CookCapturedFile* CookAssetDiscovery::Artifact(uint32_t node) const noexcept
+    {
+        return m_state == State::Complete && node < m_count ? &Asset(node).Artifact : nullptr;
+    }
+
     VFS::VFSResult<void> CookAssetDiscovery::ReadInput(uint32_t index, ICookAllocator& scratch, VFS::StrictMetaFileData* metadata, CookAssetInput* output) const
     {
         return m_state == State::Complete ? PrepareInput(index, scratch, metadata, output) : VFS::VFSResult<void>::Fail(VFS::VFSError::InvalidPath);

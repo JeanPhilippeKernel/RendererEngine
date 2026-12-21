@@ -56,6 +56,133 @@ below are relative to the repository root.
 Run a tool with `python3 tests/scene/<tool>.py --help`. Run the Python checks
 with `python3 -m unittest discover -s tests/scene/unit -v`.
 
+For gameplay host parity, configure with `-DZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS=ON`
+and build `GameplayParityRuntime`, `GameplayParityEditor`, and `SceneCookProcess`.
+Run `gameplay_host_parity.py --help` for the executable and asset paths. It
+compares one fixed step with two named Lua behaviors across both hosts, exercises editor
+Pause/Step/Stop across two successive Play worlds, and verifies that a third
+Play can Stop and release the VM after a Lua instruction-limit failure on Step.
+Each attached entity names a behavior and a `.zegameplay` manifest UUID. The
+manifest maps `sample.move` and `sample.drift` to Lua script UUIDs. The runner
+attaches both behaviors through the Inspector's session mutation path and
+checks that an undeclared binding is rejected before Play. The cooker validates the scene's
+named bindings and emits the manifest and exact `lua-source-v1` bytes without
+loading Lua. The runner also cooks a script whose top-level code would fail if
+executed, and checks that invalid bindings fail without publishing. Standalone
+runs after the authoring tree is deleted and rejects missing or digest-mismatched
+manifest and script objects. Neither host applies a partial transform update
+when a behavior faults during the step. This remains an opt-in prototype; it
+does not implement live reload.
+The world owns the VM: it compiles before publication, starts on the first
+admitted step, and closes on Stop or teardown. Fixture limits include 16 declarations,
+16 bound instances, 64 KiB per script, 256 KiB of Lua allocator bytes per VM,
+and 10,000 Lua instructions per protected call;
+these are prototype limits, not shipping budgets.
+The 256 KiB limit counts Lua-requested live bytes. Each VM uses an engine-owned
+slab sized at four times that limit plus 64 KiB for allocation metadata,
+fragmentation and reallocation overlap (1,088 KiB with the default limit).
+Arena page tracking and the separately owned world state add overhead; this
+slab capacity is not a measurement of process RSS.
+The VM and source-text arenas are independent owners, outside the memory
+manager's configured root budget. `LuaFixedBehavior::MemoryUsage` exposes
+the VM's live, peak, committed and reserved values for profiling integration.
+The regular editor supports opt-in Lua authoring and Play. The stock standalone
+runtime and `PlayLifecycleProcess` do not link Lua. Run
+`ctest -R '^GameplayLuaFixtureTests$'` for the Lua boundary checks.
+
+To play the same sample from source and from a cooked package, create an empty
+output directory and run:
+
+```sh
+python3 tests/scene/prepare_lua_movement_sample.py \
+  --project /path/to/SampleProject/project.json \
+  --cooker /path/to/SceneCookProcess --output /path/to/empty-output
+```
+
+The script copies `level01`, attaches `sample.move` to the player, adds a
+visible goal beacon and an authored camera, and cooks that exact scene. With
+`--game collect`, it instead attaches a player controller and three independent
+pickup behaviors. Both use the same editor, runtime, and `Scripts/build_game.py`
+export command. The script prints both direct launch commands.
+Set `ZENGINE_ASSET_ROOT` to the packaged engine assets before launching. In the
+editor, press **Play** and keep the pointer over the viewport. Use **Left/Right**
+to move toward the beacon. Reaching it freezes the player and shows “Goal
+reached — press R to retry.” **R** returns the player to the start and clears the
+win. The standalone sample accepts the same controls when focused. Release keys
+held before focus or Play and press them again. **Stop** restores the authored
+view with no gameplay HUD and leaves the authored player transform unchanged.
+In **Collect**, use **A/D** to visit all three pickups in any order. Each
+disappears when collected, the HUD shows progress, and **Space** restores the
+player and all pickups. The prototype moves a collected pickup under the
+floor; it does not need a native visibility or collision API.
+
+The goal and pickup samples use version 3 manifests. A declaration such as
+`"collect.pickup": {"script": "<pickup.lua asset UUID>", "entity_refs": ["player"]}`
+exposes a required `player` field on each pickup attachment. Its script returns
+`{ update }` and reads `tracked.player`; it never embeds the Player's scene UUID.
+Each behavior may declare up to four references to entities with Transforms in
+the same scene. The per-step signature is
+`update(dt, self, actions, tracked, bindings, settings)`: local position snapshots,
+scalar action values, user-facing action key labels, and numeric settings. Scripts may return
+`x, y, z, text`, or `nil, nil, nil, text` to leave their attachment unchanged.
+The status overlay displays the first nonempty script text in stable binding
+order (up to 63 printable ASCII bytes). Tracked positions are read-only, use
+each entity's local coordinates, and are from before any of that step's Lua
+writes. A missing tracked transform or invalid result faults the step without
+publishing partial position or status writes. Legacy manifests still support
+numeric tracked positions sourced from `{ update, tracked_uuid_1, ... }` and
+the displacement callback used by the lifecycle regression fixture.
+Neither API exposes ECS pointers or promises shipping API stability.
+
+Versions 2 and 3 of `gameplay.zegameplay` declare the action names the script reads.
+For example, `"sample.move_x": ["Left", "Right"]` exposes a held axis of −1 to
++1; `"sample.retry": "R"` is true only on the pressing step. Supported keys are
+`A`–`Z`, `Left`, `Right`, `Up`, `Down`, and `Space`, with up to 16 named actions.
+`actions` is a per-callback value snapshot, so modifying it cannot affect the
+engine or another script. Version 1 bindings still receive the original
+positional controls. Scripts using version 2 or 3 use the named table instead; the
+positional movement and reset values are neutral. The sample banner reads its
+key labels from the declared movement and retry actions.
+
+To produce a movable macOS folder from the prepared `project.json`, see
+[Build Game](../../Runtime/README.md#build-game-prototype-macos). The exported
+folder includes a `Play.command` launcher and does not need the source project.
+
+For interactive authoring, use the prepared disposable project or enable Lua
+gameplay in the Hub. In **Details → Lua Behavior → Author Gameplay**, enter a
+behavior name and select **Create Lua Behavior**. This writes a starter
+`Assets/Gameplay/behavior_<name>.lua`, creates the manifest if needed, and writes
+both UUID sidecars. An eligible selected entity without an attachment gets the
+new behavior; existing bindings are not replaced. Edit the starter script in a
+code editor. Use the same Inspector section to add entity references and save
+numeric parameters for the attached behavior, or to save project-wide input
+actions. Version 1 and 2 catalogs still load but are not rewritten by these controls.
+With `ZENGINE_ASSET_ROOT` set to the packaged engine assets, launch regular Obelisk
+(with editor Lua enabled, the default), or open the project from the Hub using
+the same build:
+
+```sh
+Obelisk --launchEditor 1 --projectConfigFile /path/to/project.json
+```
+
+Select an entity with a Transform, then choose a name in **Details → Lua
+Behavior**. For the pickup, select the pickup itself, choose `collect.pickup`,
+then drag the Player from the Outliner into its `player` field. Use **Clear**
+to remove a target, **Remove** to remove the attachment, or **Refresh** after
+changing the manifest or scripts on disk. Play and Build Game require all
+declared references to resolve to live entities with Transforms. The cooker
+checks the captured scene and manifest before publishing, without executing Lua.
+If an assigned entity is deleted,
+clear or reassign that field before saving; the scene rejects dangling UUIDs.
+Save writes the manifest UUID, behavior name, and named target UUIDs into the
+scene. The same `pickup.lua` can therefore be reused on multiple entities or
+in other scenes. A v3 behavior can also declare up to four bounded float settings
+in `number_params`, for example `"pickup_radius": {"default": 0.13, "min": 0.01, "max": 5}`.
+Edit the radius on one pickup and press Enter to store its override. **Reset**
+removes the override so the instance uses the manifest default again. Lua reads
+the resulting value as `settings.pickup_radius`. Attachment, reference and
+radius changes support undo/redo and affect the scene's saved state.
+
 For a macOS visible-window trace, use a copy of the project and a Debug runner:
 
 ```sh

@@ -1,5 +1,11 @@
 #pragma once
 #include <ZEngine/Managers/CookedAssetReader.h>
+#include <string_view>
+
+namespace ZEngine::Gameplay
+{
+    struct LuaBehaviorManifest;
+}
 
 namespace ZEngine::Managers
 {
@@ -72,6 +78,9 @@ namespace ZEngine::Managers
         [[nodiscard]] const Importers::ImageCodec::DecodedImage*             FindTexture(const Cook::CookAssetIdentity&) const noexcept;
         [[nodiscard]] const Importers::AssetCodec::EnvironmentMapFileHeader* FindEnvironment(const Cook::CookAssetIdentity&) const noexcept;
         [[nodiscard]] std::span<const uint8_t>                               EnvironmentObject(const Cook::CookAssetIdentity&) const noexcept;
+        [[nodiscard]] std::string_view                                       LuaSource(const uuids::uuid&) const noexcept;
+        [[nodiscard]] std::string_view                                       LuaBehaviorSource(const uuids::uuid& manifest, std::string_view behavior) const noexcept;
+        [[nodiscard]] const Gameplay::LuaBehaviorManifest*                   FindLuaManifest(const uuids::uuid&) const noexcept;
 
     private:
         friend class CookedCpuClosureCache;

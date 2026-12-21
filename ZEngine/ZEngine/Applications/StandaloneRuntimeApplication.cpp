@@ -7,6 +7,7 @@
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/Profiling/Profiling.h>
 #include <ZEngine/UI/ZUIContext.h>
+#include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <chrono>
 #include <fstream>
@@ -193,6 +194,24 @@ namespace ZEngine::Applications
         if (!engine || m_directory.empty() || m_scene.is_nil() || !engine->SceneSchemas || !engine->SceneDocumentWorkingBytes || engine->SceneDocumentWorkingBytes > std::numeric_limits<size_t>::max() - ECS::SceneStorageLease::MinimumBytes || !engine->SceneSchemas->FreezeForWorker(&m_scene_diagnostics) || m_cpu_allocator.Initialize(CpuBytes).Failed() || m_gpu_allocator.Initialize(GpuBytes).Failed() || !m_metadata.TryInit(&m_arena, MetadataBytes))
         {
             return Fail("cannot initialize bounded runtime services");
+        }
+        if (m_gameplay_overlay)
+        {
+            auto* ctx = RenderPipeline ? RenderPipeline->ZUICtx : nullptr;
+            if (!ctx)
+            {
+                return Fail("cannot initialize gameplay overlay context");
+            }
+            constexpr char     FontPath[]          = "/ZodiacEngine/Settings/Fonts/Inter/Inter-Regular.ttf";
+            constexpr uint32_t FirstPrintableAscii = 32;
+            constexpr uint32_t PrintableAsciiCount = 95;
+            auto               scratch             = ZGetScratch(&engine->UIContextArena);
+            ctx->Atlas                             = UI::ZUIFontAtlasBake(&ctx->PersistentArena, scratch.Arena, engine->Device, FontPath, 12.f, 14.f, 16.f, FirstPrintableAscii, PrintableAsciiCount);
+            ZReleaseScratch(scratch);
+            if (!ctx->Atlas)
+            {
+                return Fail("cannot initialize gameplay overlay font");
+            }
         }
         const Managers::CookedCpuAssetLimits limits = {.MaxAssets = 8192, .MaxObjectBytes = ObjectBytes, .MaxMeshWorkspaceBytes = ObjectBytes};
         if (!m_cache.Initialize(m_cpu_route, *engine->SceneSchemas, limits, 2, 32, 8192))
@@ -430,6 +449,13 @@ namespace ZEngine::Applications
             return;
         }
         auto* engine = Engine::GetContext();
+        if (engine->RuntimeServices && engine->RuntimeServices->Failed())
+        {
+            m_failed = true;
+            ZENGINE_CORE_ERROR("[CookedRuntime] Gameplay step failed for scene generation {}", engine->ScenePublication.Generation())
+            Engine::RequestClose();
+            return;
+        }
         if (engine->Device && engine->Device->IsDeviceLost.load(std::memory_order_acquire))
         {
             return Fail("device lost during runtime scene work");
@@ -1046,6 +1072,10 @@ namespace ZEngine::Applications
         image->EdgeSoftness         = 0.f;
         ZUIBoxSetColor(image, 1.f, 1.f, 1.f, texture.Valid() ? 1.f : 0.f);
         UI::ZUIEndColumn(ctx);
+        if (m_gameplay_overlay && m_host.Active())
+        {
+            m_gameplay_overlay(*ctx);
+        }
     }
 
     void StandaloneRuntimeApplication::OnClosing()
@@ -1250,9 +1280,24 @@ namespace ZEngine::Applications
 
     void StandaloneRuntimeApplication::OnPostRender() {}
 
+    void StandaloneRuntimeApplication::OnSimulationInput(EngineContext& engine)
+    {
+        if (!engine.RuntimeServices || !engine.RuntimeServices->IsActive(engine))
+        {
+            return;
+        }
+        if (!engine.InputManager || !ShouldSimulate())
+        {
+            engine.RuntimeServices->RevokeInput();
+            return;
+        }
+        engine.RuntimeServices->SampleInput(engine, engine.InputManager->GetCurrentFrame(), engine.InputManager->IsWindowFocused());
+    }
+
     bool StandaloneRuntimeApplication::ShouldSimulate() const
     {
-        return false;
+        const auto* engine = Engine::GetContext();
+        return !m_failed && m_host.Active() && engine && engine->RuntimeServices && engine->RuntimeServices->IsActive(*engine);
     }
 
 } // namespace ZEngine::Applications

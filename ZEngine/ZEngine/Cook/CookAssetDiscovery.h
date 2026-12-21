@@ -27,6 +27,7 @@ namespace ZEngine::Cook
         // sidecar into caller storage; no original input lookup/reopen. On failure
         // preserve both outputs. Input borrows metadata and this owner's captures.
         [[nodiscard]] Core::VFS::VFSResult<void> ReadInput(uint32_t node, ICookAllocator& scratch, Core::VFS::StrictMetaFileData*, CookAssetInput*) const;
+        [[nodiscard]] const CookCapturedFile*    Artifact(uint32_t node) const noexcept;
         void                                     Reset() noexcept;
         [[nodiscard]] uint32_t                   Count() const noexcept;
         // First capture cleanup failure retained by Reset.

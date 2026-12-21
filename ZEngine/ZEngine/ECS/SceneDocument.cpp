@@ -902,6 +902,56 @@ namespace ZEngine::ECS
         }
     }
 
+    bool SceneDocument::HasSupportedComponent(const uuids::uuid& uuid, cstring schema) const
+    {
+        if (!m_impl || !schema)
+        {
+            return false;
+        }
+        const auto  index     = SceneDocumentDetail::FindEntity(m_impl->Entities, uuid);
+        const auto* component = index < m_impl->Entities.size() ? SceneDocumentDetail::FindComponent(m_impl->Entities[index], schema) : nullptr;
+        return component && component->Supported;
+    }
+
+    std::string_view SceneDocument::EntityName(const uuids::uuid& uuid) const
+    {
+        if (!m_impl)
+        {
+            return {};
+        }
+        const auto  index     = SceneDocumentDetail::FindEntity(m_impl->Entities, uuid);
+        const auto* component = index < m_impl->Entities.size() ? SceneDocumentDetail::FindComponent(m_impl->Entities[index], "NameComponent") : nullptr;
+        return component && component->Supported ? FindSceneYAMLField(component->Payload, "value").Scalar() : std::string_view{};
+    }
+
+    bool SceneDocument::VisitComponentValues(const SceneComponentSchema& schema, ComponentValueVisitor visitor, void* context, SceneDiagnostics* diagnostics) const
+    {
+        if (!m_impl || m_impl->ReadOnly || !visitor || !schema.Key || !schema.Codecs.DecodeYAML)
+        {
+            return SceneDocumentDetail::Reject(diagnostics, "Scene value visitation requires a fully supported document and a codec.");
+        }
+        Core::Memory::WorkingMemoryCharge fixed = {};
+        if (!fixed.TryAcquire(m_impl->Tree.WorkingMemoryBudget(), SceneDocumentDetail::SceneFieldScratchWorkingBytes()))
+        {
+            return SceneDocumentDetail::Reject(diagnostics, "Scene value visitation exceeds its fixed field-memory budget.", SceneDiagnosticCode::LimitExceeded);
+        }
+        SceneDocumentDetail::SceneFieldScratch fields = {};
+        for (const auto& entity : m_impl->Entities)
+        {
+            const auto* component = SceneDocumentDetail::FindComponent(entity, schema.Key);
+            if (!component)
+            {
+                continue;
+            }
+            SceneValueWriter writer(fields);
+            if (!component->Supported || component->Version != schema.Version || !schema.Codecs.DecodeYAML(schema.Codecs.Context, component->Version, component->Payload, &writer, diagnostics) || !visitor(context, entity.UUID, writer.Value()))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool SceneDocument::EnumerateComponentReferences(ComponentTypeID type, const SceneComponentSchemaRegistry& schemas, SceneReferenceVisitorFn visitor, void* context, SceneDiagnostics* diagnostics) const
     {
         if (!m_impl || !visitor || !schemas.IsInitialized())

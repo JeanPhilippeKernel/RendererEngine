@@ -12,6 +12,7 @@
 #include <ZEngine/ECS/BinarySceneCodec.h>
 #include <ZEngine/ECS/BuiltInSceneComponentSchemas.h>
 #include <ZEngine/ECS/Components/CameraComponent.h>
+#include <ZEngine/ECS/Components/LuaBehaviorComponent.h>
 #include <ZEngine/ECS/Components/MaterialComponent.h>
 #include <ZEngine/ECS/Components/MeshComponent.h>
 #include <ZEngine/ECS/Components/NameComponent.h>
@@ -297,6 +298,10 @@ namespace ZEngine::Cook::Tests
                 ASSERT_TRUE(RegisterCookCustomSchema(Schemas, Options.CustomVersion, &SceneDiagnostics));
             }
             ASSERT_TRUE(ECS::RegisterBuiltInSceneComponentSchemas(Schemas, &SceneDiagnostics));
+            if (Options.Mode == "write-gameplay")
+            {
+                ASSERT_TRUE(ECS::RegisterLuaBehaviorSceneSchema(Schemas, &SceneDiagnostics));
+            }
             if (register_custom && !reverse)
             {
                 ASSERT_TRUE(RegisterCookCustomSchema(Schemas, Options.CustomVersion, &SceneDiagnostics));
@@ -379,8 +384,21 @@ namespace ZEngine::Cook::Tests
             });
             scene.AddComponent<ECS::Components::MeshComponent>(entity, {MeshUUID});
             scene.AddComponent<ECS::Components::MaterialComponent>(entity, {MaterialUUID});
+            if (Options.Mode == "write-gameplay")
+            {
+                const auto manifest = Identity("e0000000-0000-0000-0000-00000000000e");
+                const auto drift    = scene.CreateEntity();
+                scene.AddComponent<ECS::Components::UUIDComponent>(drift, {Identity("ffffffff-ffff-ffff-ffff-fffffffffff0")});
+                scene.AddComponent<ECS::Components::TransformComponent>(
+                    drift,
+                    {
+                    .Position = {4, 0, 0}
+                });
+                scene.AddComponent<ECS::Components::LuaBehaviorComponent>(entity, {manifest, {"sample.move"}});
+                scene.AddComponent<ECS::Components::LuaBehaviorComponent>(drift, {manifest, {"sample.drift"}});
+            }
             ECS::EntityID camera = {};
-            if ((Options.Mode == "write-camera" || Options.Mode == "write-blend-camera" || Options.Mode == "write-hierarchy-camera" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material"))
+            if ((Options.Mode == "write-gameplay" || Options.Mode == "write-camera" || Options.Mode == "write-blend-camera" || Options.Mode == "write-hierarchy-camera" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material"))
             {
                 camera = scene.CreateEntity();
                 scene.AddComponent<ECS::Components::UUIDComponent>(camera, {Identity("a0000000-0000-0000-0000-00000000000a")});
@@ -652,8 +670,8 @@ namespace ZEngine::Cook::Tests
             ASSERT_TRUE(initialized.Succeeded()) << "Frozen input root initialization failed (VFS " << static_cast<uint32_t>(initialized.Error()) << ").";
             CookFrozenInputSource source(owner);
             CookAdapterRegistry   adapters    = {};
-            const CookAdapterFns  functions[] = {CookEnvironmentAdapter(), CookMaterialAdapter(), CookMeshAdapter(), CookTextureAdapter()};
-            ASSERT_TRUE(adapters.Initialize(functions).Succeeded());
+            const CookAdapterFns  functions[] = {CookEnvironmentAdapter(), CookMaterialAdapter(), CookMeshAdapter(), CookTextureAdapter(), CookLuaScriptAdapter(), CookLuaGameplayManifestAdapter()};
+            ASSERT_TRUE(adapters.Initialize({functions, std::size(functions) - (Options.Mode == "write-gameplay" ? 0 : 2)}).Succeeded());
             const VFS::VFSPath     scenes[] = {Path(SceneFile), Path("/scenes/alternate.scene")};
             const SceneCookRequest request  = {
                 {scenes, (Options.Mode == "write-switch" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material") ? 2u : 1u},
@@ -715,10 +733,17 @@ namespace ZEngine::Cook::Tests
                 EXPECT_EQ(Diagnostics.Entries[0].Code, CookDiagnosticCode::OutputBusy);
                 return;
             }
+            if (cooked.Failed())
+            {
+                for (uint32_t i = 0; i < Diagnostics.Count; ++i)
+                {
+                    std::cerr << Diagnostics.Entries[i].Message << '\n';
+                }
+            }
             ASSERT_TRUE(cooked.Succeeded()) << "Cook failed (VFS " << static_cast<uint32_t>(cooked.Error()) << "; writes " << Faults.Writes << ", reads " << Faults.Reads << ", object renames " << Faults.ObjectRenames << ", manifest renames " << Faults.ManifestRenames << ").";
             EXPECT_EQ(result.SceneCount, (Options.Mode == "write-switch" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material") ? 2u : 1u);
-            EXPECT_EQ(result.AssetCount, Options.Mode == "write-switch-unique-material" ? 5u : 4u);
-            EXPECT_EQ(result.ObjectCount, Options.Mode == "write-switch-unique-material" ? 7u : (Options.Mode == "write-switch" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material") ? 6u : 5u);
+            EXPECT_EQ(result.AssetCount, Options.Mode == "write-gameplay" ? 7u : Options.Mode == "write-switch-unique-material" ? 5u : 4u);
+            EXPECT_EQ(result.ObjectCount, Options.Mode == "write-gameplay" ? 8u : Options.Mode == "write-switch-unique-material" ? 7u : (Options.Mode == "write-switch" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera") ? 6u : 5u);
             EXPECT_EQ(result.Published, published);
             EXPECT_LE(result.PeakWorkingBytes, Limits.MaxWorkingBytes);
             EXPECT_FALSE(Diagnostics.HasErrors());
@@ -1555,7 +1580,7 @@ namespace ZEngine::Cook::Tests
             }
             return;
         }
-        const bool create = Options.Mode == "write" || Options.Mode == "write-reverse" || Options.Mode == "write-blend" || Options.Mode == "write-hierarchy" || Options.Mode == "write-blend-camera" || Options.Mode == "write-hierarchy-camera" || Options.Mode == "write-switch" || Options.Mode == "write-camera" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material";
+        const bool create = Options.Mode == "write-gameplay" || Options.Mode == "write" || Options.Mode == "write-reverse" || Options.Mode == "write-blend" || Options.Mode == "write-hierarchy" || Options.Mode == "write-blend-camera" || Options.Mode == "write-hierarchy-camera" || Options.Mode == "write-switch" || Options.Mode == "write-camera" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material";
         if (Options.Mode == "snapshot-write")
         {
             bool ready     = false;
@@ -1615,7 +1640,8 @@ namespace ZEngine::Cook::Tests
     template <typename Character>
     int Run(int argc, Character** argv)
     {
-        if (argc == 5 && (std::filesystem::path(argv[1]) == "smoke-offline" || std::filesystem::path(argv[1]) == "smoke-stress"))
+        const auto project_mode = argc == 5 ? std::filesystem::path(argv[1]) : std::filesystem::path{};
+        if (project_mode == "smoke-offline" || project_mode == "smoke-stress" || project_mode == "smoke-gameplay" || project_mode == "cook-startup-gameplay")
         {
             const auto  budget_text = std::filesystem::path(argv[4]).generic_u8string();
             const auto* first       = reinterpret_cast<cstring>(budget_text.data());
@@ -1625,7 +1651,8 @@ namespace ZEngine::Cook::Tests
             {
                 return 2;
             }
-            return RunProjectSmoke(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]), budget, std::filesystem::path(argv[1]) == "smoke-stress" ? 65536u : UINT32_MAX);
+            const bool startup_only = project_mode == "cook-startup-gameplay";
+            return RunProjectSmoke(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]), budget, project_mode == "smoke-stress" ? 65536u : UINT32_MAX, startup_only || project_mode == "smoke-gameplay", startup_only);
         }
         const bool custom        = argc == 4 && std::filesystem::path(argv[1]) == "custom";
         const bool cross_version = argc == 4 && std::filesystem::path(argv[1]) == "cross-version";
@@ -1649,7 +1676,7 @@ namespace ZEngine::Cook::Tests
         disk_full_phase = !custom && (mode == "disk-full" || mode == "disk-full-manifest");
 #endif
         if (!custom_phase && !disk_full_phase && mode != "cross-version" && mode != "stress-fixture" && mode != "write" && mode != "write-reverse" && mode != "write-blend" && mode != "write-hierarchy" && mode != "write-blend-camera" && mode != "write-hierarchy-camera" && mode != "write-switch" && mode != "write-camera" && mode != "write-switch-camera" && mode != "write-switch-no-camera" && mode != "write-switch-unique-material" && mode != "repeat" && mode != "force" && mode != "recook" && mode != "changed" && mode != "read" && mode != "read-changed" &&
-            mode != "reject-missing" && mode != "reject-corrupt" && mode != "interrupt-before" && mode != "interrupt-after" && mode != "busy" && mode != "rebuild" && mode != "snapshot-read" && mode != "snapshot-write" && mode != "corrupt-texture")
+            mode != "write-gameplay" && mode != "reject-missing" && mode != "reject-corrupt" && mode != "interrupt-before" && mode != "interrupt-after" && mode != "busy" && mode != "rebuild" && mode != "snapshot-read" && mode != "snapshot-write" && mode != "corrupt-texture")
         {
             return 2;
         }

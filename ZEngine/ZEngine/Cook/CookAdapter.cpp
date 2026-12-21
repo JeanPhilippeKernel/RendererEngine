@@ -1,6 +1,7 @@
 #include <ZEngine/Cook/CookAdapter.h>
 #include <ZEngine/Cook/CookInputPath.h>
 #include <ZEngine/Cook/CookObject.h>
+#include <ZEngine/Gameplay/LuaBehaviorManifest.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Helpers/UTF8.h>
 #include <algorithm>
@@ -16,16 +17,18 @@ namespace ZEngine::Cook
     namespace
     {
         constexpr CookAssetFormat Formats[] = {
-            {CookAssetKind::EnvironmentMap,    "zenvmap-v2-le64",    "zenvmap", 1},
-            {      CookAssetKind::Material, "zematerial-v1-json", "zematerial", 1},
-            {          CookAssetKind::Mesh,     "zemesh-v1-le64",     "zemesh", 1},
-            {       CookAssetKind::Texture,          "image-png",        "png", 1},
-            {       CookAssetKind::Texture,         "image-jpeg",        "jpg", 1},
-            {       CookAssetKind::Texture,          "image-bmp",        "bmp", 1},
-            {       CookAssetKind::Texture,          "image-tga",        "tga", 1},
-            {       CookAssetKind::Texture,          "image-gif",        "gif", 1},
-            {       CookAssetKind::Texture,          "image-psd",        "psd", 1},
-            {       CookAssetKind::Texture,          "image-pic",        "pic", 1},
+            {  CookAssetKind::EnvironmentMap,      "zenvmap-v2-le64",    "zenvmap", 1},
+            {        CookAssetKind::Material,   "zematerial-v1-json", "zematerial", 1},
+            {            CookAssetKind::Mesh,       "zemesh-v1-le64",     "zemesh", 1},
+            {         CookAssetKind::Texture,            "image-png",        "png", 1},
+            {         CookAssetKind::Texture,           "image-jpeg",        "jpg", 1},
+            {         CookAssetKind::Texture,            "image-bmp",        "bmp", 1},
+            {         CookAssetKind::Texture,            "image-tga",        "tga", 1},
+            {         CookAssetKind::Texture,            "image-gif",        "gif", 1},
+            {         CookAssetKind::Texture,            "image-psd",        "psd", 1},
+            {         CookAssetKind::Texture,            "image-pic",        "pic", 1},
+            {       CookAssetKind::LuaScript,        "lua-source-v1",        "lua", 1},
+            {CookAssetKind::GameplayManifest, "lua-gameplay-v1-json", "zegameplay", 1},
         };
 
         Core::Containers::StringView CopyDependencyText(char*& cursor, Core::Containers::StringView text)
@@ -90,6 +93,10 @@ namespace ZEngine::Cook
         if (!slot.data())
         {
             return false;
+        }
+        if (parent == CookAssetKind::GameplayManifest)
+        {
+            return child == CookAssetKind::LuaScript && Gameplay::IsBehaviorName({slot.data(), slot.size()});
         }
         if (parent == CookAssetKind::Material)
         {
@@ -242,11 +249,12 @@ namespace ZEngine::Cook
 
     VFS::VFSResult<void> CookAdapterRegistry::Initialize(Core::Containers::ArrayView<const CookAdapterFns> entries)
     {
-        if (m_initialized || entries.size() != m_entries.size() || !entries.data())
+        constexpr size_t required_count = static_cast<size_t>(CookAssetKind::Texture);
+        if (m_initialized || entries.size() < required_count || entries.size() > m_entries.size() || !entries.data())
         {
             return VFS::VFSResult<void>::Fail(VFS::VFSError::InvalidPath);
         }
-        Core::Containers::FixedArray<CookAdapterFns, 4> pending = {};
+        decltype(m_entries) pending = {};
         for (const auto& entry : entries)
         {
             if (!CookAssetKindKey(entry.Kind) || !entry.Revision || !entry.Inspect || !entry.Encode)
@@ -260,7 +268,15 @@ namespace ZEngine::Cook
             }
             pending[index] = entry;
         }
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            if (pending[i].Kind == CookAssetKind::Unknown)
+            {
+                return VFS::VFSResult<void>::Fail(VFS::VFSError::InvalidPath);
+            }
+        }
         m_entries     = pending;
+        m_count       = entries.size();
         m_initialized = true;
         return VFS::VFSResult<void>::Ok();
     }
@@ -268,7 +284,7 @@ namespace ZEngine::Cook
     const CookAdapterFns* CookAdapterRegistry::Find(CookAssetKind kind) const noexcept
     {
         const auto value = static_cast<size_t>(kind);
-        return m_initialized && value && value <= m_entries.size() ? &m_entries[value - 1] : nullptr;
+        return value && value <= m_count ? &m_entries[value - 1] : nullptr;
     }
 
     VFS::VFSResult<void> ResolveCookDependency(CookInputLease& lease, const CookDependency& dependency, CookAssetCatalogEntry* output, CookDiagnostics* diagnostics)

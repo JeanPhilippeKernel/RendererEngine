@@ -7,8 +7,10 @@
 #include <ZEngine/Cook/CookVFSWorkingMemory.h>
 #include <ZEngine/Cook/SceneCooker.h>
 #include <ZEngine/ECS/SceneCompatibility.h>
+#include <ZEngine/Gameplay/LuaWorldBindings.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <algorithm>
+#include <cstdio>
 #include <new>
 #include <type_traits>
 
@@ -268,6 +270,11 @@ namespace ZEngine::Cook
                 {
                     return status;
                 }
+                status = ValidateGameplay();
+                if (status.Failed())
+                {
+                    return status;
+                }
 
                 // The same small index workspace serves schema hashing and final
                 // manifest sorting. No allocation for either when <= 32 words.
@@ -474,6 +481,158 @@ namespace ZEngine::Cook
                     return VFS::VFSResult<void>::Fail(VFS::VFSError::Unsupported);
                 }
                 return adapter->Encode(adapter->Context, run.m_asset_input, {resolved, edges.size()}, run.m_request->Target, sink, *run.m_allocator, run.m_diagnostics);
+            }
+
+            // Check even when the publication would reuse every existing object.
+            // Only scenes with a gameplay root are reparsed; all reads use sealed captures.
+            VFS::VFSResult<void> ValidateGameplay()
+            {
+                for (uint32_t scene_index = 0; scene_index < m_graph.SceneCount(); ++scene_index)
+                {
+                    uint32_t manifest_node = CookGraphInvalidIndex;
+                    for (const auto root : m_graph.SceneRoots(scene_index))
+                    {
+                        if (m_graph.Node(root)->Identity.Kind == CookAssetKind::GameplayManifest)
+                        {
+                            if (manifest_node != CookGraphInvalidIndex && manifest_node != root)
+                            {
+                                return RunFailure(m_diagnostics, m_stage, VFS::VFSError::Corrupted, "A scene can bind only one gameplay manifest.", CookDiagnosticCode::InvalidScene);
+                            }
+                            manifest_node = root;
+                        }
+                    }
+                    if (manifest_node != CookGraphInvalidIndex)
+                    {
+                        const auto status = ValidateGameplayScene(scene_index, manifest_node);
+                        if (status.Failed())
+                        {
+                            return status;
+                        }
+                    }
+                }
+                return VFS::VFSResult<void>::Ok();
+            }
+
+            VFS::VFSResult<void> ValidateGameplayScene(uint32_t scene_index, uint32_t manifest_node)
+            {
+                using LuaBehavior = ECS::Components::LuaBehaviorComponent;
+                struct Validation
+                {
+                    Gameplay::LuaBehaviorManifest Manifest    = {};
+                    const ECS::SceneDocument*     Document    = nullptr;
+                    const CookGraphScene*         Scene       = nullptr;
+                    CookDiagnostics*              Diagnostics = nullptr;
+                    CookAssetIdentity             Asset       = {};
+                    uint32_t                      Count       = 0;
+                    bool                          Rejected    = false;
+                };
+                CookMemoryCharge fixed   = {};
+                const auto       charged = m_allocator->TryCharge(sizeof(Validation) + sizeof(Gameplay::LuaBehaviorManifest) + sizeof(Core::Serialization::JSONReader) + sizeof(CookSceneInput) + sizeof(ECS::SceneDiagnostics) + 2 * sizeof(LuaBehavior) + sizeof(Gameplay::LuaReferenceUUIDs) + sizeof(Gameplay::LuaNumberValues) + sizeof(fixed) + 512, CookMemoryCategory::Codecs, &fixed);
+                if (charged.Failed())
+                {
+                    return charged;
+                }
+                Validation  state    = {};
+                const auto* artifact = m_assets.Artifact(manifest_node);
+                if (!artifact || !artifact->Size() || artifact->Size() > Gameplay::MaxLuaManifestBytes)
+                {
+                    return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
+                }
+                {
+                    const auto    count     = static_cast<size_t>(artifact->Size());
+                    CookWorkspace workspace = {};
+                    const auto    reserved  = workspace.Initialize(*m_allocator, count, CookMemoryCategory::Codecs);
+                    if (reserved.Failed())
+                    {
+                        return reserved;
+                    }
+                    auto*      bytes = static_cast<uint8_t*>(workspace.Arena()->AllocateNoZero(count, 1));
+                    const auto read  = ReadCookCapturedRange(*artifact, 0, {bytes, count});
+                    if (read.Failed())
+                    {
+                        return read;
+                    }
+                    if (!Gameplay::ParseLuaBehaviorManifest({bytes, count}, state.Manifest))
+                    {
+                        return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
+                    }
+                }
+                CookSceneInput input  = {};
+                auto           status = m_scenes.InputInto(scene_index, &input);
+                if (status.Failed())
+                {
+                    return status;
+                }
+                ECS::SceneDocument document = {};
+                status                      = m_codec.Read(input, &document, m_diagnostics, m_stage);
+                if (status.Failed())
+                {
+                    return status;
+                }
+                const auto* schema            = m_codec.Schemas().FindByRuntimeType(ECS::ComponentTypeOf<LuaBehavior>());
+                state.Document                = &document;
+                state.Scene                   = m_graph.Scene(scene_index);
+                state.Diagnostics             = m_diagnostics;
+                state.Asset                   = m_graph.Node(manifest_node)->Identity;
+                ECS::SceneDiagnostics details = {};
+                const auto            visit   = [](void* context, const uuids::uuid& uuid, const ECS::SceneValue& value) {
+                    auto&       state   = *static_cast<Validation*>(context);
+                    LuaBehavior binding = {};
+                    const auto  reject  = [&](cstring field, cstring reason) {
+                        state.Rejected = true;
+                        if (auto* entry = state.Diagnostics->Emplace(CookStage::Discover, CookDiagnosticCode::InvalidScene, VFS::VFSError::Corrupted))
+                        {
+                            entry->Source     = state.Scene->Source;
+                            entry->SceneUUID  = state.Scene->UUID;
+                            entry->EntityUUID = uuid;
+                            entry->Asset      = state.Asset;
+                            (void) entry->SetKeys("LuaBehaviorComponent", field);
+                            const auto name = state.Document->EntityName(uuid);
+                            const auto size = static_cast<int>(std::min<size_t>(name.size(), 75));
+                            std::snprintf(entry->Message, sizeof(entry->Message), "%.*s%s%s.%s: %s", size, name.empty() ? "" : name.data(), name.empty() ? "" : " -> ", binding.Behavior.data(), field, reason);
+                        }
+                        return false;
+                    };
+                    if (!ECS::ReadLuaBehaviorValue(value, binding) || binding.ManifestUUID != state.Asset.UUID)
+                    {
+                        return reject("manifest_uuid", "invalid gameplay binding");
+                    }
+                    if (++state.Count > Gameplay::MaxLuaInstances || !state.Document->HasSupportedComponent(uuid, "TransformComponent"))
+                    {
+                        return reject("behavior", "Lua requires a Transform on each attachment and at most 16 attachments per scene");
+                    }
+                    const auto* declaration = state.Manifest.Find(binding.Behavior.data());
+                    if (!declaration)
+                    {
+                        return reject("behavior", "behavior is not declared in the manifest");
+                    }
+                    const auto validate_targets = [&](const Gameplay::LuaReferenceUUIDs& identities, const Gameplay::LuaEntityReferenceSchema& schema, cstring& field) -> cstring {
+                        for (size_t i = 0; i < schema.Count; ++i)
+                        {
+                            if (!state.Document->HasSupportedComponent(identities[i], "TransformComponent"))
+                            {
+                                field = schema.Names[i].data();
+                                return "target is missing or has no Transform";
+                            }
+                        }
+                        return nullptr;
+                    };
+                    cstring field = nullptr;
+                    if (const auto* error = Gameplay::ValidateLuaBindingParameters(binding, *declaration, validate_targets, Gameplay::LuaTargetValidationOrder::AfterNumbers, field))
+                    {
+                        return reject(field, error);
+                    }
+                    return true;
+                };
+                if (schema && document.VisitComponentValues(*schema, visit, &state, &details))
+                {
+                    return VFS::VFSResult<void>::Ok();
+                }
+                if (!state.Rejected)
+                {
+                    return RunFailure(m_diagnostics, m_stage, VFS::VFSError::Corrupted, "Could not inspect scene gameplay bindings.", CookDiagnosticCode::InvalidScene);
+                }
+                return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
             }
 
             static VFS::VFSResult<void> ProduceScene(void* state, ICookByteSink& sink)

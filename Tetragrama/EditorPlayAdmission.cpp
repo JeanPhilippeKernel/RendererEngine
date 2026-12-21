@@ -2,6 +2,7 @@
 #include <ZEngine/ECS/ActorManager.h>
 #include <ZEngine/ECS/Components/CameraComponent.h>
 #include <ZEngine/ECS/Components/LightComponent.h>
+#include <ZEngine/ECS/Components/LuaBehaviorComponent.h>
 #include <ZEngine/ECS/Components/MaterialComponent.h>
 #include <ZEngine/ECS/Components/MeshComponent.h>
 #include <ZEngine/ECS/Components/NameComponent.h>
@@ -24,6 +25,7 @@ using ZEngine::ECS::WorldCommands;
 using ZEngine::ECS::WorldTick;
 using ZEngine::ECS::Components::CameraComponent;
 using ZEngine::ECS::Components::LightComponent;
+using ZEngine::ECS::Components::LuaBehaviorComponent;
 using ZEngine::ECS::Components::MaterialComponent;
 using ZEngine::ECS::Components::MeshComponent;
 using ZEngine::ECS::Components::NameComponent;
@@ -39,7 +41,7 @@ namespace Tetragrama
     {
         PlaySceneCapabilities capabilities = {};
         ArchetypeMask         known        = 0;
-        const ComponentTypeID types[]      = {ComponentTypeOf<UUIDComponent>(), ComponentTypeOf<NameComponent>(), ComponentTypeOf<ParentComponent>(), ComponentTypeOf<TransformComponent>(), ComponentTypeOf<MeshComponent>(), ComponentTypeOf<MaterialComponent>(), ComponentTypeOf<LightComponent>(), ComponentTypeOf<CameraComponent>(), ComponentTypeOf<RigidBodyComponent>()};
+        const ComponentTypeID types[]      = {ComponentTypeOf<UUIDComponent>(), ComponentTypeOf<NameComponent>(), ComponentTypeOf<ParentComponent>(), ComponentTypeOf<TransformComponent>(), ComponentTypeOf<MeshComponent>(), ComponentTypeOf<MaterialComponent>(), ComponentTypeOf<LightComponent>(), ComponentTypeOf<CameraComponent>(), ComponentTypeOf<RigidBodyComponent>(), ComponentTypeOf<LuaBehaviorComponent>()};
         for (const auto type : types)
         {
             if (type < ARCHETYPE_MASK_CAPACITY)
@@ -48,6 +50,7 @@ namespace Tetragrama
             }
         }
         scene.ForEachEntity([&](EntityID entity) {
+            capabilities.HasLuaAttachment = capabilities.HasLuaAttachment || scene.HasComponent<LuaBehaviorComponent>(entity);
             if (scene.HasComponent<RigidBodyComponent>(entity))
             {
                 ++capabilities.RigidBodyCount;
@@ -69,12 +72,16 @@ namespace Tetragrama
     {
         EditorPlayAdmissionReport report = {};
         report.RequiredServices          = PlayBit(PlayService::Gameplay);
-        report.ActorCount                = actors.Count();
-        report.EditorProxyCount          = actors.EditorProxyCount();
-        report.SystemCount               = tick.SystemCount();
-        report.RigidBodyCount            = capabilities.RigidBodyCount;
-        report.MaterialOverrideCount     = capabilities.MaterialOverrideCount;
-        report.UnclassifiedEntityCount   = capabilities.UnclassifiedEntityCount;
+        if (capabilities.HasLuaAttachment)
+        {
+            report.RequiredServices |= PlayBit(PlayService::LuaBehavior);
+        }
+        report.ActorCount              = actors.Count();
+        report.EditorProxyCount        = actors.EditorProxyCount();
+        report.SystemCount             = tick.SystemCount();
+        report.RigidBodyCount          = capabilities.RigidBodyCount;
+        report.MaterialOverrideCount   = capabilities.MaterialOverrideCount;
+        report.UnclassifiedEntityCount = capabilities.UnclassifiedEntityCount;
         if (report.ActorCount != report.EditorProxyCount)
         {
             report.RequiredServices |= PlayBit(PlayService::ActorRestoration);

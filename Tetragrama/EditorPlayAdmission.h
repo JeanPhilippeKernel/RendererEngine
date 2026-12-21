@@ -20,6 +20,7 @@ namespace Tetragrama
         Physics                = 1u << 2,
         UnclassifiedComponents = 1u << 3,
         MaterialOverrides      = 1u << 4,
+        LuaBehavior            = 1u << 5,
     };
     enum class PlayReservation : uint32_t
     {
@@ -95,6 +96,7 @@ namespace Tetragrama
         uint32_t RigidBodyCount          = 0;
         uint32_t MaterialOverrideCount   = 0;
         uint32_t UnclassifiedEntityCount = 0;
+        bool     HasLuaAttachment        = false;
     };
 
     /// Inspects only the live authoring world. Unknown component types are

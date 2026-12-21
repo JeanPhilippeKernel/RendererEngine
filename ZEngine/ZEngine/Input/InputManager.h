@@ -9,12 +9,16 @@ namespace ZEngine::Input
 {
     struct InputManager
     {
-        void                    Initialize(Core::Memory::ArenaAllocator* arena, uint32_t max_actions = kMaxActions);
-        void                    Dispose();
+        void                   Initialize(Core::Memory::ArenaAllocator* arena, uint32_t max_actions = kMaxActions);
+        void                   Dispose();
 
         // Registration — call before first Poll.
         // Returns slot index [0, max_actions). Asserts if capacity exceeded.
-        [[nodiscard]] uint32_t  RegisterAction(const char* name, InputActionType type);
+        [[nodiscard]] uint32_t RegisterAction(const char* name, InputActionType type);
+        [[nodiscard]] bool     CanRegisterActions(uint32_t count) const noexcept
+        {
+            return m_actions && count <= m_max_actions - m_action_count;
+        }
 
         // Binding — may be called at any time; takes effect on next Poll.
         void                    BindKey(uint32_t slot, int glfw_key, float scale = 1.0f);

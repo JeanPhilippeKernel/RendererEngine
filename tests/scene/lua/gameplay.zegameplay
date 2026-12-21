@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "actions": {
+    "sample.move_x": ["Left", "Right"],
+    "sample.retry": "R"
+  },
+  "behaviors": {
+    "sample.move": "c0000000-0000-0000-0000-00000000000c",
+    "sample.drift": "d0000000-0000-0000-0000-00000000000d"
+  }
+}

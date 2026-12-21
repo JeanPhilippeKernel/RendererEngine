@@ -52,6 +52,14 @@ namespace ZEngine::Cook
         CookAssetKind AssetKind(const VFS::VFSRelativePath& path)
         {
             const auto extension = Extension(path);
+            if (ExtensionEquals(extension, ".lua"))
+            {
+                return CookAssetKind::LuaScript;
+            }
+            if (ExtensionEquals(extension, ".zegameplay"))
+            {
+                return CookAssetKind::GameplayManifest;
+            }
             if (ExtensionEquals(extension, ".zemesh"))
             {
                 return CookAssetKind::Mesh;

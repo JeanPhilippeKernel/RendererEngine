@@ -59,6 +59,8 @@ list( APPEND CMAKE_INSTALL_RPATH ${CMAKE_INSTALL_PREFIX}/lib )
 # Enable CMake's CTest Functionality
 #
 include(CTest)
+option(ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS "Register editor-free runtime Vulkan smoke tests" OFF)
+option(ZENGINE_ENABLE_EDITOR_LUA "Build opt-in Lua gameplay support into the editor" ON)
 
 # Setup Dependencies
 #
@@ -71,6 +73,14 @@ add_subdirectory (Resources)
 # Core engine lib is here
 #
 add_subdirectory (ZEngine)
+
+if((ZENGINE_BUILD_EDITOR AND ZENGINE_ENABLE_EDITOR_LUA) OR (BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS))
+    include(Scripts/CMake/LuaGameplay.cmake)
+endif()
+
+if(BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS)
+    add_subdirectory(tests/scene/lua)
+endif()
 
 # Runtime has no editor dependency.
 add_subdirectory (Runtime)

@@ -93,23 +93,28 @@ namespace ZEngine::ECS
         [[nodiscard]] const SceneDocumentSettingsView* Settings() const;
         [[nodiscard]] uint32_t                         EntityCount() const;
         [[nodiscard]] bool                             ReadOnly() const;
+        using ComponentValueVisitor = bool (*)(void*, const uuids::uuid&, const SceneValue&);
+        // Call-borrowed semantic values, decoded without constructing an ECS world.
+        [[nodiscard]] bool                       VisitComponentValues(const SceneComponentSchema&, ComponentValueVisitor, void*, SceneDiagnostics*) const;
+        [[nodiscard]] bool                       HasSupportedComponent(const uuids::uuid&, cstring schema) const;
+        [[nodiscard]] std::string_view           EntityName(const uuids::uuid&) const;
         /// Visits immutable semantic references for one supported runtime component
         /// kind without creating an ECS world. Visitor false stops/fails the walk.
         /// No payload/registry pointers are retained; scratch is fixed-size.
-        [[nodiscard]] bool                             EnumerateComponentReferences(ComponentTypeID type, const SceneComponentSchemaRegistry& schemas, SceneReferenceVisitorFn visitor, void* context, SceneDiagnostics* diagnostics) const;
+        [[nodiscard]] bool                       EnumerateComponentReferences(ComponentTypeID type, const SceneComponentSchemaRegistry& schemas, SceneReferenceVisitorFn visitor, void* context, SceneDiagnostics* diagnostics) const;
         /// Visits every supported component reference and scene-owned settings,
         /// including retained inactive sky environments. Requires a writable-format
         /// document (no unknown/newer schemas). Occurrences are call-borrowed;
         /// fixed scratch is reused and false immediately terminates the walk.
-        [[nodiscard]] bool                             EnumerateReferences(const SceneComponentSchemaRegistry& schemas, SceneReferenceOccurrenceVisitorFn visitor, void* context, SceneDiagnostics* diagnostics) const;
-        [[nodiscard]] bool                             Emit(std::string* out, SceneDiagnostics* diagnostics) const;
-        [[nodiscard]] Core::VFS::VFSResult<void>       Save(Core::VFS::IVFSContext& vfs, const Core::VFS::VFSPath& path, SceneDiagnostics* diagnostics) const;
+        [[nodiscard]] bool                       EnumerateReferences(const SceneComponentSchemaRegistry& schemas, SceneReferenceOccurrenceVisitorFn visitor, void* context, SceneDiagnostics* diagnostics) const;
+        [[nodiscard]] bool                       Emit(std::string* out, SceneDiagnostics* diagnostics) const;
+        [[nodiscard]] Core::VFS::VFSResult<void> Save(Core::VFS::IVFSContext& vfs, const Core::VFS::VFSPath& path, SceneDiagnostics* diagnostics) const;
 
         /// Only accepts an empty, initialized, unpublished candidate. The scene owner must discard
         /// it on failure and rebuild render/actor bindings before publishing it to any consumer.
         /// Entity resolver IDs are included in the candidate arena budget and retained
         /// until that arena is reset; reconstruction creates no separate scratch arena.
-        [[nodiscard]] bool                             PopulateCandidate(Scene& candidate, const SceneComponentSchemaRegistry& schemas, SceneDiagnostics* diagnostics) const;
+        [[nodiscard]] bool                       PopulateCandidate(Scene& candidate, const SceneComponentSchemaRegistry& schemas, SceneDiagnostics* diagnostics) const;
 
     private:
         friend class BinarySceneCodec;

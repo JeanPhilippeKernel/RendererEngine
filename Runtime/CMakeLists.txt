@@ -32,9 +32,15 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/RuntimeCli.cmake")
 endif()
 
-option(ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS "Register editor-free runtime Vulkan smoke tests" OFF)
 if(BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    # Use the actual runtime entry point and asset layout, without putting the
+    # gameplay probe or its callback into the stock executable.
+    add_executable(GameplayParityRuntime EXCLUDE_FROM_ALL EntryPoint.cpp)
+    target_link_libraries(GameplayParityRuntime PRIVATE zEngineLib CLI11::CLI11 ze_gameplay_fixture_lua)
+    target_compile_definitions(GameplayParityRuntime PRIVATE NOMINMAX UNICODE _UNICODE ZENGINE_GAMEPLAY_PARITY_FIXTURE)
+    set_target_properties(GameplayParityRuntime PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_runtime_output_dir}")
+    add_dependencies(GameplayParityRuntime ZEngineRuntimeAssets)
     add_test(NAME RuntimeDesktop.CookedStartupAndFailures
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/scene/cooked_scene_smoke.py"
             --cooker "$<TARGET_FILE:SceneCookProcess>" --obelisk "$<TARGET_FILE:ZEngineRuntime>"

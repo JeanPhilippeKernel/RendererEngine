@@ -413,8 +413,9 @@ namespace ZEngine::Managers
             Core::Containers::ArrayView<const Cook::CookAssetIdentity> Roots     = {};
             uint8_t*                                                   Seen      = nullptr;
             const std::atomic<bool>*                                   Cancelled = nullptr;
+            const CookedPackageSnapshot*                               Package   = nullptr;
             VFS::VFSError                                              Error     = VFS::VFSError::OK;
-        } state          = {roots, static_cast<uint8_t*>(seen.Data()), cancelled};
+        } state          = {roots, static_cast<uint8_t*>(seen.Data()), cancelled, this};
         const auto visit = [](void* context, const ECS::SceneReferenceOccurrence& occurrence) {
             auto& state = *static_cast<VisitorState*>(context);
             if (IsCancelled(state.Cancelled))
@@ -453,6 +454,15 @@ namespace ZEngine::Managers
             {
                 state.Error = VFS::VFSError::Corrupted;
                 return false;
+            }
+            if (reference.RequiredDependencySlot.size())
+            {
+                const auto deps = state.Package->Dependencies(identity);
+                if (deps.empty() || std::none_of(deps.begin(), deps.end(), [&](const auto& dep) { return dep.Slot == reference.RequiredDependencySlot; }))
+                {
+                    state.Error = VFS::VFSError::Corrupted;
+                    return false;
+                }
             }
             state.Seen[static_cast<size_t>(root - state.Roots.begin())] = 1;
             return true;

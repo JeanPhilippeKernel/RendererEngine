@@ -8,6 +8,20 @@
 
 namespace ZEngine::Applications
 {
+    Gameplay::ScheduleInstallResult GameApplication::ConfigureGameplay(std::span<const Gameplay::FixedPhaseDefinition> phases, uint32_t max_commands, ECS::RuntimeWorldBehavior behavior, GameplaySchemaRegistrar schemas) noexcept
+    {
+        if (m_gameplay_configuration_closed)
+        {
+            return Gameplay::ScheduleInstallResult::CatalogUnavailable;
+        }
+        const auto installed = Gameplay::InstallFixedSchedule(m_gameplay_systems, phases, max_commands, behavior);
+        if (installed == Gameplay::ScheduleInstallResult::Installed)
+        {
+            m_gameplay_schemas = schemas;
+        }
+        return installed;
+    }
+
     void GameApplication::Initialize(Core::Memory::MemoryManager* memory)
     {
         Memory = memory;
@@ -15,9 +29,19 @@ namespace ZEngine::Applications
         State  = ZPushStructCtor<ApplicationState>(&Memory->BootstrapArena);
 
         OnInitializing();
+        m_gameplay_configuration_closed = true;
         OverrideWindowConfiguration();
 
         Engine::Initialize(Memory, &WindowCfg, this);
+        if (m_gameplay_systems.Sealed())
+        {
+            auto&      engine            = *Engine::GetContext();
+            const bool schemas_installed = !m_gameplay_schemas || m_gameplay_schemas(*engine.SceneSchemas, nullptr);
+            ZENGINE_VALIDATE_ASSERT(schemas_installed, "The project gameplay scene schemas must be valid before the runtime catalog is published")
+            const bool installed = schemas_installed && engine.RuntimeSystems.Seal(m_gameplay_systems.Systems(), m_gameplay_systems.MaxCommands(), m_gameplay_systems.Behavior());
+            ZENGINE_VALIDATE_ASSERT(installed, "The engine must start with an empty runtime system catalog")
+            (void) installed;
+        }
 
         if (VFSBackend)
         {

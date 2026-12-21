@@ -13,11 +13,13 @@ namespace ZEngine::Cook
 
     enum class CookAssetKind : uint8_t
     {
-        Unknown        = 0,
-        EnvironmentMap = 1,
-        Material       = 2,
-        Mesh           = 3,
-        Texture        = 4,
+        Unknown          = 0,
+        EnvironmentMap   = 1,
+        Material         = 2,
+        Mesh             = 3,
+        Texture          = 4,
+        LuaScript        = 5,
+        GameplayManifest = 6,
     };
 
     [[nodiscard]] cstring       CookTargetKey(CookTarget target) noexcept;

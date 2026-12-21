@@ -11,6 +11,7 @@
 #include <ZEngine/Core/VFS/VFSDiskBackend.h>
 #include <ZEngine/ECS/BinarySceneCodec.h>
 #include <ZEngine/ECS/BuiltInSceneComponentSchemas.h>
+#include <ZEngine/ECS/Components/LuaBehaviorComponent.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -58,7 +59,7 @@ namespace ZEngine::Cook::Tests
             return VFS::VFSRelativePath::Parse(relative);
         }
 
-        bool ReadProject(const std::filesystem::path& file, ProjectInputs& output)
+        bool ReadProject(const std::filesystem::path& file, ProjectInputs& output, bool startup_only)
         {
             // Project configuration is harness setup, not a cooker input/API.
             // Bound it before parsing; all cooking uses the shared core APIs.
@@ -129,6 +130,10 @@ namespace ZEngine::Cook::Tests
             }
             for (const auto& scene : config.at("sceneList"))
             {
+                if (startup_only && !scene.value("isDefault", false))
+                {
+                    continue;
+                }
                 auto       name = scene.at("name").get<std::string>();
                 const auto leaf = VFS::VFSRelativePath::Parse(name.data(), name.size());
                 if (leaf.Failed() || leaf.Value().ComponentCount() != 1)
@@ -148,7 +153,7 @@ namespace ZEngine::Cook::Tests
                 }
                 output.Scenes[output.SceneCount++] = path.Value();
             }
-            return true;
+            return !startup_only || output.SceneCount == 1;
         }
 
         bool Contains(const std::filesystem::path& parent, const std::filesystem::path& child)
@@ -282,7 +287,7 @@ namespace ZEngine::Cook::Tests
         }
     } // namespace
 
-    int RunProjectSmoke(const std::filesystem::path& project, const std::filesystem::path& workspace, uint64_t maximum_working_bytes, uint32_t expected_entities)
+    int RunProjectSmoke(const std::filesystem::path& project, const std::filesystem::path& workspace, uint64_t maximum_working_bytes, uint32_t expected_entities, bool enable_lua_content, bool startup_only)
     {
         try
         {
@@ -299,9 +304,13 @@ namespace ZEngine::Cook::Tests
                 return 2;
             }
             ProjectInputs inputs = {};
-            if (!ReadProject(config, inputs))
+            if (!ReadProject(config, inputs, startup_only))
             {
-                std::cerr << "Unsupported smoke project configuration (workingSpace '.', bounded sceneList and one common asset tree required).\n";
+                std::cerr << "Unsupported project configuration (workingSpace '.', bounded sceneList and one common asset tree required).\n";
+                if (startup_only)
+                {
+                    std::cerr << "Build Game requires exactly one scene with isDefault set to true.\n";
+                }
                 return 2;
             }
             CookPageAllocator heap           = {};
@@ -367,14 +376,14 @@ namespace ZEngine::Cook::Tests
             schemas.Initialize(&memory.MainArena);
             CookDiagnostics       diagnostics       = {};
             ECS::SceneDiagnostics scene_diagnostics = {};
-            if (!ECS::RegisterBuiltInSceneComponentSchemas(schemas, &scene_diagnostics))
+            if (!ECS::RegisterBuiltInSceneComponentSchemas(schemas, &scene_diagnostics) || (enable_lua_content && !ECS::RegisterLuaBehaviorSceneSchema(schemas, &scene_diagnostics)))
             {
                 PrintDiagnostics(diagnostics, scene_diagnostics);
                 return SetupFailure("built-in schemas", VFS::VFSError::Unsupported);
             }
             CookAdapterRegistry  adapters    = {};
-            const CookAdapterFns functions[] = {CookEnvironmentAdapter(), CookMaterialAdapter(), CookMeshAdapter(), CookTextureAdapter()};
-            const auto           registered  = adapters.Initialize(functions);
+            const CookAdapterFns functions[] = {CookEnvironmentAdapter(), CookMaterialAdapter(), CookMeshAdapter(), CookTextureAdapter(), CookLuaScriptAdapter(), CookLuaGameplayManifestAdapter()};
+            const auto           registered  = adapters.Initialize({functions, std::size(functions) - (enable_lua_content ? 0 : 2)});
             if (registered.Failed())
             {
                 return SetupFailure("adapters", registered.Error());
@@ -405,10 +414,11 @@ namespace ZEngine::Cook::Tests
                     return SetupFailure("output/scratch directories", created.Error());
                 }
             }
-            const CookLimits limits  = {.MaxWorkingBytes = maximum_working_bytes};
-            SceneCookResult  first   = {};
-            bool             success = true;
-            for (uint32_t run = 0; run < 3 && success; ++run)
+            const CookLimits limits    = {.MaxWorkingBytes = maximum_working_bytes};
+            SceneCookResult  first     = {};
+            bool             success   = true;
+            const uint32_t   cook_runs = startup_only ? 1u : 3u;
+            for (uint32_t run = 0; run < cook_runs && success; ++run)
             {
                 CookFrozenLibraryOwner owner  = {};
                 const auto             frozen = owner.Initialize(allocator, {roots.data(), root_count});
@@ -445,7 +455,7 @@ namespace ZEngine::Cook::Tests
                 {
                     success = ScratchEmpty(output_files);
                 }
-                std::cout << "Smoke " << (run == 0 ? "publish" : run == 1 ? "recaptured-no-op" : "forced") << ": scenes=" << result.SceneCount << " assets=" << result.AssetCount << " objects=" << result.ObjectCount << " referenced-bytes=" << result.ReferencedObjectBytes << " cook-peak-bytes=" << result.PeakWorkingBytes;
+                std::cout << (startup_only ? "Startup cook" : run == 0 ? "Smoke publish" : run == 1 ? "Smoke recaptured-no-op" : "Smoke forced") << ": scenes=" << result.SceneCount << " assets=" << result.AssetCount << " objects=" << result.ObjectCount << " referenced-bytes=" << result.ReferencedObjectBytes << " cook-peak-bytes=" << result.PeakWorkingBytes;
                 static constexpr Core::Containers::FixedArray<cstring, static_cast<size_t>(CookMemoryCategory::Count)> categories = {"catalog-graph", "captures", "codecs", "staging-manifest", "diagnostics-result"};
                 for (size_t category = 0; category < categories.size(); ++category)
                 {
@@ -507,6 +517,10 @@ namespace ZEngine::Cook::Tests
             if (!success)
             {
                 return 3;
+            }
+            if (startup_only)
+            {
+                return 0;
             }
 #if defined(__APPLE__) || defined(__linux__)
             // Observational process high-water mark, NOT a cook-owned memory

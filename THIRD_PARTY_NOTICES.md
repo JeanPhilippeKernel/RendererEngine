@@ -1,5 +1,12 @@
 # Third-party notices
 
+## Lua
+
+The editor's optional project scripting support embeds the Lua 5.4.9
+interpreter and auxiliary API, licensed under the MIT License. The original
+Lua distribution notice is installed as `share/zengine/licenses/Lua-5.4.html`
+with builds that include it.
+
 ## color-taylor
 
 The color conversion, hexagon field, pointer, and RGB-chain math in

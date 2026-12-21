@@ -16,6 +16,8 @@
 #include <ZEngine/Core/VFS/VFSDiskBackend.h>
 #include <ZEngine/ECS/SceneDiagnostics.h>
 #include <ZEngine/ECS/SceneLoadCoordinator.h>
+#include <ZEngine/Gameplay/LuaKeyboardActions.h>
+#include <ZEngine/Gameplay/LuaProjectSources.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/UI/ZUIDockWorkspace.h>
@@ -48,6 +50,7 @@ namespace Tetragrama::Panels
 
 namespace Tetragrama
 {
+    struct LuaAuthoringEdit;
     struct EditorFloatingDockHost;
 
     struct EditorConfiguration
@@ -66,6 +69,7 @@ namespace Tetragrama
         ZEngine::Core::Containers::String     ProjectName              = {};
         ZEngine::Core::Containers::String     ActiveSceneName          = {};
         bool                                  DarkTheme                = true;
+        bool                                  EnableLuaGameplay        = false;
         int                                   GizmoOperation           = -1;
         bool                                  ShowContentBrowser       = true;
         bool                                  FocusContentBrowser      = false;
@@ -125,6 +129,15 @@ namespace Tetragrama
         {
             return m_play_capture.Status();
         }
+        /// Opt-in authoring host configuration; set before Initialize with the Lua gameplay backend.
+        [[nodiscard]] bool                                        ConfigureLuaAuthoring(std::filesystem::path manifest);
+        [[nodiscard]] const ZEngine::Gameplay::LuaProjectCatalog* LuaAuthoringCatalog() const noexcept;
+        void                                                      RefreshLuaAuthoringCatalog();
+        [[nodiscard]] cstring                                     ScriptAuthoringError() const noexcept
+        {
+            return m_script_sync_error;
+        }
+        [[nodiscard]] cstring      EditLuaGameplay(const LuaAuthoringEdit& edit);
         /// The document owner remains stable while the active scene is Play.
         [[nodiscard]] EditorScene* AuthoringScene() const noexcept;
         [[nodiscard]] bool         SourceMutationsAllowed() const noexcept
@@ -334,6 +347,15 @@ namespace Tetragrama
         [[nodiscard]] bool                               PublishSceneCandidate(ZEngine::EngineContext& engine, ZEngine::Helpers::Scope<EditorSceneCandidate>& candidate, uint64_t expected_epoch, uint64_t expected_generation = 0, ZEngine::ECS::SceneRequestId request = {});
 
     private:
+        [[nodiscard]] bool                                                                 ValidateLuaAuthoringForPlay(ZEngine::ECS::Scene&, ZEngine::ECS::SceneDiagnostics*);
+        std::filesystem::path                                                              m_lua_authoring_path     = {};
+        ZEngine::Gameplay::LuaProjectCatalog                                               m_lua_authoring_catalog  = {};
+        cstring                                                                            m_script_sync_error      = nullptr;
+        bool                                                                               m_script_refresh_pending = false;
+        ZEngine::Gameplay::LuaKeyboardActions                                              m_lua_keyboard           = {};
+        bool                                                                               m_project_lua_installed  = false;
+        bool                                                                               m_lua_authoring_enabled  = false;
+
         void                                                                               PumpFloatingDockHost(EditorFloatingDockHost& window);
         void                                                                               RefreshDockMonitorWorkAreas();
         void                                                                               RefreshViewportOwner();
@@ -367,6 +389,7 @@ namespace Tetragrama
         float                                                                              m_workspace_save_delay        = 0.f;
         bool                                                                               m_persist_workspace           = false;
         Panels::ZUIPanelManagerComponent*                                                  m_panel_manager               = nullptr;
+
         [[nodiscard]] bool                                                                 CapturePlayReturnFrame(ZEngine::Applications::RenderFrameState*) const;
         EditorPlayCaptureHost                                                              m_play_capture                       = {};
         std::array<ZEngine::ECS::SystemFn, ZEngine::ECS::RuntimeWorldServices::MaxSystems> m_configured_play_systems            = {};

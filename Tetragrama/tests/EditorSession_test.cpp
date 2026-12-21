@@ -34,7 +34,8 @@ protected:
         memory.Initialize(ZMega(64), {});
         scene.Initialize(&memory.MainArena);
         actors.Initialize(&memory.MainArena, scene);
-        ASSERT_TRUE(session.Initialize(&memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = 4096}));
+        // Keep the history entry limit independent of the byte limit for binding snapshot tests.
+        ASSERT_TRUE(session.Initialize(&memory.MainArena, {.MaxTargets = 8, .HistoryEntries = 8, .HistoryBytes = ZKilo(16)}));
         ASSERT_TRUE(session.BeginMutationPhase());
         ASSERT_TRUE(session.BindScene(&scene));
     }
@@ -79,6 +80,134 @@ protected:
         return session.PreviewTransforms({&value, 1});
     }
 };
+
+TEST_F(EditorSessionTest, LuaBindingRejectsInvalidAndReplacedTargetsAndNoOpStaysClean)
+{
+    const auto entity   = Entity(1);
+    const auto manifest = Identity(2);
+    EXPECT_FALSE(session.RequestLuaBehavior(entity, manifest, "sample..move"));
+    EXPECT_FALSE(session.RequestLuaBehavior(entity, {}, "sample.move"));
+    EXPECT_FALSE(session.RequestLuaBehavior(entity, {}, {}));
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, manifest, "sample.move"));
+    ASSERT_TRUE(session.ProcessRequests());
+    const auto binding = *scene.GetComponent<LuaBehaviorComponent>(entity);
+    ASSERT_TRUE(session.MarkSaved());
+    const auto revision = session.DocumentRevision();
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, manifest, "sample.move"));
+    ASSERT_TRUE(session.ProcessRequests());
+    EXPECT_FALSE(session.Dirty());
+    EXPECT_EQ(session.DocumentRevision(), revision);
+    EXPECT_EQ(session.History().UndoCount(), 1u);
+
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, manifest, "sample.drift"));
+    scene.RemoveComponent<LuaBehaviorComponent>(entity);
+    scene.AddComponent<LuaBehaviorComponent>(entity, binding);
+    EXPECT_FALSE(session.ProcessRequests());
+    EXPECT_STREQ(scene.GetComponent<LuaBehaviorComponent>(entity)->Behavior.data(), "sample.move");
+
+    scene.RemoveComponent<TransformComponent>(entity);
+    EXPECT_FALSE(session.RequestLuaBehavior(entity, manifest, "sample.drift"));
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, {}, {}));
+    ASSERT_TRUE(session.ProcessRequests());
+    EXPECT_FALSE(scene.HasComponent<LuaBehaviorComponent>(entity));
+    ASSERT_TRUE(session.Undo());
+    ASSERT_TRUE(scene.HasComponent<LuaBehaviorComponent>(entity));
+    EXPECT_STREQ(scene.GetComponent<LuaBehaviorComponent>(entity)->Behavior.data(), "sample.move");
+    EXPECT_FALSE(session.Dirty());
+}
+
+TEST_F(EditorSessionTest, DiscardedLuaRequestsReleaseTheirSlotsWithoutDroppingSelection)
+{
+    const auto entity = Entity(1);
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        ASSERT_TRUE(session.RequestLuaBehavior(entity, Identity(2), "sample.move"));
+        ASSERT_TRUE(session.RequestSelection(entity));
+        ASSERT_TRUE(session.DiscardEditRequests());
+        ASSERT_EQ(session.PendingRequestCount(), 1u);
+        ASSERT_TRUE(session.ProcessRequests());
+        EXPECT_FALSE(scene.HasComponent<LuaBehaviorComponent>(entity));
+    }
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, Identity(2), "sample.move"));
+    ASSERT_TRUE(session.ProcessRequests());
+    EXPECT_TRUE(scene.HasComponent<LuaBehaviorComponent>(entity));
+    for (uint32_t i = 0; i < EditorSession::MaxPendingRequests; ++i)
+    {
+        ASSERT_TRUE(session.Request(EditorCommand::Cancel));
+    }
+    EXPECT_FALSE(session.RequestLuaBehavior(entity, {}, {}));
+    EXPECT_STREQ(session.LastError(), "The editor request queue is unavailable or full; no command was applied.");
+    session.DiscardRequests();
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, {}, {}));
+    ASSERT_TRUE(session.ProcessRequests());
+    EXPECT_FALSE(scene.HasComponent<LuaBehaviorComponent>(entity));
+}
+
+TEST_F(EditorSessionTest, LuaBindingUndoRedoPreservesEarlierEditsAndSavedCheckpoint)
+{
+    const auto entity          = Entity(1);
+    const auto first_manifest  = Identity(2);
+    const auto second_manifest = Identity(3);
+    auto       value           = Value(entity);
+    value.Position.x           = 5.f;
+    ASSERT_TRUE(session.RequestTransformValue(entity, value));
+    ASSERT_TRUE(session.ProcessRequests());
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, first_manifest, "sample.move"));
+    ASSERT_TRUE(session.ProcessRequests());
+    ASSERT_TRUE(session.MarkSaved());
+
+    const auto expect_binding = [&](const uuids::uuid& manifest, cstring behavior) {
+        const auto* binding = scene.GetComponent<LuaBehaviorComponent>(entity);
+        ASSERT_NE(binding, nullptr);
+        EXPECT_EQ(binding->ManifestUUID, manifest);
+        EXPECT_STREQ(binding->Behavior.data(), behavior);
+    };
+
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, second_manifest, "sample.drift"));
+    ASSERT_TRUE(session.ProcessRequests());
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, {}, {}));
+    ASSERT_TRUE(session.ProcessRequests());
+    EXPECT_EQ(session.History().UndoCount(), 4u);
+    EXPECT_TRUE(session.Dirty());
+
+    ASSERT_TRUE(session.Undo());
+    expect_binding(second_manifest, "sample.drift");
+    EXPECT_TRUE(session.Dirty());
+    ASSERT_TRUE(session.Undo());
+    expect_binding(first_manifest, "sample.move");
+    EXPECT_FALSE(session.Dirty());
+    ASSERT_TRUE(session.Undo());
+    EXPECT_FALSE(scene.HasComponent<LuaBehaviorComponent>(entity));
+    EXPECT_FLOAT_EQ(Value(entity).Position.x, 5.f);
+    ASSERT_TRUE(session.Undo());
+    EXPECT_FLOAT_EQ(Value(entity).Position.x, 0.f);
+
+    ASSERT_TRUE(session.Redo());
+    EXPECT_FLOAT_EQ(Value(entity).Position.x, 5.f);
+    ASSERT_TRUE(session.Redo());
+    expect_binding(first_manifest, "sample.move");
+    EXPECT_FALSE(session.Dirty());
+    ASSERT_TRUE(session.Redo());
+    expect_binding(second_manifest, "sample.drift");
+    ASSERT_TRUE(session.Redo());
+    EXPECT_FALSE(scene.HasComponent<LuaBehaviorComponent>(entity));
+    EXPECT_TRUE(session.Dirty());
+}
+
+TEST_F(EditorSessionTest, LuaBindingUndoDoesNotOverwriteUnexpectedBinding)
+{
+    const auto entity = Entity(1);
+    ASSERT_TRUE(session.RequestLuaBehavior(entity, Identity(2), "sample.move"));
+    ASSERT_TRUE(session.ProcessRequests());
+    auto* binding = scene.GetComponent<LuaBehaviorComponent>(entity);
+    ASSERT_NE(binding, nullptr);
+    binding->ManifestUUID = Identity(3);
+    const auto revision   = session.DocumentRevision();
+    EXPECT_FALSE(session.Undo());
+    EXPECT_EQ(binding->ManifestUUID, Identity(3));
+    EXPECT_EQ(session.History().UndoCount(), 1u);
+    EXPECT_EQ(session.DocumentRevision(), revision);
+}
 
 TEST_F(EditorSessionTest, SameEntityTransformReplacementIsNotTheCapturedComponentEvenWithIdenticalValues)
 {

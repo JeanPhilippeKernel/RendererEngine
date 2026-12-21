@@ -382,4 +382,5 @@ namespace ZEngine::ECS
     {
         return Register<NameCodec>(registry, diagnostics) && Register<MeshCodec>(registry, diagnostics) && Register<MaterialCodec>(registry, diagnostics) && Register<ParentCodec>(registry, diagnostics);
     }
+
 } // namespace ZEngine::ECS

@@ -1,6 +1,7 @@
 #include <ZEngine/Cook/CookAdapter.h>
 #include <ZEngine/Cook/CookAdapterSupport.h>
 #include <ZEngine/Cook/CookInputPath.h>
+#include <ZEngine/Gameplay/LuaBehaviorManifest.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <gtest/gtest.h>
 #include <string>
@@ -11,6 +12,105 @@
 namespace ZEngine::Cook
 {
     namespace VFS = Core::VFS;
+
+    TEST(LuaBehaviorManifestTest, ParsesInBehaviorOrderAndPreservesOutputOnFailure)
+    {
+        Gameplay::LuaBehaviorManifest manifest = {};
+        const auto                    parse    = [&](std::string_view json) { return Gameplay::ParseLuaBehaviorManifest({reinterpret_cast<const uint8_t*>(json.data()), json.size()}, manifest); };
+        ASSERT_TRUE(parse(R"({"behaviors":{"sample.move":"c0000000-0000-0000-0000-00000000000c","sample.drift":"d0000000-0000-0000-0000-00000000000d"},"version":1})"));
+        ASSERT_EQ(manifest.Count, 2u);
+        EXPECT_EQ(manifest.Find("sample.drift"), manifest.Behaviors.data());
+        EXPECT_EQ(manifest.Find("sample.move"), manifest.Behaviors.data() + 1);
+        EXPECT_EQ(manifest.Find("sample.missing"), nullptr);
+
+        constexpr cstring invalid[] = {
+            R"({"version":2,"behaviors":{"sample.move":"c0000000-0000-0000-0000-00000000000c"}})",
+            R"({"version":1,"version":1,"behaviors":{"sample.move":"c0000000-0000-0000-0000-00000000000c"}})",
+            R"({"version":1,"behaviors":{"sample.move":"c0000000-0000-0000-0000-00000000000c","sample.move":"d0000000-0000-0000-0000-00000000000d"}})",
+            R"({"version":1,"behaviors":{"sample..move":"c0000000-0000-0000-0000-00000000000c"}})",
+            R"({"version":1,"behaviors":{"sample.move":"not-a-uuid"}})",
+            R"({"version":1,"behaviors":{}})",
+        };
+        for (auto json : invalid)
+        {
+            EXPECT_FALSE(parse(json)) << json;
+            EXPECT_EQ(manifest.Count, 2u);
+            EXPECT_EQ(manifest.Find("sample.drift"), manifest.Behaviors.data());
+        }
+
+        std::string full = R"({"version":1,"behaviors":{)";
+        for (size_t i = 0; i < Gameplay::MaxLuaBehaviors; ++i)
+        {
+            if (i)
+            {
+                full += ',';
+            }
+            full += "\"sample.behavior" + std::to_string(i) + R"(":"c0000000-0000-0000-0000-00000000000c")";
+        }
+        ASSERT_TRUE(parse(full + "}}"));
+        EXPECT_FALSE(parse(full + R"(,"sample.overflow":"c0000000-0000-0000-0000-00000000000c"}})"));
+        EXPECT_EQ(manifest.Count, Gameplay::MaxLuaBehaviors);
+    }
+
+    TEST(LuaBehaviorManifestTest, ParsesVersionTwoActionsAndRejectsInvalidMappings)
+    {
+        Gameplay::LuaBehaviorManifest manifest = {};
+        const auto                    parse    = [&](std::string_view actions) {
+            const auto json = std::string(R"({"actions":{)") + std::string(actions) + R"(},"version":2,"behaviors":{"paddle.play":"c0000000-0000-0000-0000-00000000000c"}})";
+            return Gameplay::ParseLuaBehaviorManifest({reinterpret_cast<const uint8_t*>(json.data()), json.size()}, manifest);
+        };
+        ASSERT_TRUE(parse(R"("paddle.steer":["A","Z"],"paddle.serve":"Space")"));
+        ASSERT_EQ(manifest.Actions.Count, 2u);
+        EXPECT_STREQ(manifest.Actions.Entries[0].Name.data(), "paddle.serve");
+        EXPECT_EQ(manifest.Actions.Entries[0].Positive, Gameplay::LuaKey::Space);
+        EXPECT_EQ(manifest.Actions.Entries[0].Negative, Gameplay::LuaKey::Unbound);
+        EXPECT_EQ(manifest.Actions.Entries[1].Negative, Gameplay::LuaKey::A);
+        EXPECT_EQ(manifest.Actions.Entries[1].Positive, Gameplay::LuaKey::Z);
+
+        for (const auto* actions : {R"("move":["A","A"])", R"("move":["A","Z","Space"])", R"("move":["A"])", R"("jump":"Escape")", R"("jump":"Space","jump":"Z")", ""})
+        {
+            EXPECT_FALSE(parse(actions)) << actions;
+            EXPECT_EQ(manifest.Actions.Count, 2u);
+            EXPECT_STREQ(manifest.Actions.Entries[0].Name.data(), "paddle.serve");
+        }
+    }
+
+    TEST(LuaBehaviorManifestTest, ParsesNamedEntityReferencesAndRejectsMalformedSchemas)
+    {
+        Gameplay::LuaBehaviorManifest manifest = {};
+        const auto                    parse    = [&](std::string_view references) {
+            const auto json = std::string(R"({"actions":{"retry":"R"},"behaviors":{"collect.pickup":{"script":"c0000000-0000-0000-0000-00000000000c","entity_refs":)") + std::string(references) + R"(}},"version":3})";
+            return Gameplay::ParseLuaBehaviorManifest({reinterpret_cast<const uint8_t*>(json.data()), json.size()}, manifest);
+        };
+        ASSERT_TRUE(parse(R"(["player","partner"])"));
+        const auto* behavior = manifest.Find("collect.pickup");
+        ASSERT_NE(behavior, nullptr);
+        ASSERT_EQ(behavior->References.Count, 2u);
+        EXPECT_STREQ(behavior->References.Names[0].data(), "player");
+        for (const auto* invalid : {R"(["player","player"])", R"(["bad name"])", R"(["a","b","c","d","e"])", R"([null])", R"({"player":true})"})
+        {
+            EXPECT_FALSE(parse(invalid)) << invalid;
+            EXPECT_EQ(behavior->References.Count, 2u);
+        }
+    }
+
+    TEST(LuaBehaviorManifestTest, ParsesBoundedNumberParameters)
+    {
+        Gameplay::LuaBehaviorManifest manifest = {};
+        const auto                    parse    = [&](std::string_view parameters) {
+            const auto json = std::string(R"({"version":3,"actions":{"retry":"R"},"behaviors":{"collect.pickup":{"script":"c0000000-0000-0000-0000-00000000000c","number_params":)") + std::string(parameters) + "}}}";
+            return Gameplay::ParseLuaBehaviorManifest({reinterpret_cast<const uint8_t*>(json.data()), json.size()}, manifest);
+        };
+        ASSERT_TRUE(parse(R"({"pickup_radius":{"default":0.13,"max":5,"min":0.01}})"));
+        const auto& schema = manifest.Behaviors[0].Numbers;
+        ASSERT_EQ(schema.Count, 1u);
+        EXPECT_STREQ(schema.Entries[0].Name.data(), "pickup_radius");
+        EXPECT_FLOAT_EQ(schema.Entries[0].Default, 0.13f);
+        for (const auto* invalid : {R"({"r":{"default":6,"max":5,"min":0.01}})", R"({"r":{"default":1,"max":5}})", R"({"r":{"default":1,"max":5,"min":1,"min":0}})", R"({"r":{"default":1e100,"max":5,"min":0}})"})
+        {
+            EXPECT_FALSE(parse(invalid)) << invalid;
+        }
+    }
 
     namespace
     {
@@ -145,10 +245,25 @@ namespace ZEngine::Cook
             EXPECT_EQ(found->Revision, 1u);
         }
         EXPECT_EQ(registry.Find(CookAssetKind::Unknown), nullptr);
+        EXPECT_EQ(registry.Find(CookAssetKind::LuaScript), nullptr);
+        EXPECT_EQ(registry.Entries().size(), 4u);
         EXPECT_EQ(registry.Find(static_cast<CookAssetKind>(255)), nullptr);
         EXPECT_EQ(registry.Initialize(entries).Error(), VFS::VFSError::InvalidPath);
         entries[1].Revision = 99;
         EXPECT_EQ(registry.Find(CookAssetKind::Material)->Revision, 1u);
+    }
+
+    TEST(CookAdapterTest, LuaRegistrationDoesNotReplaceAnyRequiredAdapter)
+    {
+        CookAdapterRegistry  registry  = {};
+        const auto           required  = RegistryEntries();
+        const auto           lua       = CookLuaScriptAdapter();
+        const CookAdapterFns entries[] = {lua, required[0], required[1], required[2], required[3]};
+        EXPECT_EQ(registry.Initialize({entries, 4}).Error(), VFS::VFSError::InvalidPath);
+        ASSERT_TRUE(registry.Initialize(entries).Succeeded());
+        ASSERT_NE(registry.Find(CookAssetKind::LuaScript), nullptr);
+        EXPECT_EQ(registry.Find(CookAssetKind::LuaScript)->Encode, lua.Encode);
+        EXPECT_EQ(registry.Entries().size(), 5u);
     }
 
     TEST(CookAdapterTest, RegistryRejectsPartialDuplicateUnknownAndIncompleteCallbacksWithoutChangingState)
@@ -192,7 +307,7 @@ namespace ZEngine::Cook
 
     TEST(CookAdapterTest, FormatTableAndContentAddressedObjectDescriptorsAgreeExactly)
     {
-        constexpr cstring keys[] = {"zenvmap-v2-le64", "zematerial-v1-json", "zemesh-v1-le64", "image-png", "image-jpeg", "image-bmp", "image-tga", "image-gif", "image-psd", "image-pic"};
+        constexpr cstring keys[] = {"zenvmap-v2-le64", "zematerial-v1-json", "zemesh-v1-le64", "image-png", "image-jpeg", "image-bmp", "image-tga", "image-gif", "image-psd", "image-pic", "lua-source-v1"};
         const auto        digest = AdapterDigest();
         for (cstring key : keys)
         {
