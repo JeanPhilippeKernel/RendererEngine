@@ -49,7 +49,7 @@ namespace ZEngine::Helpers
         errno_t err = memcpy_s(dest, destSize, src, count);
         return (err == 0) ? MEMORY_OP_SUCCESS : MEMORY_OP_FAILURE;
 #else
-        return (std::memcpy(dest, src, count) == dest) ? MEMORY_OP_SUCCESS : MEMORY_OP_FAILURE;
+        return (std::memcpy(dest, src, count) == dest) ? MEMORY_OP_SUCCESS : MEMORY_OP_FAILURE; // NOLINT(bugprone-unsafe-functions): destination bounds are checked above.
 
 #endif
     }

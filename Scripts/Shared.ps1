@@ -186,6 +186,27 @@ function Find-GlslangValidator () {
     throw "Failed to find glslangValidator. Tried: " + ($GlslangValidatorCandidates -join ', ')
 }
 
+function Find-ClangTidy22 {
+    $candidates = @('clang-tidy-22')
+    if ($IsMacOS -and (Get-Command brew -ErrorAction SilentlyContinue)) {
+        $prefix = & brew --prefix llvm@22 2>$null
+        if ($LASTEXITCODE -eq 0 -and $prefix) {
+            $candidates += (Join-Path $prefix 'bin/clang-tidy')
+        }
+    }
+    $candidates += 'clang-tidy'
+    foreach ($candidate in $candidates) {
+        $command = Get-Command $candidate -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command) {
+            $version = & $command.Source --version 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0 -and $version -match 'LLVM version 22\.') {
+                return $command.Source
+            }
+        }
+    }
+    throw 'LLVM 22 clang-tidy was not found. Install clang-tidy-22 (Linux) or brew install llvm@22 (macOS).'
+}
+
 function Find-ClangFormat () {
     $repoConfiguration = Get-RepositoryConfiguration
     $LLVMMinimumVersion = $repoConfiguration.Requirements.LLVM.Version

@@ -18,6 +18,8 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
       
     - name: Download the Microsoft repository GPG keys
       run: wget -q https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
@@ -35,11 +37,35 @@ jobs:
       run: sudo apt-get update
 
     - name: Install Dependencies
-      run: sudo apt-get install libasound2-dev libgl1-mesa-dev libpulse-dev libdbus-1-dev libglib2.0-dev libx11-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxss-dev libxt-dev libxxf86vm-dev cmake apt-transport-https software-properties-common gcc g++ powershell clang-format-22 glslang-tools libwayland-dev libxkbcommon-dev pkg-config
+      run: sudo apt-get install libasound2-dev libgl1-mesa-dev libpulse-dev libdbus-1-dev libglib2.0-dev libx11-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxss-dev libxt-dev libxxf86vm-dev cmake apt-transport-https software-properties-common gcc g++ powershell clang-format-22 clang-tidy-22 clang-tools-22 glslang-tools libwayland-dev libxkbcommon-dev pkg-config
+
+    - name: Test clang-tidy integration
+      if: ${{ github.event_name == 'pull_request' && inputs.configuration == 'Debug' }}
+      env:
+        ZENGINE_CLANG_TIDY: clang-tidy-22
+      run: python3 -m unittest discover -s Scripts/tests -p 'test_clang_tidy*.py' -v
 
     - name: CMake Build
       run: .\Scripts\BuildEngine.ps1 -Configurations ${{inputs.configuration}}
       shell: pwsh
+
+    # Advisory while the check set and existing diagnostic baseline are reviewed.
+    - name: Analyze changed C++ lines
+      if: ${{ github.event_name == 'pull_request' && inputs.configuration == 'Debug' }}
+      continue-on-error: true
+      timeout-minutes: 15
+      shell: bash
+      run: |
+        set -o pipefail
+        python3 Scripts/ClangTidyDiff.py --base "${{ github.event.pull_request.base.sha }}" --build-dir Result.Linux.x64.Debug --clang-tidy clang-tidy-22 2>&1 | tee Result.Linux.x64.Debug/clang-tidy-diff.log
+
+    - name: Upload clang-tidy findings
+      if: ${{ !cancelled() && github.event_name == 'pull_request' && inputs.configuration == 'Debug' }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: clang-tidy-linux-debug
+        path: Result.Linux.x64.Debug/clang-tidy-diff.log
+        if-no-files-found: ignore
 
     - name: Publish Build Artifacts
       uses: actions/upload-artifact@v6
