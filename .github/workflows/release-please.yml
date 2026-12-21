@@ -22,7 +22,7 @@ jobs:
             release_created: ${{ steps.release.outputs.release_created }}
             tag_name: ${{ steps.release.outputs.tag_name }}
         steps:
-            - uses: googleapis/release-please-action@v4
+            - uses: googleapis/release-please-action@v5
               id: release
               with:
                   target-branch: main
@@ -68,19 +68,19 @@ jobs:
             contents: write
         steps:
             - name: Download Windows artifact
-              uses: actions/download-artifact@v6
+              uses: actions/download-artifact@v7
               with:
                   name: Windows-x64-Release
                   path: artifacts/Windows-x64-Release
 
             - name: Download macOS arm64 artifact
-              uses: actions/download-artifact@v6
+              uses: actions/download-artifact@v7
               with:
                   name: macOS-arm64-Release
                   path: artifacts/macOS-arm64-Release
 
             - name: Download Linux artifact
-              uses: actions/download-artifact@v6
+              uses: actions/download-artifact@v7
               with:
                   name: linux-Release
                   path: artifacts/linux-Release
@@ -95,7 +95,7 @@ jobs:
                   tar -czf "ZEngine-${VERSION}-Linux-x64.tar.gz" linux-Release/
 
             - name: Upload to GitHub Release
-              uses: softprops/action-gh-release@v2
+              uses: softprops/action-gh-release@v3
               with:
                   tag_name: ${{ needs.release-please.outputs.tag_name || github.event.inputs.tag_name }}
                   files: |

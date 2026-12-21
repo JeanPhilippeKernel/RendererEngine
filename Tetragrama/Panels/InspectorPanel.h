@@ -2,6 +2,7 @@
 #include <Tetragrama/EditorLuaAuthoring.h>
 #include <Tetragrama/EditorTarget.h>
 #include <Tetragrama/Layers/ZUILayer.h>
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/ECS/Reflection/ComponentMeta.h>
 #include <ZEngine/Gameplay/LuaActionMap.h>
 #include <ZEngine/UI/ZUIIcons.h>
@@ -74,12 +75,13 @@ namespace Tetragrama::Panels
             uint64_t     ControlKey = 0;
             uint64_t     PopupKey   = 0;
         };
-        std::array<PropertyBinding, 2> m_property_bindings                                        = {};
+        static constexpr size_t                                                               UntrackedPropertyBindingCount                              = 2;
+        ZEngine::Core::Containers::FixedArray<PropertyBinding, UntrackedPropertyBindingCount> m_property_bindings                                        = {};
 
-        LuaComponentSources            m_script_sources                                           = {};
-        EntityTarget                   m_script_target                                            = {};
-        char                           m_script_name[ZEngine::Gameplay::MaxBehaviorNameBytes + 1] = {};
-        cstring                        m_script_notice                                            = nullptr;
-        bool                           m_script_open                                              = true;
+        LuaComponentSources                                                                   m_script_sources                                           = {};
+        EntityTarget                                                                          m_script_target                                            = {};
+        char                                                                                  m_script_name[ZEngine::Gameplay::MaxBehaviorNameBytes + 1] = {};
+        cstring                                                                               m_script_notice                                            = nullptr;
+        bool                                                                                  m_script_open                                              = true;
     };
 } // namespace Tetragrama::Panels

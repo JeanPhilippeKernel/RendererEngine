@@ -8,6 +8,7 @@
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <gtest/gtest.h>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 #include <string>
 
@@ -215,11 +216,15 @@ protected:
 
 TEST_F(InspectorPanelTest, ReferenceDisplayUsesTextFieldFrameWithoutKeyboardFocus)
 {
-    ZUIBeginFrame(&ctx, 1.f / 60.f);
-    ZUIBeginColumn(&ctx, "root", ZPx(400.f), ZPx(900.f));
+    constexpr float FramesPerSecond = 60.f;
+    constexpr float PanelWidth      = 400.f;
+    constexpr float PanelHeight     = 900.f;
+    constexpr float FieldWidth      = 200.f;
+    ZUIBeginFrame(&ctx, 1.f / FramesPerSecond);
+    ZUIBeginColumn(&ctx, "root", ZPx(PanelWidth), ZPx(PanelHeight));
     char name[] = "Point Light";
-    EXPECT_FALSE(ZUITextField(&ctx, "name", name, sizeof(name), 200.f));
-    const auto* reference = ZUITextFieldDisplay(&ctx, "collector", "Scene Camera", 200.f, true);
+    EXPECT_FALSE(ZUITextField(&ctx, "name", name, sizeof(name), FieldWidth));
+    const auto* reference = ZUITextFieldDisplay(&ctx, "collector", "Scene Camera", FieldWidth, true);
     ZUIEndColumn(&ctx);
     ZUIEndFrame(&ctx);
 
@@ -236,7 +241,7 @@ TEST_F(InspectorPanelTest, ReferenceDisplayUsesTextFieldFrameWithoutKeyboardFocu
     EXPECT_FLOAT_EQ(reference->Padding[2], input->Padding[2]);
     EXPECT_FLOAT_EQ(reference->BorderThickness, input->BorderThickness);
     EXPECT_FLOAT_EQ(reference->EdgeSoftness, input->EdgeSoftness);
-    for (size_t i = 0; i < 4; ++i)
+    for (size_t i = 0; i < std::size(reference->BorderColor); ++i)
     {
         EXPECT_FLOAT_EQ(reference->BorderColor[i], input->BorderColor[i]);
         EXPECT_FLOAT_EQ(reference->TextColor[i], input->TextColor[i]);

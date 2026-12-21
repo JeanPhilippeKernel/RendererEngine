@@ -148,7 +148,7 @@ namespace ZEngine::Core::VFS
             }
         }
 
-        m_component_count = count;
+        m_component_count = static_cast<uint32_t>(count);
         m_hash            = ComputeHash();
         return true;
     }

@@ -518,13 +518,13 @@ namespace ZEngine::Cook
                 using LuaBehavior = ECS::Components::LuaBehaviorComponent;
                 struct Validation
                 {
-                    Gameplay::LuaBehaviorManifest Manifest    = {};
                     const ECS::SceneDocument*     Document    = nullptr;
                     const CookGraphScene*         Scene       = nullptr;
                     CookDiagnostics*              Diagnostics = nullptr;
-                    CookAssetIdentity             Asset       = {};
+                    Gameplay::LuaBehaviorManifest Manifest    = {};
                     uint32_t                      Count       = 0;
                     bool                          Rejected    = false;
+                    CookAssetIdentity             Asset       = {};
                 };
                 CookMemoryCharge fixed   = {};
                 const auto       charged = m_allocator->TryCharge(sizeof(Validation) + sizeof(Gameplay::LuaBehaviorManifest) + sizeof(Core::Serialization::JSONReader) + sizeof(CookSceneInput) + sizeof(ECS::SceneDiagnostics) + 2 * sizeof(LuaBehavior) + sizeof(Gameplay::LuaReferenceUUIDs) + sizeof(Gameplay::LuaNumberValues) + sizeof(fixed) + 512, CookMemoryCategory::Codecs, &fixed);

@@ -24,18 +24,19 @@ namespace ZEngine::CrashHandlers
 {
     using ZEngine::Helpers::secure_strlen;
 
-    static constexpr int kTrackedSignals[]   = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT, SIGSYS};
-    static constexpr int kNumTrackedSignals  = sizeof(kTrackedSignals) / sizeof(kTrackedSignals[0]);
-    static constexpr int kMaxBacktraceFrames = 64;
+    static constexpr int    kTrackedSignals[]       = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT, SIGSYS};
+    static constexpr int    kNumTrackedSignals      = sizeof(kTrackedSignals) / sizeof(kTrackedSignals[0]);
+    static constexpr int    kMaxBacktraceFrames     = 64;
+    static constexpr size_t kCrashTimestampCapacity = 32;
 
     struct WorkerThreadParams
     {
-        int   SignalNumber                        = 0;
-        char  SignalOrException[512]              = {};
-        void* BacktraceAddrs[kMaxBacktraceFrames] = {};
-        int   BacktraceSize                       = 0;
-        char  LogPath[kMaxPathLen]                = {};
-        bool  BacktraceFromSignal                 = false;
+        int   SignalNumber                                                           = 0;
+        char  SignalOrException[512]                                                 = {};
+        void* BacktraceAddrs[kMaxBacktraceFrames]                                    = {};
+        int   BacktraceSize                                                          = 0;
+        char  LogPath[kMaxPathLen + kCrashTimestampCapacity + sizeof("/crash_.log")] = {};
+        bool  BacktraceFromSignal                                                    = false;
     };
 
     static constexpr size_t   kAltStackSize            = 32 * 1024;
@@ -597,9 +598,9 @@ namespace ZEngine::CrashHandlers
             params->BacktraceSize = backtrace(params->BacktraceAddrs, kMaxBacktraceFrames);
 
         {
-            time_t     t_now     = time(nullptr);
-            struct tm* t_utc     = gmtime(&t_now);
-            char       t_str[32] = {};
+            time_t     t_now                          = time(nullptr);
+            struct tm* t_utc                          = gmtime(&t_now);
+            char       t_str[kCrashTimestampCapacity] = {};
             strftime(t_str, sizeof(t_str), "%Y-%m-%d_%H-%M-%S", t_utc);
             snprintf(params->LogPath, sizeof(params->LogPath), "%s/crash_%s.log", g_state.CrashLogDir, t_str);
         }
@@ -682,8 +683,9 @@ namespace ZEngine::CrashHandlers
             snprintf(log_buf, sizeof(log_buf), "Date:      %s\n", time_buf);
             SafeWrite(log_fd, log_buf);
             WriteSystemInfo(log_fd);
-            snprintf(log_buf, sizeof(log_buf), "Signal:    %s\n\n", params->SignalOrException);
-            SafeWrite(log_fd, log_buf);
+            SafeWrite(log_fd, "Signal:    ");
+            SafeWrite(log_fd, params->SignalOrException);
+            SafeWrite(log_fd, "\n\n");
 
             SafeWrite(log_fd, "==================================================================\n");
             SafeWrite(log_fd, "Stack Trace (most recent call first):\n");
@@ -727,9 +729,11 @@ namespace ZEngine::CrashHandlers
             }
         }
 
-        char stderr_buf[512];
-        snprintf(stderr_buf, sizeof(stderr_buf), "\n[ZEngine] CRASH: %s\nReport: %s\n", params->SignalOrException, params->LogPath);
-        fputs(stderr_buf, stderr);
+        fputs("\n[ZEngine] CRASH: ", stderr);
+        fputs(params->SignalOrException, stderr);
+        fputs("\nReport: ", stderr);
+        fputs(params->LogPath, stderr);
+        fputs("\n", stderr);
 
         _exit(EXIT_FAILURE);
         return nullptr;

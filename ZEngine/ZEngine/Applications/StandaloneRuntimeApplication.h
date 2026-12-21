@@ -9,6 +9,7 @@
 #include <ZEngine/Core/VFS/VFSDiskBackend.h>
 #include <ZEngine/ECS/SceneLoadCoordinator.h>
 #include <ZEngine/Rendering/Scenes/CookedSceneResourceRequest.h>
+#include <limits>
 #include <string>
 
 namespace ZEngine::Applications
@@ -213,7 +214,8 @@ namespace ZEngine::Applications
         bool                              m_shutdown_probe_passed              = false;
         uint64_t                          m_shutdown_probe_generation          = 0;
         bool                              m_stress_waiting_frame               = false;
-        uint8_t                           m_last_gpu_status                    = 255;
+        static constexpr uint8_t          NoGpuStatus                          = (std::numeric_limits<uint8_t>::max)();
+        uint8_t                           m_last_gpu_status                    = NoGpuStatus;
         bool                              m_publication_wait_logged            = false;
         bool                              m_exit_after_frame                   = false;
         bool                              m_frame_recorded                     = false;

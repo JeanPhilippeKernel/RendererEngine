@@ -15,7 +15,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Download All Artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: Build-Windows-x64-${{ inputs.configuration }}
 

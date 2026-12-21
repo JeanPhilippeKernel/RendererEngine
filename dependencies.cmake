@@ -1,5 +1,47 @@
 include(FetchContent)
 
+# SOURCE_SUBDIR keeps these dependencies source-only; their upstream CMake
+# targets conflict with the engine's tailored targets. CMake 3.17 predates
+# SOURCE_SUBDIR support in MakeAvailable, so retain its population API there.
+macro(zengine_fetch_source_only name)
+  if(CMAKE_VERSION VERSION_LESS 3.18)
+    FetchContent_GetProperties(${name})
+    if(NOT ${name}_POPULATED)
+      FetchContent_Populate(${name})
+    endif()
+  else()
+    FetchContent_MakeAvailable(${name})
+  endif()
+endmacro()
+
+# Lua is needed only for editor gameplay or the optional desktop fixtures.
+# Build the interpreter and auxiliary API without the CLI or standard libraries.
+if((ZENGINE_BUILD_EDITOR AND ZENGINE_ENABLE_EDITOR_LUA) OR (BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS))
+  cmake_policy(PUSH)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  FetchContent_Declare(ze_lua_source
+    URL https://www.lua.org/ftp/lua-5.4.9.tar.gz
+    URL_HASH SHA256=2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6)
+  FetchContent_MakeAvailable(ze_lua_source)
+  cmake_policy(POP)
+
+  set(_ze_lua_sources
+    lapi.c lauxlib.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c
+    llex.c lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c
+    ltm.c lundump.c lvm.c lzio.c)
+  list(TRANSFORM _ze_lua_sources PREPEND "${ze_lua_source_SOURCE_DIR}/src/")
+  add_library(ze_lua STATIC ${_ze_lua_sources})
+  target_include_directories(ze_lua SYSTEM PUBLIC "${ze_lua_source_SOURCE_DIR}/src")
+  set_target_properties(ze_lua PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(ze_lua PUBLIC m)
+  endif()
+  install(FILES "${ze_lua_source_SOURCE_DIR}/doc/readme.html"
+    DESTINATION share/zengine/licenses RENAME Lua-5.4.html)
+endif()
+
 # Portable streaming SHA-256 for content-addressed cook objects. Exact upstream
 # revision; no platform crypto/runtime dependency and no heap allocation. The
 # inspected upstream source is dual Unlicense/0BSD; use the 0BSD option.
@@ -27,7 +69,7 @@ FetchContent_Declare(
   fmt
   GIT_REPOSITORY https://github.com/fmtlib/fmt.git
   GIT_SHALLOW TRUE
-  GIT_TAG main
+  GIT_TAG 12.2.0
     )
 
 
@@ -46,6 +88,7 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/syoyo/tinyexr.git
   GIT_TAG v1.0.13
   GIT_SHALLOW TRUE
+  SOURCE_SUBDIR zengine-source-only
   )
 
 FetchContent_Declare(
@@ -168,13 +211,11 @@ Fetchcontent_Declare(
     GIT_REPOSITORY https://github.com/mattconte/tlsf
     GIT_SHALLOW TRUE
     SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/tlsf
+    SOURCE_SUBDIR zengine-source-only
 )
-FetchContent_GetProperties(tlsf)
-if(NOT tlsf_POPULATED)
-    FetchContent_Populate(tlsf)
-endif()
-add_library(tlsf STATIC ${FETCHCONTENT_BASE_DIR}/tlsf/tlsf.c)
-target_include_directories(tlsf PUBLIC ${FETCHCONTENT_BASE_DIR}/tlsf)
+zengine_fetch_source_only(tlsf)
+add_library(tlsf STATIC ${tlsf_SOURCE_DIR}/tlsf.c)
+target_include_directories(tlsf PUBLIC ${tlsf_SOURCE_DIR})
 
 Fetchcontent_Declare(
     CLI11
@@ -216,27 +257,23 @@ FetchContent_Declare(ufbx
     GIT_SHALLOW    TRUE
     GIT_TAG        v0.14.3
     SOURCE_DIR     ${FETCHCONTENT_BASE_DIR}/ufbx
+    SOURCE_SUBDIR  zengine-source-only
 )
-FetchContent_GetProperties(ufbx)
-if(NOT ufbx_POPULATED)
-    FetchContent_Populate(ufbx)
-endif()
-add_library(ufbx STATIC ${FETCHCONTENT_BASE_DIR}/ufbx/ufbx.c)
-target_include_directories(ufbx PUBLIC ${FETCHCONTENT_BASE_DIR}/ufbx)
+zengine_fetch_source_only(ufbx)
+add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
+target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 
 FetchContent_Declare(meshoptimizer
     GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
     GIT_SHALLOW    TRUE
     GIT_TAG        v0.22
     SOURCE_DIR     ${FETCHCONTENT_BASE_DIR}/meshoptimizer
+    SOURCE_SUBDIR  zengine-source-only
 )
-FetchContent_GetProperties(meshoptimizer)
-if(NOT meshoptimizer_POPULATED)
-    FetchContent_Populate(meshoptimizer)
-endif()
-file(GLOB MESHOPT_SOURCES ${FETCHCONTENT_BASE_DIR}/meshoptimizer/src/*.cpp)
+zengine_fetch_source_only(meshoptimizer)
+file(GLOB MESHOPT_SOURCES ${meshoptimizer_SOURCE_DIR}/src/*.cpp)
 add_library(meshoptimizer STATIC ${MESHOPT_SOURCES})
-target_include_directories(meshoptimizer PUBLIC ${FETCHCONTENT_BASE_DIR}/meshoptimizer/src)
+target_include_directories(meshoptimizer PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
 
 FetchContent_Declare(simdjson
     GIT_REPOSITORY https://github.com/simdjson/simdjson.git
@@ -300,6 +337,11 @@ FetchContent_MakeAvailable(
   fastgltf
   )
 
+# This upstream target uses [[fallthrough]], which MSVC recognizes in C++17.
+if(MSVC AND TARGET spirv-cross-msl)
+  target_compile_features(spirv-cross-msl PRIVATE cxx_std_17)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Use build-local GLFW sources for the XIC hooks and Wayland drop positions.
   find_package(Git REQUIRED)
@@ -354,10 +396,7 @@ endif()
 # TinyEXR's bundled CMake project declares another target named miniz. Fetch
 # only its source instead, then build it against the Miniz target already used
 # by the engine.
-FetchContent_GetProperties(tinyexr)
-if(NOT tinyexr_POPULATED)
-    FetchContent_Populate(tinyexr)
-endif()
+zengine_fetch_source_only(tinyexr)
 add_library(tinyexr STATIC ${tinyexr_SOURCE_DIR}/tinyexr.cc)
 target_include_directories(tinyexr PUBLIC ${tinyexr_SOURCE_DIR})
 target_link_libraries(tinyexr PRIVATE miniz ${CMAKE_DL_LIBS})
@@ -387,9 +426,9 @@ target_include_directories(External_libs
                                 ${FETCHCONTENT_BASE_DIR}/rapidhash
                                 ${FETCHCONTENT_BASE_DIR}/stb
                                 ${FETCHCONTENT_BASE_DIR}/CLI11
-                                ${FETCHCONTENT_BASE_DIR}/tlsf
-                                ${FETCHCONTENT_BASE_DIR}/ufbx
-                                ${FETCHCONTENT_BASE_DIR}/meshoptimizer/src
+                                ${tlsf_SOURCE_DIR}
+                                ${ufbx_SOURCE_DIR}
+                                ${meshoptimizer_SOURCE_DIR}/src
                        )
 
 

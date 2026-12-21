@@ -20,7 +20,7 @@ jobs:
     name: deploy-macOS-${{ inputs.architecture }}-${{ inputs.configuration }}
     runs-on: macos-latest
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           path: Result.Darwin.${{ inputs.architecture }}.${{ inputs.configuration }}
           name: Build-macOS-${{ inputs.architecture }}-Release

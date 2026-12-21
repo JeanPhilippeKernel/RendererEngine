@@ -138,9 +138,9 @@ namespace ZEngine::Cook
         }
 
     private:
-        Core::Containers::FixedArray<CookAdapterFns, 6> m_entries     = {};
-        size_t                                          m_count       = 0;
-        bool                                            m_initialized = false;
+        Core::Containers::FixedArray<CookAdapterFns, static_cast<size_t>(CookAssetKind::GameplayManifest)> m_entries     = {};
+        size_t                                                                                             m_count       = 0;
+        bool                                                                                               m_initialized = false;
     };
 
     // Discovery-only lookup. If SourcePath is present, its original logical or

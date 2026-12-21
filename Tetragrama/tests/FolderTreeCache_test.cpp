@@ -63,7 +63,10 @@ namespace Tetragrama::Panels
                 auto& entry = panel.m_entries[i];
                 entry       = {};
                 snprintf(entry.name, sizeof(entry.name), "Asset_%03d.txt", i);
-                snprintf(entry.full_path, sizeof(entry.full_path), "/Assets/%s", entry.name);
+                constexpr char   AssetDirectory[] = "/Assets/";
+                constexpr size_t PrefixLength     = sizeof(AssetDirectory) - 1;
+                ASSERT_EQ(ZEngine::Helpers::secure_strcpy(entry.full_path, sizeof(entry.full_path), AssetDirectory), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+                ASSERT_EQ(ZEngine::Helpers::secure_strcpy(entry.full_path + PrefixLength, sizeof(entry.full_path) - PrefixLength, entry.name), ZEngine::Helpers::MEMORY_OP_SUCCESS);
             }
         }
         static void Search(ProjectViewPanel& panel, const char* query)

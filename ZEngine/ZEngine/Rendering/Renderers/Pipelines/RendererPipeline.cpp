@@ -277,9 +277,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
 
         VkPipelineVertexInputStateCreateInfo vertex_input_state_create_info                             = {};
         vertex_input_state_create_info.sType                                                            = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-        vertex_input_state_create_info.vertexBindingDescriptionCount                                    = binding_count;
+        vertex_input_state_create_info.vertexBindingDescriptionCount                                    = static_cast<uint32_t>(binding_count);
         vertex_input_state_create_info.pVertexBindingDescriptions                                       = vertex_input_bindings;
-        vertex_input_state_create_info.vertexAttributeDescriptionCount                                  = attribute_count;
+        vertex_input_state_create_info.vertexAttributeDescriptionCount                                  = static_cast<uint32_t>(attribute_count);
         vertex_input_state_create_info.pVertexAttributeDescriptions                                     = vertex_input_attributes;
         /*
          * Rasterizer
@@ -375,9 +375,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
          */
         VkPipelineLayoutCreateInfo pipeline_layout_create_info            = {};
         pipeline_layout_create_info.sType                                 = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        pipeline_layout_create_info.setLayoutCount                        = Shader->SetLayouts.size(); // Optional
-        pipeline_layout_create_info.pSetLayouts                           = Shader->SetLayouts.data(); // Optional
-        pipeline_layout_create_info.pushConstantRangeCount                = Shader->PushConstants.size();
+        pipeline_layout_create_info.setLayoutCount                        = static_cast<uint32_t>(Shader->SetLayouts.size()); // Optional
+        pipeline_layout_create_info.pSetLayouts                           = Shader->SetLayouts.data();                        // Optional
+        pipeline_layout_create_info.pushConstantRangeCount                = static_cast<uint32_t>(Shader->PushConstants.size());
         pipeline_layout_create_info.pPushConstantRanges                   = Shader->PushConstants.data();
         pipeline_layout_create_info.flags                                 = 0;
         pipeline_layout_create_info.pNext                                 = nullptr;
@@ -414,7 +414,7 @@ namespace ZEngine::Rendering::Renderers::Pipelines
          */
         VkGraphicsPipelineCreateInfo graphic_pipeline_create_info = {};
         graphic_pipeline_create_info.sType                        = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        graphic_pipeline_create_info.stageCount                   = Shader->ShaderCreateInfos.size();
+        graphic_pipeline_create_info.stageCount                   = static_cast<uint32_t>(Shader->ShaderCreateInfos.size());
         graphic_pipeline_create_info.pStages                      = Shader->ShaderCreateInfos.data();
         graphic_pipeline_create_info.pVertexInputState            = &(vertex_input_state_create_info);
         graphic_pipeline_create_info.pInputAssemblyState          = &(input_assembly_state_create_info);

@@ -4,6 +4,7 @@
 #include <ZEngine/UI/ZUILayout.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <limits>
 
 using namespace ZEngine::UI;
@@ -2408,22 +2409,24 @@ TEST_F(ZUIFloatInputTest, FieldsKeepIndependentBuffersRegardlessOfBuildOrder)
 
 TEST_F(ZUIBehaviorTest, TextFieldDisplayMatchesEditableFieldStyle)
 {
-    ctx.Style.FrameRounding = 7.f;
-    char name[]             = "Camera";
+    constexpr float FrameRounding = 7.f;
+    constexpr float FieldWidth    = 200.f;
+    ctx.Style.FrameRounding       = FrameRounding;
+    char name[]                   = "Camera";
     Begin();
-    ZUITextField(&ctx, "editable", name, sizeof(name), 200.f);
+    ZUITextField(&ctx, "editable", name, sizeof(name), FieldWidth);
     const auto* editable = ctx.Current->LastChild;
-    const auto* display  = ZUITextFieldDisplay(&ctx, "reference", "Camera", 200.f, true);
+    const auto* display  = ZUITextFieldDisplay(&ctx, "reference", "Camera", FieldWidth, true);
     ASSERT_NE(editable, nullptr);
     ASSERT_NE(display, nullptr);
     EXPECT_FLOAT_EQ(editable->BorderThickness, display->BorderThickness);
     EXPECT_FLOAT_EQ(editable->EdgeSoftness, display->EdgeSoftness);
-    for (size_t i = 0; i < 4; ++i)
+    for (size_t i = 0; i < std::size(editable->CornerRadii); ++i)
     {
         EXPECT_FLOAT_EQ(editable->CornerRadii[i], display->CornerRadii[i]);
         EXPECT_FLOAT_EQ(editable->TextColor[i], display->TextColor[i]);
         EXPECT_FLOAT_EQ(editable->BorderColor[i], display->BorderColor[i]);
-        for (size_t channel = 0; channel < 4; ++channel)
+        for (size_t channel = 0; channel < std::size(editable->Colors[i]); ++channel)
         {
             EXPECT_FLOAT_EQ(editable->Colors[i][channel], display->Colors[i][channel]);
         }

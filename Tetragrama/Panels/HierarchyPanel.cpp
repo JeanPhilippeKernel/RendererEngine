@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 using namespace ZEngine;
@@ -1121,8 +1122,8 @@ namespace Tetragrama::Panels
                             {
                                 continue;
                             }
-                            char        at_label[96] = {};
-                            const auto* at_name      = ecs->GetComponent<NameComponent>(nodes[ai].EID);
+                            char        at_label[sizeof(NameComponent::Value) + sizeof("##att") + std::numeric_limits<uint32_t>::digits10 + 1] = {};
+                            const auto* at_name                                                                                                = ecs->GetComponent<NameComponent>(nodes[ai].EID);
                             snprintf(at_label, sizeof(at_label), "%s##att%u", at_name ? at_name->Value : "Actor", ai);
                             if (ZUIMenuItemEx(ctx, at_label, nullptr))
                             {

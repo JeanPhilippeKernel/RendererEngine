@@ -313,9 +313,10 @@ TEST(EditorConfigurationTest, LuaGameplayRequiresExplicitBooleanOptIn)
 {
     TemporaryProjectConfiguration project = {};
     ASSERT_TRUE(std::filesystem::create_directories(project.Root));
-    const auto                           config_path = project.Root / "project.json";
-    ZEngine::Core::Memory::MemoryManager memory      = {};
-    memory.Initialize(ZMega(4), {});
+    const auto                           config_path    = project.Root / "project.json";
+    ZEngine::Core::Memory::MemoryManager memory         = {};
+    constexpr auto                       TestArenaBytes = ZMega(4);
+    memory.Initialize(TestArenaBytes, {});
     for (const auto* setting : {"true", "false", "\"true\""})
     {
         {

@@ -1378,6 +1378,7 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
         for (const auto& input : Specification.Inputs)
         {
             auto texture = m_device->GlobalTextures.Access(input);
+            ZENGINE_VALIDATE_ASSERT(texture != nullptr, "Render target input handle is invalid")
 
             if (width == 0)
             {
@@ -1397,12 +1398,14 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
                 ZENGINE_VALIDATE_ASSERT(height == texture->Height, "Render Target Height is invalid for Framebuffer creation")
             }
 
-            RenderTargets.push(input.Index);
+            // Access validates the handle against the manager's uint32_t capacity.
+            RenderTargets.push(static_cast<uint32_t>(input.Index));
         }
 
         for (const auto& output : Specification.ExternalOutputs)
         {
             auto texture = m_device->GlobalTextures.Access(output);
+            ZENGINE_VALIDATE_ASSERT(texture != nullptr, "Render target output handle is invalid")
 
             if (width == 0)
             {
@@ -1422,7 +1425,7 @@ namespace ZEngine::Rendering::Renderers::RenderPasses
                 ZENGINE_VALIDATE_ASSERT(height == texture->Height, "Render Target Height is invalid for Framebuffer creation")
             }
 
-            RenderTargets.push(output.Index);
+            RenderTargets.push(static_cast<uint32_t>(output.Index));
         }
 
         RenderAreaWidth  = width;

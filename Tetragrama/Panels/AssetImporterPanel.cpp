@@ -602,7 +602,8 @@ namespace Tetragrama::Panels
             return false;
         }
         secure_strncpy(asset_name, sizeof(asset_name), name, name_length);
-        snprintf(asset_file, sizeof(asset_file), "%s%s", asset_name, suffix);
+        secure_strncpy(asset_file, sizeof(asset_file), asset_name, name_length);
+        secure_memcpy(asset_file + name_length, sizeof(asset_file) - name_length, suffix, sizeof(suffix));
 
         m_local_arena.Clear();
         config          = {};

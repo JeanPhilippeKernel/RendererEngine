@@ -17,7 +17,7 @@ jobs:
     name: deploy-linux-${{ inputs.configuration }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           name: Build-linux-Release
           path: Result.Linux.x64.${{ inputs.configuration }}

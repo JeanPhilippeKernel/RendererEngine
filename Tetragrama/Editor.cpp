@@ -21,6 +21,7 @@
 #if defined(ZENGINE_EDITOR_LUA)
 #include <ZEngine/Gameplay/LuaWorldBehavior.h>
 #endif
+#include <ZEngine/Helpers/Filesystem.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Importers/ImportCoordinator.h>
 #include <ZEngine/Input/InputManager.h>
@@ -1800,7 +1801,7 @@ namespace Tetragrama
 #if defined(ZENGINE_EDITOR_LUA)
             if (WorkingSpacePath && WorkingSpacePath[0])
             {
-                m_lua_authoring_path                = std::filesystem::u8path(WorkingSpacePath) / "Assets" / "Gameplay" / "gameplay.zegameplay";
+                m_lua_authoring_path                = ZEngine::Helpers::PathFromUTF8(WorkingSpacePath) / "Assets" / "Gameplay" / "gameplay.zegameplay";
                 const ECS::RuntimeWorldBehavior lua = {
                     .Prepare = +[](void* context, ECS::Scene& world, ECS::RuntimeBehaviorResources resources) noexcept -> void* {
                         const auto&                               editor = *static_cast<const Editor*>(context);
@@ -1932,7 +1933,7 @@ namespace Tetragrama
             auto* engine = Engine::GetContext();
             if (m_project_lua_installed && engine && engine->VFS && WorkingSpacePath && Session.Editable())
             {
-                m_script_sync_error = ApplyLuaAuthoringEdit(*engine->VFS, std::filesystem::u8path(WorkingSpacePath), {.Operation = LuaAuthoringOperation::SyncScripts});
+                m_script_sync_error = ApplyLuaAuthoringEdit(*engine->VFS, ZEngine::Helpers::PathFromUTF8(WorkingSpacePath), {.Operation = LuaAuthoringOperation::SyncScripts});
             }
             m_lua_authoring_catalog = Gameplay::ReadLuaProjectSources(m_lua_authoring_path).Catalog;
         }
@@ -1946,7 +1947,7 @@ namespace Tetragrama
             return "Gameplay assets can only be edited in an opted-in project while Play is stopped.";
         }
         const auto workspace = std::string_view(WorkingSpacePath);
-        if (const auto* error = ApplyLuaAuthoringEdit(*engine->VFS, std::filesystem::path(std::u8string(workspace.begin(), workspace.end())), edit))
+        if (const auto* error = ApplyLuaAuthoringEdit(*engine->VFS, ZEngine::Helpers::PathFromUTF8(workspace), edit))
         {
             return error;
         }

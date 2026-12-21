@@ -260,14 +260,15 @@ TEST_F(ApplicationSimulationTest, ReplacementGameplayStaysDormantUntilItsWorldIs
     ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, catalog.Systems(), catalog.MaxCommands()));
     ASSERT_TRUE(ActivateRuntime());
 
-    Core::Memory::ArenaAllocator   next_arena    = {};
-    PaddedAtomic<bool>             occupied      = {};
-    SceneStorageSlot               slot          = {};
-    SceneStorageLease              lease         = {};
-    SceneDiagnostics               diagnostics   = {};
-    std::unique_ptr<SceneInstance> next          = {};
-    RuntimeWorldServices           next_services = {};
-    Memory.MainArena.CreateSubArena(ZMega(16), &next_arena, "ReplacementGameplayTest");
+    Core::Memory::ArenaAllocator   next_arena            = {};
+    PaddedAtomic<bool>             occupied              = {};
+    SceneStorageSlot               slot                  = {};
+    SceneStorageLease              lease                 = {};
+    SceneDiagnostics               diagnostics           = {};
+    std::unique_ptr<SceneInstance> next                  = {};
+    RuntimeWorldServices           next_services         = {};
+    constexpr auto                 ReplacementArenaBytes = ZMega(16);
+    Memory.MainArena.CreateSubArena(ReplacementArenaBytes, &next_arena, "ReplacementGameplayTest");
     slot = {&next_arena, &occupied};
     ASSERT_TRUE(SceneStorageLease::Acquire({&slot, 1}, &lease));
     ASSERT_TRUE(SceneInstance::Create(std::move(lease), &next, &diagnostics));
@@ -348,9 +349,10 @@ TEST_F(ApplicationSimulationTest, RuntimeCommandSaturationNeverFlushesAPartialBa
 
 TEST_F(ApplicationSimulationTest, FailedWorldBehaviorDiscardsCommandsAndReleasesItsState)
 {
-    static uint32_t releases           = 0;
-    releases                           = 0;
-    uint32_t                   initial = 41;
+    static uint32_t releases                        = 0;
+    releases                                        = 0;
+    static constexpr uint32_t  InitialBehaviorState = 41;
+    uint32_t                   initial              = InitialBehaviorState;
     const RuntimeWorldBehavior behavior{
         .Prepare = +[](void* context, Scene&, RuntimeBehaviorResources) noexcept -> void* { return new (std::nothrow) uint32_t{*static_cast<const uint32_t*>(context)}; },
         .Update =
@@ -361,11 +363,11 @@ TEST_F(ApplicationSimulationTest, FailedWorldBehaviorDiscardsCommandsAndReleases
             },
         .Release =
             +[](void* state) noexcept {
-                EXPECT_EQ(*static_cast<uint32_t*>(state), 42u);
+                EXPECT_EQ(*static_cast<uint32_t*>(state), InitialBehaviorState + 1);
                 delete static_cast<uint32_t*>(state);
                 ++releases;
             },
-        .StatusText = +[](const void* state) noexcept -> std::string_view { return *static_cast<const uint32_t*>(state) == 41u ? "ready" : "updated"; },
+        .StatusText = +[](const void* state) noexcept -> std::string_view { return *static_cast<const uint32_t*>(state) == InitialBehaviorState ? "ready" : "updated"; },
         .Context    = &initial,
     };
     ASSERT_TRUE(CreateRuntime());

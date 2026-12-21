@@ -40,12 +40,16 @@ namespace ZEngine::Cook
     // a node. No schema callback/string view survives its enumeration call.
     struct CookGraphOccurrence
     {
-        uint32_t    Scene            = CookGraphInvalidIndex;
-        uint32_t    Node             = CookGraphInvalidIndex;
-        uuids::uuid EntityUUID       = {};
-        char        SchemaKey[128]   = {};
-        char        FieldKey[128]    = {};
-        char        RequiredSlot[64] = {};
+        static constexpr size_t SchemaKeyCapacity                  = 128;
+        static constexpr size_t FieldKeyCapacity                   = 128;
+        static constexpr size_t RequiredSlotCapacity               = 64;
+
+        uint32_t                Scene                              = CookGraphInvalidIndex;
+        uint32_t                Node                               = CookGraphInvalidIndex;
+        uuids::uuid             EntityUUID                         = {};
+        char                    SchemaKey[SchemaKeyCapacity]       = {};
+        char                    FieldKey[FieldKeyCapacity]         = {};
+        char                    RequiredSlot[RequiredSlotCapacity] = {};
     };
 
     // Run-owned forward graph. One checked, geometrically grown block contains

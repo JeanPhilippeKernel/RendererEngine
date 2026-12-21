@@ -234,3 +234,8 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(zEngineLib PRIVATE "-lobjc" "-framework AppKit" "-framework CoreGraphics" "-framework CoreServices" "-framework QuartzCore")
     target_compile_definitions(zEngineLib PUBLIC GLFW_EXPOSE_NATIVE_COCOA)
 endif()
+
+# The interpreter is optional; create its engine integration only when fetched.
+if(TARGET ze_lua)
+    add_subdirectory(Gameplay)
+endif()

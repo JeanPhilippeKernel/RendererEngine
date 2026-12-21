@@ -117,17 +117,19 @@ TEST_F(HandleManagerTest, FullCapacity)
 
 TEST_F(HandleManagerTest, ReuseSlot)
 {
-    int  value1     = 42;
-    int  value2     = 84;
+    constexpr int FirstValue  = 42;
+    constexpr int SecondValue = 84;
+    int           value1      = FirstValue;
+    int           value2      = SecondValue;
 
-    auto handle1    = handle_manager.Add(&value1);
-    int  firstIndex = handle1.Index;
+    auto          handle1     = handle_manager.Add(&value1);
+    const auto    firstIndex  = handle1.Index;
     handle_manager.Remove(handle1);
 
     auto handle2 = handle_manager.Add(&value2);
     EXPECT_EQ(handle2.Index, firstIndex);
     EXPECT_TRUE(handle2.Valid());
-    EXPECT_EQ(*handle_manager[handle2], 84);
+    EXPECT_EQ(*handle_manager[handle2], SecondValue);
 }
 
 TEST_F(HandleManagerTest, ConcurrentAccess)

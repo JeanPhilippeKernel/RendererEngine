@@ -2,6 +2,7 @@
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Core/VFS/VFSDiskBackend.h>
+#include <ZEngine/Helpers/Filesystem.h>
 #include <gtest/gtest.h>
 #include <chrono>
 #include <fstream>
@@ -23,7 +24,8 @@ protected:
 
     void                                 SetUp() override
     {
-        Memory.Initialize(ZMega(128), {});
+        constexpr auto TestArenaBytes = ZMega(128);
+        Memory.Initialize(TestArenaBytes, {});
         const auto root = std::filesystem::temp_directory_path() / ("zengine-lua-authoring-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         ASSERT_TRUE(std::filesystem::create_directory(root));
         Root              = root;
@@ -51,6 +53,14 @@ protected:
         return {std::istreambuf_iterator<char>(input), {}};
     }
 };
+
+TEST(EditorLuaAuthoringPathTest, ConvertsUtf8WorkspaceToNativePath)
+{
+    const std::string utf8   = "zengine-\xE5\xB7\xA5\xE6\x88\xBF";
+    const auto        native = ZEngine::Helpers::PathFromUTF8(utf8);
+    const auto        result = native.u8string();
+    EXPECT_EQ(std::string(result.begin(), result.end()), utf8);
+}
 
 TEST_F(EditorLuaAuthoringTest, FirstBehaviorCreatesUsableCatalogAndStableIdentities)
 {
