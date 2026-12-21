@@ -110,7 +110,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 hash                                   = HashAppend(hash, entry.ConstantId);
                 hash                                   = HashAppend(hash, entry.ByteCount);
                 for (uint32_t byte_index = 0; byte_index < entry.ByteCount; ++byte_index)
+                {
                     hash = HashAppend(hash, entry.Data[byte_index]);
+                }
             }
             return hash;
         }
@@ -118,15 +120,21 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         bool IsSpecializationKeyValid(const PSOSpecializationKey& key)
         {
             if (key.EntryCount > kMaxPSOSpecializationEntries)
+            {
                 return false;
+            }
 
             for (uint32_t entry_index = 0; entry_index < key.EntryCount; ++entry_index)
             {
                 const PSOSpecializationValueKey& entry = key.Entries[entry_index];
                 if (entry.ByteCount == 0 || entry.ByteCount > kMaxPSOSpecializationValueBytes)
+                {
                     return false;
+                }
                 if (entry_index > 0 && key.Entries[entry_index - 1].ConstantId >= entry.ConstantId)
+                {
                     return false;
+                }
             }
             return true;
         }
@@ -135,7 +143,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         {
             PSOSpecializationKey key = {};
             if (!specialization_info || specialization_info->mapEntryCount == 0)
+            {
                 return key;
+            }
 
             ZENGINE_VALIDATE_ASSERT(specialization_info->mapEntryCount <= kMaxPSOSpecializationEntries, "PSO specialization-constant entry capacity exceeded")
             ZENGINE_VALIDATE_ASSERT(specialization_info->pMapEntries != nullptr, "PSO specialization map entries are null")
@@ -166,7 +176,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 key.Entries[index] = current;
             }
             for (uint32_t entry_index = 1; entry_index < key.EntryCount; ++entry_index)
+            {
                 ZENGINE_VALIDATE_ASSERT(key.Entries[entry_index - 1].ConstantId != key.Entries[entry_index].ConstantId, "PSO specialization constant IDs must be unique")
+            }
             return key;
         }
 
@@ -175,7 +187,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             ZENGINE_VALIDATE_ASSERT(out_info != nullptr && IsSpecializationKeyValid(key), "PSO specialization key is invalid")
             *out_info = {};
             if (key.EntryCount == 0)
+            {
                 return;
+            }
 
             size_t data_offset = 0;
             for (uint32_t entry_index = 0; entry_index < key.EntryCount; ++entry_index)
@@ -202,7 +216,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             {
                 crc ^= data[i];
                 for (uint32_t bit = 0; bit < 8; ++bit)
+                {
                     crc = (crc >> 1U) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
+                }
             }
             return ~crc;
         }
@@ -251,11 +267,17 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         bool IsPersistentCacheHeaderValid(const uint8_t (&header)[kPersistentCacheHeaderBytes], const VkPhysicalDeviceProperties& properties, uint64_t file_size)
         {
             if (ReadUint32LE(header + PersistentCacheMagicOffset) != kPersistentCacheMagic || ReadUint32LE(header + PersistentCacheVersionOffset) != kPersistentCacheVersion || ReadUint32LE(header + PersistentCacheHeaderSizeOffset) != kPersistentCacheHeaderBytes)
+            {
                 return false;
+            }
             if (ReadUint32LE(header + PersistentCacheVendorIdOffset) != properties.vendorID || ReadUint32LE(header + PersistentCacheDeviceIdOffset) != properties.deviceID || ReadUint32LE(header + PersistentCacheDriverVersionOffset) != properties.driverVersion || ReadUint32LE(header + PersistentCacheApiVersionOffset) != properties.apiVersion || ReadUint32LE(header + PersistentCacheEngineVersionOffset) != kPersistentCacheEngineVersion || ReadUint32LE(header + PersistentCachePlatformOffset) != kPersistentCachePlatform)
+            {
                 return false;
+            }
             if (Helpers::secure_memcmp(header + PersistentCacheUuidOffset, VK_UUID_SIZE, properties.pipelineCacheUUID, VK_UUID_SIZE, VK_UUID_SIZE) != 0)
+            {
                 return false;
+            }
             const uint64_t blob_size = ReadUint64LE(header + PersistentCacheBlobSizeOffset);
             return blob_size <= kMaxPersistentCacheBytes && file_size == kPersistentCacheHeaderBytes + blob_size;
         }
@@ -278,9 +300,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         bool IsWarmupRecipeHeaderValid(const uint8_t (&header)[kWarmupRecipeHeaderBytes], uint64_t file_size)
         {
             if (ReadUint32LE(header + WarmupRecipeMagicOffset) != kWarmupRecipeMagic || ReadUint32LE(header + WarmupRecipeVersionOffset) != kWarmupRecipeVersion || ReadUint32LE(header + WarmupRecipeHeaderSizeOffset) != kWarmupRecipeHeaderBytes || ReadUint32LE(header + WarmupRecipeRecordSizeOffset) != sizeof(PSOWarmupRecipe))
+            {
                 return false;
+            }
             if (ReadUint32LE(header + WarmupRecipeEngineVersionOffset) != kPersistentCacheEngineVersion || ReadUint32LE(header + WarmupRecipePlatformOffset) != kPersistentCachePlatform || ReadUint32LE(header + WarmupRecipePointerSizeOffset) != sizeof(void*))
+            {
                 return false;
+            }
             const uint32_t count        = ReadUint32LE(header + WarmupRecipeCountOffset);
             const uint64_t payload_size = ReadUint64LE(header + WarmupRecipePayloadBytesOffset);
             return count <= kMaxPSOWarmupRecipes && payload_size == static_cast<uint64_t>(count) * sizeof(PSOWarmupRecipe) && file_size == kWarmupRecipeHeaderBytes + payload_size;
@@ -289,10 +315,14 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         bool CopyWarmupShaderName(char (&destination)[kMaxPSOWarmupShaderNameBytes], cstring source)
         {
             if (!source)
+            {
                 return false;
+            }
             const size_t source_size = Helpers::secure_strlen(source);
             if (source_size == 0 || source_size >= sizeof(destination))
+            {
                 return false;
+            }
             Helpers::secure_memset(destination, 0, sizeof(destination), sizeof(destination));
             Helpers::secure_memcpy(destination, sizeof(destination), source, source_size);
             return true;
@@ -330,7 +360,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             for (size_t index = 0; index < sizeof(shader_name); ++index)
             {
                 if (shader_name[index] == '\0')
+                {
                     return index;
+                }
             }
             return sizeof(shader_name);
         }
@@ -376,7 +408,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         bool IsWarmupRecipeValid(const PSOWarmupRecipe& recipe)
         {
             if (recipe.ShaderContentHash == 0 || GetWarmupShaderNameLength(recipe.ShaderName) == 0 || GetWarmupShaderNameLength(recipe.ShaderName) == sizeof(recipe.ShaderName))
+            {
                 return false;
+            }
 
             if (recipe.RecipeKind == PSOWarmupRecipe::Kind::Compute)
             {
@@ -384,37 +418,53 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             }
 
             if (recipe.RecipeKind != PSOWarmupRecipe::Kind::Graphics)
+            {
                 return false;
+            }
 
             const PSOGraphicsPipelineKey&        graphics      = recipe.Graphics;
             const PSOCompatibilityRenderPassKey& compatibility = recipe.Compatibility;
             if (graphics.CreateFlags != 0 || graphics.Subpass != 0 || graphics.ShaderStageCount == 0 || graphics.ShaderStageCount > kMaxPSOGraphicsShaderStages || graphics.VertexBindingCount > kMaxPSOVertexBindings || graphics.VertexAttributeCount > kMaxPSOVertexAttributes || graphics.ColorBlendAttachmentCount > kMaxPSOColorBlendAttachments || graphics.RenderingColorAttachmentCount > kMaxPSOColorBlendAttachments || graphics.ViewportCount != 1 || graphics.ScissorCount != 1 || graphics.Layout.CachedIdentity != 0 || graphics.Layout.ExternalHandle != VK_NULL_HANDLE ||
                 graphics.RenderPass.CachedIdentity != 0 || graphics.RenderPass.ExternalHandle != VK_NULL_HANDLE)
+            {
                 return false;
+            }
             if (!IsVulkanBool(graphics.UsesDynamicRendering))
+            {
                 return false;
+            }
 
             if (graphics.UsesDynamicRendering == VK_TRUE)
             {
                 if (graphics.RenderingColorAttachmentCount != graphics.ColorBlendAttachmentCount || compatibility.AttachmentCount != 0 || compatibility.ColorAttachmentCount != 0 || compatibility.DepthAttachmentIndex != VK_ATTACHMENT_UNUSED)
+                {
                     return false;
+                }
                 for (uint32_t index = 0; index < graphics.RenderingColorAttachmentCount; ++index)
                 {
                     if (graphics.RenderingColorAttachmentFormats[index] == VK_FORMAT_UNDEFINED)
+                    {
                         return false;
+                    }
                 }
             }
             else
             {
                 if (!IsCompatibilityRenderPassKeyValid(compatibility) || graphics.ColorBlendAttachmentCount != compatibility.ColorAttachmentCount)
+                {
                     return false;
+                }
                 if (compatibility.DepthAttachmentIndex != VK_ATTACHMENT_UNUSED && compatibility.DepthAttachmentIndex >= compatibility.AttachmentCount)
+                {
                     return false;
+                }
                 for (uint32_t index = 0; index < compatibility.AttachmentCount; ++index)
                 {
                     const PSOCompatibilityAttachmentKey& attachment = compatibility.Attachments[index];
                     if (attachment.Format == VK_FORMAT_UNDEFINED || attachment.Samples != graphics.RasterizationSamples)
+                    {
                         return false;
+                    }
                 }
             }
 
@@ -423,13 +473,17 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             {
                 const PSOGraphicsShaderStageKey& stage = graphics.ShaderStages[index];
                 if (stage.ModuleIdentity != 0 || stage.Generation != 0 || !IsSpecializationKeyValid(stage.Specialization) || (stage.Stage != VK_SHADER_STAGE_VERTEX_BIT && stage.Stage != VK_SHADER_STAGE_FRAGMENT_BIT) || (stage_mask & stage.Stage) != 0)
+                {
                     return false;
+                }
                 stage_mask |= stage.Stage;
             }
 
             if (!IsVulkanBool(graphics.PrimitiveRestartEnable) || !IsVulkanBool(graphics.DepthClampEnable) || !IsVulkanBool(graphics.RasterizerDiscardEnable) || !IsVulkanBool(graphics.DepthBiasEnable) || !IsVulkanBool(graphics.SampleShadingEnable) || !IsVulkanBool(graphics.AlphaToCoverageEnable) || !IsVulkanBool(graphics.AlphaToOneEnable) || !IsVulkanBool(graphics.HasDepthStencilState) || !IsVulkanBool(graphics.DepthTestEnable) || !IsVulkanBool(graphics.DepthWriteEnable) || !IsVulkanBool(graphics.DepthBoundsTestEnable) ||
                 !IsVulkanBool(graphics.StencilTestEnable) || !IsVulkanBool(graphics.LogicOpEnable))
+            {
                 return false;
+            }
 
             return graphics.RasterizationSamples != 0;
         }
@@ -438,7 +492,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         {
             const size_t shader_name_length = GetWarmupShaderNameLength(shader_name);
             if (shader_name_length == 0 || shader_name_length == sizeof(shader_name))
+            {
                 return nullptr;
+            }
 
             char* persistent_name = ZPushString(device->Arena, shader_name_length + 1);
             Helpers::secure_memcpy(persistent_name, shader_name_length + 1, shader_name, shader_name_length);
@@ -455,7 +511,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             for (const VkPipelineShaderStageCreateInfo& create_info : shader.ShaderCreateInfos)
             {
                 if (create_info.stage == stage)
+                {
                     return &create_info;
+                }
             }
             return nullptr;
         }
@@ -653,7 +711,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             }
 
             for (uint32_t i = 1; i < key.BindingCount; ++i)
+            {
                 ZENGINE_VALIDATE_ASSERT(key.Bindings[i - 1].Binding != key.Bindings[i].Binding, "Descriptor-set layout bindings must be unique")
+            }
         }
 
         void SortPushConstantRanges(PSOPipelineLayoutKey& key)
@@ -666,7 +726,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 {
                     const auto& previous = key.PushConstants[index - 1];
                     if (previous.Offset < current.Offset || (previous.Offset == current.Offset && previous.Size < current.Size) || (previous.Offset == current.Offset && previous.Size == current.Size && previous.ShaderStages <= current.ShaderStages))
+                    {
                         break;
+                    }
                     key.PushConstants[index] = previous;
                     --index;
                 }
@@ -704,7 +766,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             }
 
             for (uint32_t i = 1; i < key.ShaderStageCount; ++i)
+            {
                 ZENGINE_VALIDATE_ASSERT(key.ShaderStages[i - 1].Stage != key.ShaderStages[i].Stage, "Graphics pipeline shader stages must be unique")
+            }
         }
 
         void SortVertexBindings(PSOGraphicsPipelineKey& key)
@@ -722,7 +786,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             }
 
             for (uint32_t i = 1; i < key.VertexBindingCount; ++i)
+            {
                 ZENGINE_VALIDATE_ASSERT(key.VertexBindings[i - 1].Binding != key.VertexBindings[i].Binding, "Graphics pipeline vertex bindings must be unique")
+            }
         }
 
         void SortVertexAttributes(PSOGraphicsPipelineKey& key)
@@ -740,7 +806,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             }
 
             for (uint32_t i = 1; i < key.VertexAttributeCount; ++i)
+            {
                 ZENGINE_VALIDATE_ASSERT(key.VertexAttributes[i - 1].Location != key.VertexAttributes[i].Location, "Graphics pipeline vertex attribute locations must be unique")
+            }
         }
 
         PSOStencilOpStateKey MakeStencilOpStateKey(const VkStencilOpState& state)
@@ -785,10 +853,16 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     bool PSOImmutableSamplerListKey::operator==(const PSOImmutableSamplerListKey& other) const
     {
         if (SamplerCount != other.SamplerCount)
+        {
             return false;
+        }
         for (uint32_t sampler_index = 0; sampler_index < SamplerCount; ++sampler_index)
+        {
             if (Samplers[sampler_index] != other.Samplers[sampler_index])
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -800,10 +874,16 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     bool PSOCompatibilityRenderPassKey::operator==(const PSOCompatibilityRenderPassKey& other) const
     {
         if (AttachmentCount != other.AttachmentCount || ColorAttachmentCount != other.ColorAttachmentCount || DepthAttachmentIndex != other.DepthAttachmentIndex || ViewMask != other.ViewMask)
+        {
             return false;
+        }
         for (uint32_t i = 0; i < AttachmentCount; ++i)
+        {
             if (!(Attachments[i] == other.Attachments[i]))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -815,17 +895,25 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     bool PSOSpecializationValueKey::operator==(const PSOSpecializationValueKey& other) const
     {
         if (ConstantId != other.ConstantId || ByteCount != other.ByteCount)
+        {
             return false;
+        }
         return Helpers::secure_memcmp(Data, sizeof(Data), other.Data, sizeof(other.Data), ByteCount) == 0;
     }
 
     bool PSOSpecializationKey::operator==(const PSOSpecializationKey& other) const
     {
         if (EntryCount != other.EntryCount)
+        {
             return false;
+        }
         for (uint32_t entry_index = 0; entry_index < EntryCount; ++entry_index)
+        {
             if (!(Entries[entry_index] == other.Entries[entry_index]))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -876,36 +964,68 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             SampleShadingEnable != other.SampleShadingEnable || MinSampleShadingBits != other.MinSampleShadingBits || AlphaToCoverageEnable != other.AlphaToCoverageEnable || AlphaToOneEnable != other.AlphaToOneEnable || HasDepthStencilState != other.HasDepthStencilState || DepthStencilFlags != other.DepthStencilFlags || DepthTestEnable != other.DepthTestEnable || DepthWriteEnable != other.DepthWriteEnable || DepthCompareOp != other.DepthCompareOp || DepthBoundsTestEnable != other.DepthBoundsTestEnable || StencilTestEnable != other.StencilTestEnable ||
             MinDepthBoundsBits != other.MinDepthBoundsBits || MaxDepthBoundsBits != other.MaxDepthBoundsBits || ColorBlendFlags != other.ColorBlendFlags || LogicOpEnable != other.LogicOpEnable || LogicOp != other.LogicOp || ColorBlendAttachmentCount != other.ColorBlendAttachmentCount || UsesDynamicRendering != other.UsesDynamicRendering || RenderingViewMask != other.RenderingViewMask || RenderingColorAttachmentCount != other.RenderingColorAttachmentCount || RenderingDepthAttachmentFormat != other.RenderingDepthAttachmentFormat ||
             RenderingStencilAttachmentFormat != other.RenderingStencilAttachmentFormat || !(Layout == other.Layout) || !(RenderPass == other.RenderPass) || !(FrontStencil == other.FrontStencil) || !(BackStencil == other.BackStencil))
+        {
             return false;
+        }
 
         for (uint32_t i = 0; i < 4; ++i)
+        {
             if (BlendConstantBits[i] != other.BlendConstantBits[i])
+            {
                 return false;
+            }
+        }
         for (uint32_t i = 0; i < RenderingColorAttachmentCount; ++i)
+        {
             if (RenderingColorAttachmentFormats[i] != other.RenderingColorAttachmentFormats[i])
+            {
                 return false;
+            }
+        }
         for (uint32_t i = 0; i < ShaderStageCount; ++i)
+        {
             if (!(ShaderStages[i] == other.ShaderStages[i]))
+            {
                 return false;
+            }
+        }
         for (uint32_t i = 0; i < VertexBindingCount; ++i)
+        {
             if (!(VertexBindings[i] == other.VertexBindings[i]))
+            {
                 return false;
+            }
+        }
         for (uint32_t i = 0; i < VertexAttributeCount; ++i)
+        {
             if (!(VertexAttributes[i] == other.VertexAttributes[i]))
+            {
                 return false;
+            }
+        }
         for (uint32_t i = 0; i < ColorBlendAttachmentCount; ++i)
+        {
             if (!(ColorBlendAttachments[i] == other.ColorBlendAttachments[i]))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
     bool PSODescriptorSetLayoutKey::operator==(const PSODescriptorSetLayoutKey& other) const
     {
         if (CreateFlags != other.CreateFlags || BindingCount != other.BindingCount)
+        {
             return false;
+        }
         for (uint32_t i = 0; i < BindingCount; ++i)
+        {
             if (!(Bindings[i] == other.Bindings[i]))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -922,13 +1042,23 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     bool PSOPipelineLayoutKey::operator==(const PSOPipelineLayoutKey& other) const
     {
         if (SetLayoutCount != other.SetLayoutCount || PushConstantCount != other.PushConstantCount)
+        {
             return false;
+        }
         for (uint32_t i = 0; i < SetLayoutCount; ++i)
+        {
             if (!(SetLayouts[i] == other.SetLayouts[i]))
+            {
                 return false;
+            }
+        }
         for (uint32_t i = 0; i < PushConstantCount; ++i)
+        {
             if (!(PushConstants[i] == other.PushConstants[i]))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -990,22 +1120,32 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         const ShaderInvalidationContext& invalidation = *static_cast<const ShaderInvalidationContext*>(context);
         if (key.Shader.Generation != invalidation.Generation)
+        {
             return false;
+        }
 
         // A live pass may still submit a pinned pipeline.
         if (entry.PinCount != 0)
+        {
             return false;
+        }
 
         for (uint32_t module_index = 0; module_index < invalidation.ModuleCount; ++module_index)
         {
             if (key.Shader.ModuleIdentity != reinterpret_cast<uintptr_t>(invalidation.ShaderModules[module_index]))
+            {
                 continue;
+            }
 
             if (entry.AsyncJobIndex != UINT32_MAX)
+            {
                 invalidation.Cache->CancelAsyncPipelineJob(entry.AsyncJobIndex);
+            }
             invalidation.Cache->QueuePipelineWaiters(entry, VK_NULL_HANDLE);
             if (entry.State == PSOPipelineState::Ready)
+            {
                 invalidation.Cache->RetirePipeline(entry.Handle);
+            }
             ++invalidation.Cache->m_telemetry.InvalidatedComputePipelines;
             return true;
         }
@@ -1016,24 +1156,34 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         const ShaderInvalidationContext& invalidation = *static_cast<const ShaderInvalidationContext*>(context);
         if (entry.PinCount != 0)
+        {
             return false;
+        }
 
         for (uint32_t stage_index = 0; stage_index < key.ShaderStageCount; ++stage_index)
         {
             const PSOGraphicsShaderStageKey& stage = key.ShaderStages[stage_index];
             if (stage.Generation != invalidation.Generation)
+            {
                 continue;
+            }
 
             for (uint32_t module_index = 0; module_index < invalidation.ModuleCount; ++module_index)
             {
                 if (stage.ModuleIdentity != reinterpret_cast<uintptr_t>(invalidation.ShaderModules[module_index]))
+                {
                     continue;
+                }
 
                 if (entry.AsyncJobIndex != UINT32_MAX)
+                {
                     invalidation.Cache->CancelAsyncPipelineJob(entry.AsyncJobIndex);
+                }
                 invalidation.Cache->QueuePipelineWaiters(entry, VK_NULL_HANDLE);
                 if (entry.State == PSOPipelineState::Ready)
+                {
                     invalidation.Cache->RetirePipeline(entry.Handle);
+                }
                 ++invalidation.Cache->m_telemetry.InvalidatedGraphicsPipelines;
                 return true;
             }
@@ -1045,35 +1195,45 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         DescriptorSetLayoutIdentityContext& lookup = *static_cast<DescriptorSetLayoutIdentityContext*>(context);
         if (entry.Handle == lookup.Handle)
+        {
             lookup.Identity = entry.Identity;
+        }
     }
 
     void PSOCache::FindImmutableSamplerListIdentity(void* context, const ImmutableSamplerListEntry& entry)
     {
         ImmutableSamplerListIdentityContext& lookup = *static_cast<ImmutableSamplerListIdentityContext*>(context);
         if (entry.Identity == lookup.Identity)
+        {
             lookup.Entry = &entry;
+        }
     }
 
     void PSOCache::FindPipelineLayoutIdentity(void* context, const PipelineLayoutEntry& entry)
     {
         PipelineLayoutIdentityContext& lookup = *static_cast<PipelineLayoutIdentityContext*>(context);
         if (entry.Handle == lookup.Handle)
+        {
             lookup.Identity = entry.Identity;
+        }
     }
 
     void PSOCache::FindCompatibilityRenderPassIdentity(void* context, const CompatibilityRenderPassEntry& entry)
     {
         CompatibilityRenderPassIdentityContext& lookup = *static_cast<CompatibilityRenderPassIdentityContext*>(context);
         if (entry.Handle == lookup.Handle)
+        {
             lookup.Identity = entry.Identity;
+        }
     }
 
     void PSOCache::AdjustComputePipelinePin(void* context, ComputePipelineEntry& entry)
     {
         const PipelinePinContext& pin = *static_cast<const PipelinePinContext*>(context);
         if (entry.Handle != pin.Handle)
+        {
             return;
+        }
 
         if (pin.Pin)
         {
@@ -1091,7 +1251,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         const PipelinePinContext& pin = *static_cast<const PipelinePinContext*>(context);
         if (entry.Handle != pin.Handle)
+        {
             return;
+        }
 
         if (pin.Pin)
         {
@@ -1110,7 +1272,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         (void) key;
         PipelineEvictionContext& eviction = *static_cast<PipelineEvictionContext*>(context);
         if ((entry.State != PSOPipelineState::Ready && entry.State != PSOPipelineState::Failed) || entry.PinCount != 0 || eviction.CurrentFrame < entry.LastUsedFrame || eviction.CurrentFrame - entry.LastUsedFrame < kPSOPipelineEvictionAge)
+        {
             return false;
+        }
 
         eviction.Cache->RetirePipeline(entry.Handle);
         ++eviction.Cache->m_telemetry.EvictedComputePipelines;
@@ -1122,7 +1286,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         (void) key;
         PipelineEvictionContext& eviction = *static_cast<PipelineEvictionContext*>(context);
         if ((entry.State != PSOPipelineState::Ready && entry.State != PSOPipelineState::Failed) || entry.PinCount != 0 || eviction.CurrentFrame < entry.LastUsedFrame || eviction.CurrentFrame - entry.LastUsedFrame < kPSOPipelineEvictionAge)
+        {
             return false;
+        }
 
         eviction.Cache->RetirePipeline(entry.Handle);
         ++eviction.Cache->m_telemetry.EvictedGraphicsPipelines;
@@ -1154,7 +1320,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::Shutdown()
     {
         if (!m_device)
+        {
             return;
+        }
 
         StopAsyncPipelineCompilation();
         DrainRetiredShaderModules();
@@ -1518,9 +1686,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
 
             VkAttachmentReference reference = {.attachment = i, .layout = static_cast<VkImageLayout>(source.ReferenceLayout)};
             if (i == key.DepthAttachmentIndex)
+            {
                 depth_reference = reference;
+            }
             else
+            {
                 colors[color_index++] = reference;
+            }
         }
 
         VkSubpassDescription subpass       = {};
@@ -1563,7 +1735,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         ++m_telemetry.ComputePipelineMisses;
 
         if (!created && entry->AsyncJobIndex != UINT32_MAX)
+        {
             CancelAsyncPipelineJob(entry->AsyncJobIndex);
+        }
         entry->State         = PSOPipelineState::Compiling;
         entry->Generation    = shader_generation;
         entry->AsyncJobIndex = UINT32_MAX;
@@ -1593,7 +1767,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         ++m_telemetry.GraphicsPipelineMisses;
 
         if (!created && entry->AsyncJobIndex != UINT32_MAX)
+        {
             CancelAsyncPipelineJob(entry->AsyncJobIndex);
+        }
         entry->State         = PSOPipelineState::Compiling;
         entry->Generation    = shader_generation;
         entry->AsyncJobIndex = UINT32_MAX;
@@ -1613,9 +1789,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         if (!m_accept_async_jobs)
         {
             if (critical)
+            {
                 return GetOrCreateComputePipeline(create_info, shader_generation);
+            }
             if (callback)
+            {
                 callback(callback_context, VK_NULL_HANDLE);
+            }
             return VK_NULL_HANDLE;
         }
 
@@ -1642,7 +1822,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             ++m_telemetry.ComputePipelineHits;
             entry->LastUsedFrame = GetCurrentFrameMarker();
             if (callback)
+            {
                 callback(callback_context, entry->Handle);
+            }
             return entry->Handle;
         }
 
@@ -1657,12 +1839,18 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 return VK_NULL_HANDLE;
             }
             if (AppendWaiter(*entry, waiter))
+            {
                 return VK_NULL_HANDLE;
+            }
             ++m_telemetry.AsyncPipelineWaiterOverflows;
             if (critical)
+            {
                 return GetOrCreateComputePipeline(create_info, shader_generation);
+            }
             if (callback)
+            {
                 callback(callback_context, VK_NULL_HANDLE);
+            }
             return VK_NULL_HANDLE;
         }
 
@@ -1672,9 +1860,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             ++m_telemetry.AsyncPipelineJobOverflows;
             m_compute_pipelines.Erase(hash, key);
             if (critical)
+            {
                 return GetOrCreateComputePipeline(create_info, shader_generation);
+            }
             if (callback)
+            {
                 callback(callback_context, VK_NULL_HANDLE);
+            }
             return VK_NULL_HANDLE;
         }
 
@@ -1704,9 +1896,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         if (!m_accept_async_jobs)
         {
             if (critical)
+            {
                 return GetOrCreateGraphicsPipeline(create_info, shader_generation);
+            }
             if (callback)
+            {
                 callback(callback_context, VK_NULL_HANDLE);
+            }
             return VK_NULL_HANDLE;
         }
 
@@ -1733,7 +1929,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             ++m_telemetry.GraphicsPipelineHits;
             entry->LastUsedFrame = GetCurrentFrameMarker();
             if (callback)
+            {
                 callback(callback_context, entry->Handle);
+            }
             return entry->Handle;
         }
 
@@ -1748,12 +1946,18 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 return VK_NULL_HANDLE;
             }
             if (AppendWaiter(*entry, waiter))
+            {
                 return VK_NULL_HANDLE;
+            }
             ++m_telemetry.AsyncPipelineWaiterOverflows;
             if (critical)
+            {
                 return GetOrCreateGraphicsPipeline(create_info, shader_generation);
+            }
             if (callback)
+            {
                 callback(callback_context, VK_NULL_HANDLE);
+            }
             return VK_NULL_HANDLE;
         }
 
@@ -1763,9 +1967,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             ++m_telemetry.AsyncPipelineJobOverflows;
             m_graphics_pipelines.Erase(hash, key);
             if (critical)
+            {
                 return GetOrCreateGraphicsPipeline(create_info, shader_generation);
+            }
             if (callback)
+            {
                 callback(callback_context, VK_NULL_HANDLE);
+            }
             return VK_NULL_HANDLE;
         }
 
@@ -1832,11 +2040,15 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::FlushAsyncPipelineJobs()
     {
         if (!m_device)
+        {
             return;
+        }
 
         AsyncPipelineCompletion completion = {};
         while (m_async_completions.pop(completion))
+        {
             PublishAsyncCompletion(completion);
+        }
 
         DrainRetiredShaderModules();
         DispatchQueuedAsyncPipelineJobs();
@@ -1846,14 +2058,18 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::StopAsyncPipelineCompilation()
     {
         if (!m_device)
+        {
             return;
+        }
 
         m_accept_async_jobs = false;
         for (uint32_t index = 0; index < kMaxPSOAsyncJobs; ++index)
         {
             AsyncPipelineJob& job = m_async_jobs[index];
             if (job.State == AsyncPipelineJobState::Free)
+            {
                 continue;
+            }
 
             if (job.Kind == AsyncPipelineKind::Compute)
             {
@@ -1876,9 +2092,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             }
 
             if (job.State == AsyncPipelineJobState::Queued)
+            {
                 job = {};
+            }
             else
+            {
                 job.State = AsyncPipelineJobState::Cancelled;
+            }
         }
 
         // Existing callbacks may belong to passes already being destroyed during shutdown.
@@ -1888,7 +2108,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         {
             AsyncPipelineCompletion completion = {};
             while (m_async_completions.pop(completion))
+            {
                 PublishAsyncCompletion(completion);
+            }
             std::this_thread::yield();
         }
         FlushAsyncPipelineJobs();
@@ -1898,7 +2120,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::RetireShaderModule(VkShaderModule shader_module)
     {
         if (shader_module == VK_NULL_HANDLE)
+        {
             return;
+        }
         if (!IsShaderModulePinnedByAsyncJob(shader_module))
         {
             RetireShaderModuleNow(shader_module);
@@ -1908,7 +2132,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         for (uint32_t index = 0; index < m_retired_shader_module_count; ++index)
         {
             if (m_retired_shader_modules[index].Handle == shader_module)
+            {
                 return;
+            }
         }
         ZENGINE_VALIDATE_ASSERT(m_retired_shader_module_count < kMaxPSORetiredShaderModules, "PSO retired shader-module capacity exceeded")
         m_retired_shader_modules[m_retired_shader_module_count++].Handle = shader_module;
@@ -1917,7 +2143,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::RetireShaderModuleNow(VkShaderModule shader_module) const
     {
         if (shader_module == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         Hardwares::DeferredFreeEntry entry = {};
         entry.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::VkHandle;
@@ -1932,19 +2160,25 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         {
             const AsyncPipelineJob& job = m_async_jobs[index];
             if (job.State == AsyncPipelineJobState::Free)
+            {
                 continue;
+            }
 
             if (job.Kind == AsyncPipelineKind::Compute)
             {
                 if (job.ComputeKey.Shader.ModuleIdentity == module_identity)
+                {
                     return true;
+                }
                 continue;
             }
 
             for (uint32_t stage_index = 0; stage_index < job.GraphicsKey.ShaderStageCount; ++stage_index)
             {
                 if (job.GraphicsKey.ShaderStages[stage_index].ModuleIdentity == module_identity)
+                {
                     return true;
+                }
             }
         }
         return false;
@@ -1978,7 +2212,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             {
                 const uint32_t bit = 1U << index;
                 if ((available & bit) == 0)
+                {
                     continue;
+                }
 
                 const uint32_t desired = available & ~bit;
                 if (m_available_worker_pipeline_caches.value.compare_exchange_weak(available, desired, std::memory_order_acq_rel, std::memory_order_acquire))
@@ -2003,7 +2239,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         for (uint32_t index = 0; index < kMaxPSOAsyncJobs; ++index)
         {
             if (m_async_jobs[index].State == AsyncPipelineJobState::Free)
+            {
                 return index;
+            }
         }
         return UINT32_MAX;
     }
@@ -2011,29 +2249,41 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::CancelAsyncPipelineJob(uint32_t job_index)
     {
         if (job_index >= kMaxPSOAsyncJobs)
+        {
             return;
+        }
 
         AsyncPipelineJob& job = m_async_jobs[job_index];
         if (job.State == AsyncPipelineJobState::Queued)
+        {
             job = {};
+        }
         else if (job.State == AsyncPipelineJobState::Running)
+        {
             job.State = AsyncPipelineJobState::Cancelled;
+        }
     }
 
     void PSOCache::DispatchQueuedAsyncPipelineJobs()
     {
         if (!m_accept_async_jobs || !Helpers::ThreadPoolHelper::IsInitialized())
+        {
             return;
+        }
 
         for (uint32_t index = 0; index < kMaxPSOAsyncJobs; ++index)
         {
             AsyncPipelineJob& job = m_async_jobs[index];
             if (job.State != AsyncPipelineJobState::Queued)
+            {
                 continue;
+            }
 
             uint32_t worker_cache_index = UINT32_MAX;
             if (!TryCheckoutWorkerPipelineCache(&worker_cache_index))
+            {
                 return;
+            }
 
             job.WorkerCacheIndex = worker_cache_index;
             job.State            = AsyncPipelineJobState::Running;
@@ -2052,7 +2302,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::QueuePipelineNotification(const PSOPipelineWaiter& waiter, VkPipeline pipeline)
     {
         if (!m_accept_async_jobs || !waiter.Callback)
+        {
             return;
+        }
 
         ZENGINE_VALIDATE_ASSERT(m_pending_notification_count < kMaxPSOAsyncJobs * kMaxPSOAsyncWaiters, "PSO pipeline notification capacity exceeded")
         m_pending_notifications[m_pending_notification_count++] = {.Waiter = waiter, .Pipeline = pipeline};
@@ -2061,14 +2313,18 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::QueuePipelineWaiters(ComputePipelineEntry& entry, VkPipeline pipeline)
     {
         for (uint32_t index = 0; index < entry.WaiterCount; ++index)
+        {
             QueuePipelineNotification(entry.Waiters[index], pipeline);
+        }
         entry.WaiterCount = 0;
     }
 
     void PSOCache::QueuePipelineWaiters(GraphicsPipelineEntry& entry, VkPipeline pipeline)
     {
         for (uint32_t index = 0; index < entry.WaiterCount; ++index)
+        {
             QueuePipelineNotification(entry.Waiters[index], pipeline);
+        }
         entry.WaiterCount = 0;
     }
 
@@ -2087,9 +2343,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     bool PSOCache::AppendWaiter(ComputePipelineEntry& entry, const PSOPipelineWaiter& waiter)
     {
         if (!waiter.Callback)
+        {
             return true;
+        }
         if (entry.WaiterCount == kMaxPSOAsyncWaiters)
+        {
             return false;
+        }
         entry.Waiters[entry.WaiterCount++] = waiter;
         return true;
     }
@@ -2097,9 +2357,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     bool PSOCache::AppendWaiter(GraphicsPipelineEntry& entry, const PSOPipelineWaiter& waiter)
     {
         if (!waiter.Callback)
+        {
             return true;
+        }
         if (entry.WaiterCount == kMaxPSOAsyncWaiters)
+        {
             return false;
+        }
         entry.Waiters[entry.WaiterCount++] = waiter;
         return true;
     }
@@ -2221,7 +2485,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         };
 
         while (!cache->m_async_completions.push(completion))
+        {
             std::this_thread::yield();
+        }
         cache->m_active_async_jobs.value.fetch_sub(1, std::memory_order_release);
     }
 
@@ -2365,7 +2631,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         color_blend.attachmentCount                          = key.ColorBlendAttachmentCount;
         color_blend.pAttachments                             = key.ColorBlendAttachmentCount == 0 ? &dummy_attachment : color_blend_attachments;
         for (uint32_t index = 0; index < 4; ++index)
+        {
             color_blend.blendConstants[index] = std::bit_cast<float>(key.BlendConstantBits[index]);
+        }
 
         VkDynamicState                   dynamic_states[]                                   = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dynamic_state                                      = {};
@@ -2378,7 +2646,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         if (key.UsesDynamicRendering == VK_TRUE)
         {
             for (uint32_t index = 0; index < key.RenderingColorAttachmentCount; ++index)
+            {
                 rendering_color_formats[index] = static_cast<VkFormat>(key.RenderingColorAttachmentFormats[index]);
+            }
             rendering_info.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
             rendering_info.viewMask                = key.RenderingViewMask;
             rendering_info.colorAttachmentCount    = key.RenderingColorAttachmentCount;
@@ -2411,7 +2681,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::PinPipeline(VkPipeline pipeline)
     {
         if (pipeline == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         PipelinePinContext context = {};
         context.Handle             = pipeline;
@@ -2424,7 +2696,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::UnpinPipeline(VkPipeline pipeline)
     {
         if (pipeline == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         PipelinePinContext context = {};
         context.Handle             = pipeline;
@@ -2448,15 +2722,21 @@ namespace ZEngine::Rendering::Renderers::Pipelines
 
         const auto cache_path = Core::VFS::VFSPath::Parse(kPersistentCacheFile);
         if (cache_path.Failed())
+        {
             return false;
+        }
 
         const auto temp_path = Core::VFS::VFSPath::Parse(kPersistentCacheTempFile);
         if (temp_path.Succeeded())
+        {
             (void) vfs.Remove(temp_path.Value());
+        }
 
         auto opened = vfs.Open(cache_path.Value(), Core::VFS::VFSOpenFlags::Read);
         if (opened.Failed())
+        {
             return false;
+        }
 
         Core::VFS::IVFSFile* file = opened.Value();
         auto                 size = file->Size();
@@ -2502,7 +2782,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         const VkResult  result                = vkCreatePipelineCache(m_device->LogicalDevice, &create_info, nullptr, &restored_cache);
         ZReleaseScratch(scratch);
         if (result != VK_SUCCESS)
+        {
             return false;
+        }
 
         vkDestroyPipelineCache(m_device->LogicalDevice, m_driver_pipeline_cache, nullptr);
         m_driver_pipeline_cache = restored_cache;
@@ -2519,7 +2801,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         size_t   blob_size = 0;
         VkResult result    = vkGetPipelineCacheData(m_device->LogicalDevice, m_driver_pipeline_cache, &blob_size, nullptr);
         if (result != VK_SUCCESS || blob_size > kMaxPersistentCacheBytes)
+        {
             return false;
+        }
 
         auto                             scratch = ZGetScratch(m_device->Arena);
         Core::Containers::Array<uint8_t> blob    = {};
@@ -2581,7 +2865,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         ZENGINE_VALIDATE_ASSERT(m_device != nullptr, "PSOCache is not initialized")
         if (!shader_modules || module_count == 0)
+        {
             return;
+        }
 
         ShaderInvalidationContext context = {};
         context.Cache                     = this;
@@ -2601,15 +2887,21 @@ namespace ZEngine::Rendering::Renderers::Pipelines
 
         const auto recipe_path = Core::VFS::VFSPath::Parse(kWarmupRecipeFile);
         if (recipe_path.Failed())
+        {
             return false;
+        }
 
         const auto temp_path = Core::VFS::VFSPath::Parse(kWarmupRecipeTempFile);
         if (temp_path.Succeeded())
+        {
             (void) vfs.Remove(temp_path.Value());
+        }
 
         auto opened = vfs.Open(recipe_path.Value(), Core::VFS::VFSOpenFlags::Read);
         if (opened.Failed())
+        {
             return false;
+        }
 
         Core::VFS::IVFSFile* file                 = opened.Value();
         const auto           size                 = file->Size();
@@ -2654,7 +2946,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         vfs.Close(file);
 
         if (CRC32(reinterpret_cast<const uint8_t*>(recipes), static_cast<size_t>(payload_size)) != ReadUint32LE(header + WarmupRecipeCrc32Offset))
+        {
             return false;
+        }
 
         m_warmup_recipe_count = 0;
         m_compute_pipelines.ForEach(nullptr, [](void*, ComputePipelineEntry& entry) { entry.WarmupRecorded = false; });
@@ -2676,7 +2970,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             else
             {
                 for (uint32_t stage_index = 0; stage_index < recipe.Graphics.ShaderStageCount; ++stage_index)
+                {
                     stages |= recipe.Graphics.ShaderStages[stage_index].Stage;
+                }
             }
 
             if (ComputeShaderContentHash(vfs, recipe.ShaderName, stages) != recipe.ShaderContentHash)
@@ -2708,13 +3004,17 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         const auto recipe_path     = Core::VFS::VFSPath::Parse(kWarmupRecipeFile);
         const auto temp_path       = Core::VFS::VFSPath::Parse(kWarmupRecipeTempFile);
         if (cache_directory.Failed() || recipe_path.Failed() || temp_path.Failed() || !EnsureCacheDirectory(vfs, cache_directory.Value()))
+        {
             return false;
+        }
 
         // A temporary recipe file is never authoritative and can be discarded safely.
         (void) vfs.Remove(temp_path.Value());
         auto opened = vfs.Open(temp_path.Value(), Core::VFS::VFSOpenFlags::Write | Core::VFS::VFSOpenFlags::Create | Core::VFS::VFSOpenFlags::Truncate);
         if (opened.Failed())
+        {
             return false;
+        }
 
         const uint64_t payload_size                     = static_cast<uint64_t>(m_warmup_recipe_count) * sizeof(PSOWarmupRecipe);
         const auto*    payload                          = reinterpret_cast<const uint8_t*>(m_warmup_recipes);
@@ -2746,7 +3046,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.WarmupShaderHash");
         if (!shader_name)
+        {
             return 0;
+        }
 
         constexpr uint64_t fnv_offset = 14695981039346656037ULL;
         constexpr uint64_t fnv_prime  = 1099511628211ULL;
@@ -2762,14 +3064,20 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             char      path[MAX_FILE_PATH_COUNT] = {};
             const int path_size                 = snprintf(path, sizeof(path), "/ZodiacEngine/Shaders/Cache/%s_%s.spv", shader_name, suffix);
             if (path_size <= 0 || static_cast<size_t>(path_size) >= sizeof(path))
+            {
                 return false;
+            }
 
             const auto parsed_path = Core::VFS::VFSPath::Parse(path);
             if (parsed_path.Failed())
+            {
                 return false;
+            }
             auto opened = vfs.Open(parsed_path.Value(), Core::VFS::VFSOpenFlags::Read);
             if (opened.Failed())
+            {
                 return false;
+            }
 
             Core::VFS::IVFSFile* file = opened.Value();
             const auto           size = file->Size();
@@ -2801,18 +3109,26 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         };
 
         if ((stages & VK_SHADER_STAGE_VERTEX_BIT) != 0 && !hash_stage("vertex", VK_SHADER_STAGE_VERTEX_BIT))
+        {
             return 0;
+        }
         if ((stages & VK_SHADER_STAGE_FRAGMENT_BIT) != 0 && !hash_stage("fragment", VK_SHADER_STAGE_FRAGMENT_BIT))
+        {
             return 0;
+        }
         if ((stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && !hash_stage("compute", VK_SHADER_STAGE_COMPUTE_BIT))
+        {
             return 0;
+        }
         return hash;
     }
 
     void PSOCache::RecordComputeWarmup(cstring shader_name, const PSOComputePipelineKey& key)
     {
         if (!m_warmup_vfs)
+        {
             return;
+        }
 
         // Cache entries identify the exact modules, shader generation and
         // variant. Re-polling a ready borrow must not synchronously reopen and
@@ -2831,10 +3147,14 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         recipe.Compute.Shader.Generation     = 0;
         recipe.Compute.Layout                = {};
         if (!CopyWarmupShaderName(recipe.ShaderName, shader_name))
+        {
             return;
+        }
         recipe.ShaderContentHash = ComputeShaderContentHash(*m_warmup_vfs, recipe.ShaderName, VK_SHADER_STAGE_COMPUTE_BIT);
         if (recipe.ShaderContentHash == 0)
+        {
             return;
+        }
         RecordWarmupRecipe(recipe);
         if (entry)
         {
@@ -2845,7 +3165,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     void PSOCache::RecordGraphicsWarmup(cstring shader_name, const PSOGraphicsPipelineKey& key, const PSOCompatibilityRenderPassKey& compatibility)
     {
         if (!m_warmup_vfs)
+        {
             return;
+        }
 
         auto* entry = m_graphics_pipelines.Find(HashGraphicsPipelineKey(key), key);
         if (entry && entry->WarmupRecorded)
@@ -2867,10 +3189,14 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             recipe.Graphics.ShaderStages[stage_index].Generation      = 0;
         }
         if (!CopyWarmupShaderName(recipe.ShaderName, shader_name))
+        {
             return;
+        }
         recipe.ShaderContentHash = ComputeShaderContentHash(*m_warmup_vfs, recipe.ShaderName, stages);
         if (recipe.ShaderContentHash == 0)
+        {
             return;
+        }
         RecordWarmupRecipe(recipe);
         if (entry)
         {
@@ -2884,9 +3210,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         {
             const PSOWarmupRecipe& existing = m_warmup_recipes[index];
             if (existing.RecipeKind != recipe.RecipeKind || existing.ShaderContentHash != recipe.ShaderContentHash || Helpers::secure_strcmp(existing.ShaderName, recipe.ShaderName) != 0)
+            {
                 continue;
+            }
             if ((recipe.RecipeKind == PSOWarmupRecipe::Kind::Compute && existing.Compute == recipe.Compute) || (recipe.RecipeKind == PSOWarmupRecipe::Kind::Graphics && existing.Graphics == recipe.Graphics && existing.Compatibility == recipe.Compatibility))
+            {
                 return;
+            }
         }
 
         if (m_warmup_recipe_count == kMaxPSOWarmupRecipes)
@@ -2901,11 +3231,15 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         Shaders::Shader* shader = CompileWarmupShader(m_device, recipe.ShaderName);
         if (!shader)
+        {
             return false;
+        }
 
         const VkPipelineShaderStageCreateInfo* stage = FindShaderStage(*shader, VK_SHADER_STAGE_COMPUTE_BIT);
         if (!stage)
+        {
             return false;
+        }
 
         VkPipelineLayoutCreateInfo layout_create_info                                                                = {};
         layout_create_info.sType                                                                                     = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -2936,7 +3270,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         Shaders::Shader* shader = CompileWarmupShader(m_device, recipe.ShaderName);
         if (!shader)
+        {
             return false;
+        }
 
         const PSOGraphicsPipelineKey&   key                                                                                                              = recipe.Graphics;
         VkPipelineShaderStageCreateInfo stages[kMaxPSOGraphicsShaderStages]                                                                              = {};
@@ -2947,7 +3283,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         {
             const VkPipelineShaderStageCreateInfo* stage = FindShaderStage(*shader, static_cast<VkShaderStageFlagBits>(key.ShaderStages[index].Stage));
             if (!stage)
+            {
                 return false;
+            }
             stages[index] = *stage;
             BuildSpecializationInfo(key.ShaderStages[index].Specialization, specialization_entries[index], specialization_data[index], &specialization_infos[index]);
             stages[index].pSpecializationInfo = key.ShaderStages[index].Specialization.EntryCount == 0 ? nullptr : &specialization_infos[index];
@@ -3050,7 +3388,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         color_blend.attachmentCount                          = key.ColorBlendAttachmentCount;
         color_blend.pAttachments                             = key.ColorBlendAttachmentCount == 0 ? &dummy_attachment : color_blend_attachments;
         for (uint32_t index = 0; index < 4; ++index)
+        {
             color_blend.blendConstants[index] = std::bit_cast<float>(key.BlendConstantBits[index]);
+        }
 
         VkDynamicState                   dynamic_states[]                                   = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dynamic_state                                      = {};
@@ -3063,7 +3403,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         if (key.UsesDynamicRendering == VK_TRUE)
         {
             for (uint32_t index = 0; index < key.RenderingColorAttachmentCount; ++index)
+            {
                 rendering_color_formats[index] = static_cast<VkFormat>(key.RenderingColorAttachmentFormats[index]);
+            }
             rendering_info.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
             rendering_info.viewMask                = key.RenderingViewMask;
             rendering_info.colorAttachmentCount    = key.RenderingColorAttachmentCount;
@@ -3298,7 +3640,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             const uint64_t cached_identity   = GetSetLayoutIdentity(create_info.pSetLayouts[i]);
             key.SetLayouts[i].CachedIdentity = cached_identity;
             if (cached_identity == 0)
+            {
                 key.SetLayouts[i].ExternalHandle = create_info.pSetLayouts[i];
+            }
         }
         VkShaderStageFlags used_stages = 0;
         for (uint32_t i = 0; i < key.PushConstantCount; ++i)
@@ -3386,7 +3730,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         const uint64_t layout_identity = GetPipelineLayoutIdentity(create_info.layout);
         key.Layout.CachedIdentity      = layout_identity;
         if (layout_identity == 0)
+        {
             key.Layout.ExternalHandle = create_info.layout;
+        }
         return key;
     }
 
@@ -3486,21 +3832,29 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             key.RenderingDepthAttachmentFormat   = static_cast<uint32_t>(rendering_info->depthAttachmentFormat);
             key.RenderingStencilAttachmentFormat = static_cast<uint32_t>(rendering_info->stencilAttachmentFormat);
             for (uint32_t index = 0; index < key.RenderingColorAttachmentCount; ++index)
+            {
                 key.RenderingColorAttachmentFormats[index] = static_cast<uint32_t>(rendering_info->pColorAttachmentFormats[index]);
+            }
         }
         for (uint32_t i = 0; i < 4; ++i)
+        {
             key.BlendConstantBits[i] = std::bit_cast<uint32_t>(color_blend.blendConstants[i]);
+        }
 
         const uint64_t layout_identity = GetPipelineLayoutIdentity(create_info.layout);
         key.Layout.CachedIdentity      = layout_identity;
         if (layout_identity == 0)
+        {
             key.Layout.ExternalHandle = create_info.layout;
+        }
         if (!rendering_info)
         {
             const uint64_t render_pass_identity = GetCompatibilityRenderPassIdentity(create_info.renderPass);
             key.RenderPass.CachedIdentity       = render_pass_identity;
             if (render_pass_identity == 0)
+            {
                 key.RenderPass.ExternalHandle = create_info.renderPass;
+            }
         }
 
         for (uint32_t i = 0; i < key.ShaderStageCount; ++i)
@@ -3563,7 +3917,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         }
 
         for (uint32_t i = 0; i < key.ColorBlendAttachmentCount; ++i)
+        {
             key.ColorBlendAttachments[i] = MakeColorBlendAttachmentKey(color_blend.pAttachments[i]);
+        }
         return key;
     }
 
@@ -3592,7 +3948,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     {
         uint64_t hash = HashAppend(0, key.SamplerCount);
         for (uint32_t sampler_index = 0; sampler_index < key.SamplerCount; ++sampler_index)
+        {
             hash = HashAppend(hash, reinterpret_cast<uintptr_t>(key.Samplers[sampler_index]));
+        }
         return hash;
     }
 
@@ -3709,9 +4067,13 @@ namespace ZEngine::Rendering::Renderers::Pipelines
         hash          = HashAppend(hash, key.RenderPass.CachedIdentity);
         hash          = HashAppend(hash, reinterpret_cast<uintptr_t>(key.RenderPass.ExternalHandle));
         for (uint32_t i = 0; i < 4; ++i)
+        {
             hash = HashAppend(hash, key.BlendConstantBits[i]);
+        }
         for (uint32_t i = 0; i < key.RenderingColorAttachmentCount; ++i)
+        {
             hash = HashAppend(hash, key.RenderingColorAttachmentFormats[i]);
+        }
         for (uint32_t i = 0; i < key.ShaderStageCount; ++i)
         {
             hash = HashAppend(hash, key.ShaderStages[i].ModuleIdentity);
@@ -3806,14 +4168,18 @@ namespace ZEngine::Rendering::Renderers::Pipelines
 
         entry->Identity                   = m_next_immutable_sampler_list_identity++;
         for (uint32_t sampler_index = 0; sampler_index < sampler_count; ++sampler_index)
+        {
             entry->Samplers[sampler_index] = samplers[sampler_index];
+        }
         return entry->Identity;
     }
 
     const PSOCache::ImmutableSamplerListEntry* PSOCache::FindImmutableSamplerList(uint64_t identity) const
     {
         if (identity == 0)
+        {
             return nullptr;
+        }
 
         ImmutableSamplerListIdentityContext lookup = {};
         lookup.Identity                            = identity;
@@ -3840,14 +4206,18 @@ namespace ZEngine::Rendering::Renderers::Pipelines
     uint64_t PSOCache::GetCurrentFrameMarker() const
     {
         if (!m_device || !m_device->SwapchainPtr)
+        {
             return 0;
+        }
         return m_device->SwapchainPtr->RenderTimelineNextValue;
     }
 
     void PSOCache::RetirePipeline(VkPipeline pipeline) const
     {
         if (pipeline == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         Hardwares::DeferredFreeEntry entry = {};
         entry.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::VkHandle;

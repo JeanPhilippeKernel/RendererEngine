@@ -110,16 +110,24 @@ namespace ZEngine::UI
         // If SizePx uninitialized, seed from PctOfParent fractions.
         float size_sum = 0.f;
         for (ZUIDockNode* c = node->First; c; c = c->Next)
+        {
             size_sum += c->SizePx;
+        }
         if (size_sum < 1e-6f)
         {
             float pct_sum = 0.f;
             for (ZUIDockNode* c = node->First; c; c = c->Next)
+            {
                 pct_sum += c->PctOfParent;
+            }
             if (pct_sum < 1e-6f)
+            {
                 pct_sum = 1.f;
+            }
             for (ZUIDockNode* c = node->First; c; c = c->Next)
+            {
                 c->SizePx = total * (c->PctOfParent / pct_sum);
+            }
             size_sum = total;
         }
 
@@ -133,7 +141,9 @@ namespace ZEngine::UI
             // last child's remainder negative, producing a degenerate rect that wraps to
             // a huge uint32_t once cast into a VkRect2D scissor extent (issue #732).
             if (span < kMinPanelPx)
+            {
                 span = kMinPanelPx;
+            }
             if (node->SplitAxis == ZUIAxis::X)
             {
                 c->RectMin[0] = cursor;
@@ -403,7 +413,9 @@ namespace ZEngine::UI
                 b->SizePx -= kMinPanelPx - a->SizePx;
                 a->SizePx  = kMinPanelPx;
                 if (b->SizePx < kMinPanelPx)
+                {
                     b->SizePx = kMinPanelPx;
+                }
             }
         };
         clamp(node, sibling);
@@ -447,16 +459,24 @@ namespace ZEngine::UI
         sibling->Prev        = parent->Prev;
         sibling->Next        = parent->Next;
         if (parent->Prev)
+        {
             parent->Prev->Next = sibling;
+        }
         if (parent->Next)
+        {
             parent->Next->Prev = sibling;
+        }
 
         if (gp)
         {
             if (gp->First == parent)
+            {
                 gp->First = sibling;
+            }
             if (gp->Last == parent)
+            {
                 gp->Last = sibling;
+            }
         }
         else
         {
@@ -473,7 +493,9 @@ namespace ZEngine::UI
     {
         uint64_t h = 14695981039346656037ULL;
         for (const char* p = name; *p; ++p)
+        {
             h = (h ^ (uint8_t) *p) * 1099511628211ULL;
+        }
         return h ? h : 1;
     }
 

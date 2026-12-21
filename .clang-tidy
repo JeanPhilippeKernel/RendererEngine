@@ -1,0 +1,17 @@
+Checks: >-
+  -*,
+  readability-braces-around-statements,
+  readability-magic-numbers,
+  cppcoreguidelines-pro-type-member-init,
+  bugprone-branch-clone,
+  bugprone-unsafe-functions,
+  clang-analyzer-optin.performance.Padding
+HeaderFilterRegex: '(^|/)(ZEngine|Tetragrama|Obelisk|Runtime)/'
+CheckOptions:
+  clang-analyzer-optin.performance.Padding:AllowedPad: '0'
+  bugprone-unsafe-functions.ReportDefaultFunctions: false
+  bugprone-unsafe-functions.ReportMoreUnsafeFunctions: false
+  bugprone-unsafe-functions.CustomFunctions: '^::(std::)?memcpy$,ZEngine::Helpers::secure_memcpy,requires a checked destination size'
+  readability-magic-numbers.IgnoredIntegerValues: '0;1'
+  readability-magic-numbers.IgnoredFloatingPointValues: '0.0;1.0'
+  readability-magic-numbers.IgnoreBitFieldsWidths: true

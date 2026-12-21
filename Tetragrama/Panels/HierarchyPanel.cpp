@@ -252,7 +252,9 @@ namespace Tetragrama::Panels
                 if (scene->Session)
                 {
                     if (!scene->Session->RequestCollection("Collection"))
+                    {
                         ZENGINE_CORE_WARN("[Outliner] The collection request could not be queued.")
+                    }
                 }
                 else if (eng->ActorManager)
                 {
@@ -396,7 +398,9 @@ namespace Tetragrama::Panels
                 if (scene->Session)
                 {
                     if (!scene->Session->RequestRename(m_rename_target, m_rename_original, m_rename_buf))
+                    {
                         ZENGINE_CORE_WARN("[Outliner] The rename request could not be queued.")
+                    }
                 }
                 else if (secure_strcpy(name->Value, sizeof(name->Value), m_rename_buf) >= 0)
                 {
@@ -781,7 +785,9 @@ namespace Tetragrama::Panels
                 {
                     const auto previous = focused > 0 ? nodes[visible[uint32_t(focused - 1)].idx].EID : INVALID_ENTITY;
                     if (!select_row(uint32_t(next - 1), true, ctx->CtrlDown, previous))
+                    {
                         ZENGINE_CORE_WARN("[Outliner] The complete keyboard selection range could not be queued.")
+                    }
                     m_last_click_idx = UINT64_MAX;
                 }
                 ctx->FocusKey   = next ? ZUIDataTableRowKey(ctx, RowIdentity(epoch, nodes[visible[uint32_t(next - 1)].idx].EID)) : root_key;
@@ -1049,7 +1055,9 @@ namespace Tetragrama::Panels
                     const bool range    = latched ? ctx->MousePressShift[0] : ctx->ShiftDown;
                     const bool accepted = select_row(row_index, range, modifier);
                     if (!accepted)
+                    {
                         ZENGINE_CORE_WARN("[Editor] Could not queue the hierarchy selection")
+                    }
                     double now = (double) ctx->Time;
                     if (!accepted || modifier || range || !ctx->MouseReleased[0])
                     {
@@ -1127,8 +1135,12 @@ namespace Tetragrama::Panels
                     }
                     ZUISeparator(ctx);
                     if (ZUIMenuItemEx(ctx, "Properties...", "Alt+Enter", false, true, (int) ZUIIcon::Settings))
+                    {
                         if (!select_node(nodes[ni]))
+                        {
                             ZENGINE_CORE_WARN("[Editor] Could not queue the hierarchy selection")
+                        }
+                    }
                     ZUISeparator(ctx);
                     if (!runtime_inspection && nodes[ni].Parent != INVALID_ENTITY && ZUIMenuItem(ctx, "Remove from Parent"))
                     {
@@ -1244,7 +1256,9 @@ namespace Tetragrama::Panels
             if (scene->Session)
             {
                 if (!scene->Session->RequestReparent(pending_reparent_child, pending_reparent_parent))
+                {
                     ZENGINE_CORE_WARN("[Outliner] The reparent request could not be queued.")
+                }
             }
             else
             {
@@ -1261,7 +1275,9 @@ namespace Tetragrama::Panels
             if (scene->Session)
             {
                 if (!scene->Session->RequestTransformValue(pending_reset_xform, {}))
+                {
                     ZENGINE_CORE_WARN("[Outliner] The transform reset could not be queued.")
+                }
             }
             else if (auto* transform = ecs->GetComponent<TransformComponent>(pending_reset_xform); transform && !SameLocalTransform(CaptureLocalTransform(*transform), {}))
             {
@@ -1281,7 +1297,9 @@ namespace Tetragrama::Panels
             if (scene->Session)
             {
                 if (!scene->Session->RequestDelete(pending_delete))
+                {
                     ZENGINE_CORE_WARN("[Outliner] The delete request could not be queued.")
+                }
             }
             else
             {

@@ -40,7 +40,9 @@ namespace ZEngine::UI::ColorMath
         double Hue(double value) noexcept
         {
             if (!std::isfinite(value))
+            {
                 return 0.0;
+            }
             const double wrapped = std::fmod(value, 360.0);
             return wrapped < 0.0 ? wrapped + 360.0 : wrapped;
         }
@@ -110,7 +112,9 @@ namespace ZEngine::UI::ColorMath
             result.Minimum      = std::min({r, g, b});
             result.Delta        = result.Maximum - result.Minimum;
             if (result.Delta == 0.0)
+            {
                 result.H = RoundedHue(achromatic_hue);
+            }
             else
             {
                 const double h = result.Maximum == r ? std::fmod((g - b) / result.Delta, 6.0) : result.Maximum == g ? (b - r) / result.Delta + 2.0 : (r - g) / result.Delta + 4.0;
@@ -122,11 +126,17 @@ namespace ZEngine::UI::ColorMath
         int HexDigit(char c) noexcept
         {
             if (c >= '0' && c <= '9')
+            {
                 return c - '0';
+            }
             if (c >= 'a' && c <= 'f')
+            {
                 return c - 'a' + 10;
+            }
             if (c >= 'A' && c <= 'F')
+            {
                 return c - 'A' + 10;
+            }
             return -1;
         }
     } // namespace
@@ -194,7 +204,9 @@ namespace ZEngine::UI::ColorMath
     double HexEdgeDist(double angle, double radius) noexcept
     {
         if (!std::isfinite(angle) || !std::isfinite(radius) || radius <= 0.0)
+        {
             return 0.0;
+        }
         const double wrapped = std::fmod(std::fmod(angle, 2.0 * Pi) + 2.0 * Pi, 2.0 * Pi);
         const double sector  = std::fmod(wrapped, Pi / 3.0);
         return radius * Sqrt32 / std::cos(sector - Pi / 6.0);
@@ -208,20 +220,26 @@ namespace ZEngine::UI::ColorMath
     RGB ColorAtPoint(Point point, double brightness, double lightness, FieldMode mode, const HexGeometry& geometry) noexcept
     {
         if (!ValidGeometry(geometry))
+        {
             return {};
+        }
         const double dx    = point.X - geometry.Center.X;
         const double dy    = point.Y - geometry.Center.Y;
         const double dist  = std::hypot(dx, dy);
         const double angle = std::atan2(-dy, dx);
         const double edge  = HexEdgeDist(angle, geometry.Radius);
         if (!std::isfinite(dist) || edge <= 0.0)
+        {
             return {};
+        }
         const double h     = Hue(angle * 180.0 / Pi);
         const double limit = edge * LimitScale(mode, brightness, lightness);
         const double s     = limit > 0.0 ? Clamp(dist / limit) * 100.0 : 0.0;
         const double r     = Clamp(dist / edge);
         if (mode == FieldMode::Brightness)
+        {
             return dist <= limit ? HsbToRgb(h, s, brightness) : HsbToRgb(h, 100.0, r * 100.0);
+        }
         const double l_out = lightness <= 50.0 ? r * 50.0 : 100.0 - r * 50.0;
         return dist <= limit ? HslToRgb(h, s, lightness) : HslToRgb(h, 100.0, l_out);
     }
@@ -229,14 +247,18 @@ namespace ZEngine::UI::ColorMath
     std::optional<HSB> HsbFromField(Point point, const FieldInput& input, const HexGeometry& geometry) noexcept
     {
         if (!ValidGeometry(geometry))
+        {
             return {};
+        }
         const double dx    = point.X - geometry.Center.X;
         const double dy    = point.Y - geometry.Center.Y;
         const double dist  = std::hypot(dx, dy);
         const double angle = std::atan2(-dy, dx);
         const double edge  = HexEdgeDist(angle, geometry.Radius);
         if (!std::isfinite(dist) || edge <= 0.0 || (!input.ClampOnly && dist > edge))
+        {
             return {};
+        }
         const auto   origin    = input.Origin.value_or(FieldOrigin{input.Brightness, input.Lightness, input.Hue, 0.0});
         const double limit     = LimitScale(input.Mode, origin.Brightness, origin.Lightness);
         const double r         = dist / edge;
@@ -245,7 +267,9 @@ namespace ZEngine::UI::ColorMath
         const bool   gray      = input.Mode == FieldMode::Brightness ? rounded_s == 0 : s == 0.0;
         const int    h         = RoundedHue(gray ? origin.Hue : angle * 180.0 / Pi);
         if (input.Mode == FieldMode::Brightness)
+        {
             return HSB{h, rounded_s, static_cast<int>(std::round(r <= limit ? Clamp(origin.Brightness, 100.0) : Clamp(r) * 100.0))};
+        }
         const double pinned = Clamp(r);
         const double l      = r <= limit ? origin.Lightness : origin.Lightness <= 50.0 ? pinned * 50.0 : 100.0 - pinned * 50.0;
         auto         result = RgbToHsb(HslToRgb(h, s, l), h);
@@ -256,7 +280,9 @@ namespace ZEngine::UI::ColorMath
     Point PointForColor(RGB rgb, FieldMode mode, const HexGeometry& geometry) noexcept
     {
         if (!ValidGeometry(geometry))
+        {
             return {};
+        }
         const auto   hsb   = RgbToHsb(rgb);
         const auto   hsl   = RgbToHsl(rgb);
         const double angle = hsb.H * Pi / 180.0;
@@ -268,7 +294,9 @@ namespace ZEngine::UI::ColorMath
     std::array<Point, 4> BuildChain(RGB rgb, const HexGeometry& geometry) noexcept
     {
         if (!ValidGeometry(geometry))
+        {
             return {};
+        }
         const double scale = geometry.Radius / 255.0;
         const double r     = std::clamp(rgb.R, 0, 255) * scale;
         const double g     = std::clamp(rgb.G, 0, 255) * scale;
@@ -283,9 +311,13 @@ namespace ZEngine::UI::ColorMath
     std::optional<RGBA> ParseHex(std::string_view text) noexcept
     {
         if (!text.empty() && text.front() == '#')
+        {
             text.remove_prefix(1);
+        }
         if (text.size() != 3 && text.size() != 6 && text.size() != 8)
+        {
             return {};
+        }
         int        channels[4] = {0, 0, 0, 255};
         const bool short_form  = text.size() == 3;
         const auto count       = short_form ? 3 : text.size() / 2;
@@ -294,7 +326,9 @@ namespace ZEngine::UI::ColorMath
             const int high = HexDigit(text[short_form ? i : i * 2]);
             const int low  = short_form ? high : HexDigit(text[i * 2 + 1]);
             if (high < 0 || low < 0)
+            {
                 return {};
+            }
             channels[i] = high * 16 + low;
         }
         return RGBA{channels[0], channels[1], channels[2], channels[3]};
@@ -303,11 +337,15 @@ namespace ZEngine::UI::ColorMath
     bool FormatHex(RGBA color, char* destination, size_t capacity, bool force_alpha) noexcept
     {
         if (!destination || !capacity)
+        {
             return false;
+        }
         destination[0]  = '\0';
         const int count = force_alpha || std::clamp(color.A, 0, 255) < 255 ? 4 : 3;
         if (capacity < static_cast<size_t>(count * 2 + 2))
+        {
             return false;
+        }
         constexpr char digits[]    = "0123456789ABCDEF";
         const int      channels[4] = {color.R, color.G, color.B, color.A};
         destination[0]             = '#';

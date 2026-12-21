@@ -83,7 +83,9 @@ namespace Tetragrama::Panels
                 drag.PointerSerial = ctx->MousePressSerial[0];
                 drag.StartX        = ctx->MousePressPos[0][0];
                 if (!session->RequestControlDrag(entity, drag))
+                {
                     ZENGINE_CORE_WARN("[Inspector] {}", session->LastError())
+                }
             }
             return false;
         }
@@ -561,7 +563,9 @@ namespace Tetragrama::Panels
             const bool changed  = DrawField(ctx, field, &copy, pw, comp_idx, field_idx, &session, entity, &control);
             ctx->Disabled       = disabled;
             if (changed && !session.RequestTransformValue(entity, CaptureLocalTransform(copy)))
+            {
                 ZENGINE_CORE_WARN("[Inspector] A transform value request was rejected.")
+            }
             return true;
         }
 
@@ -667,7 +671,9 @@ namespace Tetragrama::Panels
         }
         ctx->Disabled = disabled;
         if (changed && !session.RequestFieldValue(entity, control.Field, candidate))
+        {
             ZENGINE_CORE_WARN("[Inspector] A component field request was rejected.")
+        }
         return true;
     }
 
@@ -789,7 +795,9 @@ namespace Tetragrama::Panels
         }
         ctx->Disabled = disabled;
         if (changed && !session.RequestUntrackedProperty(entity, property, value))
+        {
             ZENGINE_CORE_WARN("[Inspector] A component property request was rejected.")
+        }
         return true;
     }
 
@@ -828,7 +836,9 @@ namespace Tetragrama::Panels
     void InspectorPanel::FinishNameEdit(ZUIContext* ctx, EditorSession& session, bool commit)
     {
         if (m_name_key && commit && m_name_buffer[0] && secure_strcmp(m_name_original, m_name_buffer) != 0 && !session.RequestRename(m_name_target, m_name_original, m_name_buffer))
+        {
             ZENGINE_CORE_WARN("[Inspector] The rename request could not be queued.")
+        }
         if (ctx && m_name_key && ctx->FocusKey == m_name_key)
         {
             ctx->FocusKey = 0;
@@ -1156,7 +1166,9 @@ namespace Tetragrama::Panels
                         if (scene->Session)
                         {
                             if (!scene->Session->RequestAddComponent(entity, meta.TypeName))
+                            {
                                 ZENGINE_CORE_WARN("[Inspector] The add-component request could not be queued.")
+                            }
                         }
                         else
                         {

@@ -19,7 +19,9 @@ namespace ZEngine::Importers
     inline void OptimizeMeshSubmesh(float* vertices, uint32_t vertex_count, uint32_t* indices, uint32_t index_count)
     {
         if (!vertices || !indices || vertex_count == 0 || index_count == 0)
+        {
             return;
+        }
 
         constexpr size_t stride = 8 * sizeof(float); // 32 bytes per vertex
 
@@ -32,7 +34,9 @@ namespace ZEngine::Importers
         // Pass 3 — vertex fetch: system heap for the temp buffer, freed immediately.
         float* opt = static_cast<float*>(std::malloc(vertex_count * stride));
         if (!opt)
+        {
             return;
+        }
 
         meshopt_optimizeVertexFetch(opt, indices, index_count, vertices, vertex_count, stride);
         Helpers::secure_memcpy(vertices, vertex_count * stride, opt, vertex_count * stride);

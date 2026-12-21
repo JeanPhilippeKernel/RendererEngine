@@ -26,7 +26,9 @@ namespace ZEngine::Profiling
     bool                          ProfilerBuffer::StartCapture(const char* prefix)
     {
         if (!prefix || std::strlen(prefix) >= sizeof(s_capture_prefix) || s_capture_enabled.value.load(std::memory_order_acquire))
+        {
             return false;
+        }
         Helpers::secure_strcpy(s_capture_prefix, sizeof(s_capture_prefix), prefix);
         s_capture_deadline_ns = 0;
         s_capture_count.value.store(0, std::memory_order_relaxed);
@@ -37,7 +39,9 @@ namespace ZEngine::Profiling
     bool ProfilerBuffer::StartTimedCapture(uint32_t duration_ms, const char* prefix)
     {
         if (duration_ms == 0 || !StartCapture(prefix))
+        {
             return false;
+        }
         s_capture_deadline_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()) + static_cast<uint64_t>(duration_ms) * 1'000'000ull;
         return true;
     }
@@ -61,7 +65,9 @@ namespace ZEngine::Profiling
     bool ProfilerBuffer::CaptureDeadlinePassed()
     {
         if (!s_capture_deadline_ns)
+        {
             return false;
+        }
         const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         return now >= s_capture_deadline_ns;
     }
@@ -69,7 +75,9 @@ namespace ZEngine::Profiling
     void ProfilerBuffer::Capture(const char* name, double value, bool is_value)
     {
         if (!s_capture_enabled.value.load(std::memory_order_acquire) || std::strncmp(name, s_capture_prefix, std::strlen(s_capture_prefix)) != 0)
+        {
             return;
+        }
         const auto now_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         if (s_capture_deadline_ns && now_ns >= s_capture_deadline_ns)
         {
@@ -78,16 +86,22 @@ namespace ZEngine::Profiling
         }
         const auto index = s_capture_count.value.fetch_add(1, std::memory_order_relaxed);
         if (index < CAPTURE_CAPACITY)
+        {
             s_capture[index] = {name, now_ns, value, is_value};
+        }
     }
 
     bool ProfilerBuffer::WriteCaptureCsv(const char* filename)
     {
         if (s_capture_enabled.value.load(std::memory_order_acquire) || !filename || !filename[0])
+        {
             return false;
+        }
         auto* file = std::fopen(filename, "wb");
         if (!file)
+        {
             return false;
+        }
         bool success = std::fprintf(file, "kind,name,timestamp_ns,value\n") > 0;
         for (uint32_t i = 0; i < CaptureCount() && success; ++i)
         {
@@ -96,12 +110,18 @@ namespace ZEngine::Profiling
             for (const char* c = record.Name; *c && success; ++c)
             {
                 if (*c == '"')
+                {
                     success = std::fputc('"', file) != EOF;
+                }
                 if (success)
+                {
                     success = std::fputc(*c, file) != EOF;
+                }
             }
             if (success)
+            {
                 success = std::fprintf(file, "\",%llu,%.17g\n", static_cast<unsigned long long>(record.TimestampNs), record.Value) > 0;
+            }
         }
         return std::fclose(file) == 0 && success;
     }

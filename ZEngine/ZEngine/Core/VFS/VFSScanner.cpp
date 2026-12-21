@@ -43,7 +43,9 @@ namespace ZEngine::Core::VFS
             m_slot_in_use[i].value.store(false, std::memory_order_relaxed);
         }
         for (uint32_t i = 0; i < MaxScanTasks; ++i)
+        {
             m_task_in_use[i].value.store(false, std::memory_order_relaxed);
+        }
         m_arenas_ready = true;
     }
 
@@ -55,7 +57,9 @@ namespace ZEngine::Core::VFS
             {
                 bool expected = false;
                 if (m_slot_in_use[i].value.compare_exchange_strong(expected, true, std::memory_order_acquire))
+                {
                     return i;
+                }
             }
             std::this_thread::yield();
         }
@@ -100,7 +104,9 @@ namespace ZEngine::Core::VFS
     {
         uint32_t slot = 0;
         if (!TryAcquireTask(slot))
+        {
             return false;
+        }
 
         ScanTask& task = m_tasks[slot];
         task.Scanner   = this;
@@ -126,7 +132,9 @@ namespace ZEngine::Core::VFS
         {
             m_cancel_requested.value.store(true, std::memory_order_relaxed);
             while (m_pending_tasks.value.load(std::memory_order_relaxed) > 0)
+            {
                 std::this_thread::yield();
+            }
         }
 
         m_cancel_requested.value.store(false, std::memory_order_relaxed);
@@ -152,7 +160,9 @@ namespace ZEngine::Core::VFS
     void VFSScanner::ScanDirectory(ScanContext ctx, VFSPath dir)
     {
         if (m_cancel_requested.value.load(std::memory_order_relaxed) || IsEngineCachePath(dir))
+        {
             return;
+        }
 
         m_dir_semaphore.acquire();
         const int slot   = AcquireSlot();
@@ -171,7 +181,9 @@ namespace ZEngine::Core::VFS
         for (size_t i = 0; i < entries.size(); ++i)
         {
             if (m_cancel_requested.value.load(std::memory_order_relaxed))
+            {
                 return;
+            }
 
             if (entries[i].IsDirectory)
             {
@@ -182,9 +194,11 @@ namespace ZEngine::Core::VFS
                     continue;
                 }
                 if (!TrySubmitDirectory(ctx, sub))
+                {
                     // Already on a background scan worker. Recursing here keeps
                     // bounded contexts without blocking admission on the UI.
                     ScanDirectory(ctx, sub);
+                }
             }
             else
             {

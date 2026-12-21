@@ -85,6 +85,63 @@ the common frustum calculation.
 
 A CI check (`commitlint`) runs on every pull request and will block the build if any commit in the PR branch does not follow the format. Fix the message with `git rebase -i` before requesting review.
 
+## Clang-tidy
+
+Use the existing build script to run LLVM 22's clang-tidy on changed C++ lines:
+
+```powershell
+./Scripts/BuildEngine.ps1 -Configurations Debug -RunClangFormat:$false -RunClangTidy
+```
+
+Install Python 3 and LLVM 22 (on Linux, `clang-tidy-22` and `clang-tools-22`;
+on macOS, `brew install llvm@22 ninja`). The default comparison base is
+`origin/develop`; use `-ClangTidyBase <ref>` to choose another base. Fetch the
+base ref first if needed. The command exits unsuccessfully when analysis fails
+or reports findings.
+
+On Linux this uses the normal x64 Debug build and its compilation database.
+On macOS, specify the host architecture, for example `-Architecture arm64`.
+Xcode cannot export a compilation database, so the script also configures and
+builds a separate Ninja Debug tree at `Result.Darwin.<architecture>.ClangTidy.Debug`.
+This extra build takes time and disk space. To reuse an already built database,
+add `-RunBuilds:$false`; the usual configuration step still runs, but neither
+the engine nor the analysis tree is built. Generated headers must already exist
+and the database must be current. `-RunClangFormat:$false` prevents the build
+script's default formatting pass from modifying files.
+
+The command compares tracked working-tree changes against the merge base. Stage
+new files first, or use `git add -N` to include them without staging their
+contents. It checks braces, member initialization, magic numbers, duplicated
+branches, direct `memcpy`, and avoidable padding (even below LLVM's default
+24-byte threshold). The `memcpy` diagnostic suggests the engine's checked
+helper; verify the destination size because the APIs take different arguments.
+For a justified low-level exception, use a targeted `NOLINT` with the reason.
+The member-initialization check does not cover every aggregate or enum.
+Preferences such as `Scope` and `FixedArray` are not enforced by these checks.
+
+Diagnostics on unchanged lines are filtered out; this is not a full codebase
+audit. C++ files without a compilation command for the current platform are
+reported as skipped. LLVM's diff parser does not support paths containing
+whitespace or quotes; the command fails explicitly for those paths. Header-only
+changes use LLVM's inferred compile command, which may not represent every
+translation unit or platform. The PowerShell integration currently supports
+Linux and macOS; Windows developers can use the lower-level wrapper with a
+separately prepared Ninja compilation database:
+
+```sh
+python3 Scripts/ClangTidyDiff.py --base origin/develop --build-dir <ninja-build-dir> --clang-tidy <llvm-22-clang-tidy>
+```
+
+The wrapper also accepts `--tidy-diff` for a non-default LLVM script location
+and repeated `--extra-arg` options for compiler arguments. The PowerShell entry
+point supplies the active Xcode SDK arguments on macOS.
+
+The Linux Debug PR job runs this check as advisory, with a 15-minute limit, and
+uploads its log as `clang-tidy-linux-debug`. Findings and analysis failures do
+not currently block the build. Review magic-number and padding suggestions:
+some constants express protocols or layouts, and field reordering can break ABI,
+serialization or GPU layouts. No fixes are applied automatically.
+
 ## Local Setup
 
 Git hooks are installed automatically the first time you run CMake. No manual steps required.

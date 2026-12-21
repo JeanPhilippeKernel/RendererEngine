@@ -467,14 +467,18 @@ namespace ZEngine::Core::VFS
     bool AssetRegistry::TryReadRecord(const uuids::uuid& uuid, AssetRecordSnapshot* out) const
     {
         if (DenyLookup())
+        {
             return false;
+        }
         return m_index.TryReadRecord(uuid, out);
     }
 
     bool AssetRegistry::TryReadRecordByPath(const Core::VFS::VFSPath& path, AssetRecordSnapshot* out) const
     {
         if (DenyLookup())
+        {
             return false;
+        }
         return m_index.TryReadRecordByPath(path, out);
     }
 
@@ -486,7 +490,9 @@ namespace ZEngine::Core::VFS
     bool AssetRegistry::TryReadSlot(const uuids::uuid& uuid, Managers::AssetType type, Managers::AssetHandle* out) const
     {
         if (DenyLookup())
+        {
             return false;
+        }
         return m_index.TryReadSlot(uuid, type, out);
     }
 
@@ -498,7 +504,9 @@ namespace ZEngine::Core::VFS
             return false;
         }
         if (DenyLookup())
+        {
             return false;
+        }
         return m_index.TryBindLoadedAsset(expected, slot);
     }
 
@@ -522,7 +530,9 @@ namespace ZEngine::Core::VFS
             return false;
         }
         if (DenyLookup())
+        {
             return false;
+        }
         return m_index.TryBindLoadedMesh(expected, hierarchy, mesh_slot, hierarchy_slot, retained_hierarchy);
     }
 
@@ -646,7 +656,9 @@ namespace ZEngine::Core::VFS
     const AssetRecord* AssetRegistry::FindByUUID(const uuids::uuid& uuid) const
     {
         if (DenyLookup())
+        {
             return nullptr;
+        }
         Helpers::Handle<AssetRecord> h = m_index.FindByUUID(uuid);
         return h.Valid() ? m_index.Access(h) : nullptr;
     }
@@ -654,7 +666,9 @@ namespace ZEngine::Core::VFS
     const AssetRecord* AssetRegistry::FindByPath(const Core::VFS::VFSPath& path) const
     {
         if (DenyLookup())
+        {
             return nullptr;
+        }
         Helpers::Handle<AssetRecord> h = m_index.FindByPath(path);
         return h.Valid() ? m_index.Access(h) : nullptr;
     }
@@ -662,7 +676,9 @@ namespace ZEngine::Core::VFS
     const AssetRecord* AssetRegistry::Access(Helpers::Handle<AssetRecord> handle) const
     {
         if (DenyLookup())
+        {
             return nullptr;
+        }
         return handle.Valid() ? m_index.Access(handle) : nullptr;
     }
 
@@ -694,7 +710,9 @@ namespace ZEngine::Core::VFS
     {
         std::lock_guard lock(m_listener_mutex);
         if (!cb)
+        {
             return false;
+        }
         for (ReadyListener& listener : m_ready_listeners)
         {
             if (listener.Callback == cb && listener.Context == ctx)
@@ -717,7 +735,9 @@ namespace ZEngine::Core::VFS
     {
         std::lock_guard lock(m_listener_mutex);
         if (!cb)
+        {
             return false;
+        }
         for (StaleListener& listener : m_stale_listeners)
         {
             if (listener.Callback == cb && listener.Context == ctx)
@@ -740,7 +760,9 @@ namespace ZEngine::Core::VFS
     {
         std::lock_guard lock(m_listener_mutex);
         if (!cb)
+        {
             return false;
+        }
         for (RemovedListener& listener : m_removed_listeners)
         {
             if (listener.Callback == cb && listener.Context == ctx)
@@ -929,24 +951,36 @@ namespace ZEngine::Core::VFS
     {
         std::lock_guard lock(m_listener_mutex);
         for (const ReadyListener& listener : m_ready_listeners)
+        {
             if (listener.Callback)
+            {
                 listener.Callback(listener.Context, uuid, handle);
+            }
+        }
     }
 
     void AssetRegistry::NotifyStaleListeners(const uuids::uuid& uuid)
     {
         std::lock_guard lock(m_listener_mutex);
         for (const StaleListener& listener : m_stale_listeners)
+        {
             if (listener.Callback)
+            {
                 listener.Callback(listener.Context, uuid);
+            }
+        }
     }
 
     void AssetRegistry::NotifyRemovedListeners(const uuids::uuid& uuid, Managers::AssetType type)
     {
         std::lock_guard lock(m_listener_mutex);
         for (const RemovedListener& listener : m_removed_listeners)
+        {
             if (listener.Callback)
+            {
                 listener.Callback(listener.Context, uuid, type);
+            }
+        }
     }
 
     void AssetRegistry::OnAssetRenamed(const Core::VFS::VFSPath& old_path, const Core::VFS::VFSPath& new_path)
@@ -1045,7 +1079,9 @@ namespace ZEngine::Core::VFS
         QueryResult result{};
         result.Handles.init(arena, 64);
         if (DenyLookup())
+        {
             return result;
+        }
 
         if (filter.Type.has_value())
         {

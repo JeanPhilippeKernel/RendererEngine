@@ -53,7 +53,9 @@ namespace ZEngine::Core::VFS
         // root can be published after RemoveWatch returns.
         std::lock_guard<std::mutex> watch_lock(m_watch_mutex);
         if (m_watches.empty() || (ev.Kind != WatchEventKind::Overflow && !IsPathWatchedLocked(ev.Path)))
+        {
             return;
+        }
 
         m_queue.Push(ev);
     }
@@ -61,17 +63,23 @@ namespace ZEngine::Core::VFS
     bool VFSFSEventsWatcher::IsPathWatchedLocked(const char* path) const
     {
         if (!path || path[0] == '\0')
+        {
             return false;
+        }
 
         for (auto it = m_watches.begin(); it != m_watches.end(); ++it)
         {
             const char* root       = (*it).second.Path;
             const size_t root_size = Helpers::secure_strlen(root);
             if (root_size == 0 || std::strncmp(path, root, root_size) != 0)
+            {
                 continue;
+            }
 
             if (root[root_size - 1] == '/' || path[root_size] == '\0' || path[root_size] == '/')
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -225,7 +233,9 @@ namespace ZEngine::Core::VFS
         std::lock_guard<std::mutex> lock(m_watch_mutex);
 
         if (!m_watches.find(handle))
+        {
             return;
+        }
 
         m_watches.remove(handle);
         if (m_running.value.load(std::memory_order_acquire) && !m_watches.empty())
@@ -321,7 +331,9 @@ namespace ZEngine::Core::VFS
         }
         std::lock_guard<std::mutex> lock(m_watch_mutex);
         if (m_run_loop)
+        {
             CFRelease(m_run_loop);
+        }
         m_run_loop = nullptr;
     }
 

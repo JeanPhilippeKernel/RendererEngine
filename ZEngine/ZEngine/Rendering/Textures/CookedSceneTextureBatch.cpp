@@ -101,7 +101,9 @@ namespace ZEngine::Rendering::Textures
                     const auto*                            image    = result.Assets->FindTexture(entry.Identity);
                     Managers::CookedCpuClosureCache::Lease retained = {};
                     if (!image || !m_lease.Retain(&retained) || !entry.Upload.Capture(std::move(retained), entry.Identity))
+                    {
                         return fail("decoded image or closure lease unavailable");
+                    }
                     Specifications::TextureSpecification spec = {};
                     spec.Width                                = image->Description().Width;
                     spec.Height                               = image->Description().Height;
@@ -133,10 +135,14 @@ namespace ZEngine::Rendering::Textures
                     for (uint32_t writes = 0; writes < MaxWritesPerVisit && entry.Upload.State() == CookedTextureUpload::Phase::Staging; ++writes)
                     {
                         if (!entry.Upload.StageOne())
+                        {
                             return fail("staging write failed");
+                        }
                         ++m_staging_writes;
                         if (std::chrono::steady_clock::now() >= deadline)
+                        {
                             break;
+                        }
                     }
                     ++m_staging_visits;
                     const auto elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
@@ -145,7 +151,9 @@ namespace ZEngine::Rendering::Textures
                 }
                 case CookedTextureUpload::Phase::Staged:
                     if (entry.Upload.Submit(frame_index, thread_index, entry.Target))
+                    {
                         ++m_submit_cursor;
+                    }
                     break;
                 default:
                     return fail("unexpected upload phase");
@@ -155,11 +163,17 @@ namespace ZEngine::Rendering::Textures
         auto&      entry = m_entries[m_transfer_cursor];
         const auto ready = entry.Upload.Poll();
         if (ready == CookedTextureUpload::Readiness::Failed)
+        {
             return fail("submitted texture readiness failed");
+        }
         if (ready != CookedTextureUpload::Readiness::Ready)
+        {
             return m_state;
+        }
         if (!m_manager->AppendCookedSceneTexture(m_scene, *result.Assets, entry.Upload))
+        {
             return fail("texture transfer to scene failed");
+        }
         entry.Transferred = true;
         if (++m_transfer_cursor == m_count)
         {
@@ -264,11 +278,15 @@ namespace ZEngine::Rendering::Textures
             auto& entry = m_entries[i];
             entry.Upload.Reset();
             if (entry.Target.Valid() && !entry.Transferred)
+            {
                 m_manager->ReleaseTexture(entry.Target);
+            }
             entry.~Entry();
         }
         if (m_entries)
+        {
             m_route->Free(m_entries);
+        }
         m_lease.Reset();
         m_route   = nullptr;
         m_manager = nullptr;

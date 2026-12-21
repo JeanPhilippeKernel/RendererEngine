@@ -12,14 +12,18 @@ namespace ZEngine::Rendering::Scenes
     SceneResourcePreparation::~SceneResourcePreparation()
     {
         if (m_resources && m_preparation)
+        {
             m_resources->ReleaseSceneResourcePreparation(m_preparation);
+        }
     }
 
     bool SceneResourcePreparation::Prepare(ECS::SceneInstance& instance, RenderScene& render, std::span<const uuids::uuid> meshes, RenderResourceManager& resources, ECS::SceneRequestId request, uint64_t generation, const SceneInitialView& view, const Managers::CookedCpuAssetSet* cooked, bool* terminal_failure, bool retain_until_retirement, std::span<const uint64_t> expected_cpu_versions, std::span<const Meshes::RetainedMaterialBinding> expected_materials, bool check_expected_materials)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Main.ResourceAdmission");
         if (terminal_failure)
+        {
             *terminal_failure = false;
+        }
         if (m_retiring)
         {
             if (terminal_failure)
@@ -31,7 +35,9 @@ namespace ZEngine::Rendering::Scenes
         if (cooked && (!cooked->IsValid() || !instance.MatchesCookedClosure(cooked->ManifestDigest(), cooked->SceneUUID())))
         {
             if (terminal_failure)
+            {
                 *terminal_failure = true;
+            }
             return false;
         }
         if (m_preparation)
@@ -39,14 +45,18 @@ namespace ZEngine::Rendering::Scenes
             if (m_resources != &resources || m_cooked != (cooked != nullptr) || m_retain_until_retirement != (retain_until_retirement || cooked != nullptr))
             {
                 if (terminal_failure)
+                {
                     *terminal_failure = true;
+                }
                 return false;
             }
             if (m_instances_copied < render.Instances.size())
             {
                 const auto count = std::min(size_t(64), render.Instances.size() - m_instances_copied);
                 if (resources.AppendSceneResourceInstances(m_preparation, {render.Instances.data() + m_instances_copied, count}))
+                {
                     m_instances_copied += static_cast<uint32_t>(count);
+                }
             }
             return true;
         }
@@ -58,7 +68,9 @@ namespace ZEngine::Rendering::Scenes
             if (!transform)
             {
                 if (terminal_failure)
+                {
                     *terminal_failure = true;
+                }
                 return false;
             }
             item.Transform = transform->WorldTransform;

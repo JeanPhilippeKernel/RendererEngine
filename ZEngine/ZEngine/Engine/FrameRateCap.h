@@ -41,13 +41,19 @@ namespace ZEngine::Timing
             int64_t           remaining_ns     = duration_cast<nanoseconds>(deadline - now).count();
 
             if (remaining_ns <= 0)
+            {
                 return;
+            }
 
             if (remaining_ns > kSpinThresholdNs)
+            {
                 std::this_thread::sleep_for(nanoseconds(remaining_ns - kSpinThresholdNs));
+            }
 
             while (high_resolution_clock::now() < deadline)
+            {
                 std::this_thread::yield();
+            }
         }
 
     private:

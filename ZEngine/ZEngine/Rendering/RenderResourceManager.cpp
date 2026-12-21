@@ -740,10 +740,10 @@ namespace ZEngine::Rendering
     // TaskFn).
     struct GlobalBufferCopyCtx
     {
-        VkBuffer     SrcBuffer;
-        VkBuffer     DstBuffer;
-        VkDeviceSize DstOffset;
-        size_t       ByteSize;
+        VkBuffer     SrcBuffer = VK_NULL_HANDLE;
+        VkBuffer     DstBuffer = VK_NULL_HANDLE;
+        VkDeviceSize DstOffset = 0;
+        size_t       ByteSize  = 0;
         VkDeviceSize SrcOffset = 0;
     };
 
@@ -1229,7 +1229,9 @@ namespace ZEngine::Rendering
             m_batch_mode = false;
             m_batch_cmd  = nullptr;
             if (!m_device->IsDeviceLost.load(std::memory_order_acquire))
+            {
                 DiscardUnsubmittedBatchStaging();
+            }
             // Fail unaccepted records before any unrelated later batch can
             // advance the timeline past the value they expected.
             PollCookedMeshUploads();
@@ -1298,7 +1300,9 @@ namespace ZEngine::Rendering
             }
         }
         if (injected_rejection)
+        {
             ZENGINE_CORE_INFO("[CookedUploadProbe] Rejected recorded cooked batch before queue submission")
+        }
         if (!injected_rejection && m_device->QueueSubmit(m_batch_cmd, m_batch_timeline, signal_value, copy_waits, copy_wait_count))
         {
             m_batch_accepted_value = signal_value;
@@ -1324,7 +1328,9 @@ namespace ZEngine::Rendering
         if (m_batch_submission_failed)
         {
             if (!m_device->IsDeviceLost.load(std::memory_order_acquire))
+            {
                 DiscardUnsubmittedBatchStaging();
+            }
             PollCookedMeshUploads();
         }
     }
@@ -4681,7 +4687,9 @@ namespace ZEngine::Rendering
                 outstanding      |= phase != SceneResourcePhase::Free && phase != SceneResourcePhase::Ready;
             }
             if (!outstanding)
+            {
                 m_batch_submission_failed = false;
+            }
         }
     }
 

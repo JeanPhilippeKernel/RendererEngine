@@ -24,7 +24,9 @@ namespace Tetragrama::Panels
         void QueueGizmoChange(EditorSession& session, const Gizmo::Change& change)
         {
             if (!session.RequestGizmoChange(change))
+            {
                 ZENGINE_CORE_WARN("[Gizmo] Toolbar request rejected; preferences were preserved")
+            }
         }
 
         void SnapControl(ZUIContext* ctx, EditorSession& session, Gizmo::SnapTarget target, const char* key, const char* popup_key, ZUIIcon icon, const char* toggle_label)
@@ -104,9 +106,13 @@ namespace Tetragrama::Panels
             // This is editor-camera navigation, not an authored edit. Explicit
             // choices cannot double-toggle or alter a captured gizmo projection.
             if (ZUIMenuItemEx(ctx, "Perspective", nullptr, type == CameraType::PERSPECTIVE) && !controller->SetProjectionType(CameraType::PERSPECTIVE))
+            {
                 ZENGINE_CORE_WARN("[Viewport] Controller rejected perspective projection")
+            }
             if (ZUIMenuItemEx(ctx, "Orthographic", nullptr, type == CameraType::ORTHOGRAPHIC) && !controller->SetProjectionType(CameraType::ORTHOGRAPHIC))
+            {
                 ZENGINE_CORE_WARN("[Viewport] Controller rejected orthographic projection")
+            }
             ZUIEndPopup(ctx);
         }
         if (locked)

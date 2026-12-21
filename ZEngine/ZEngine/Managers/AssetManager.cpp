@@ -185,9 +185,13 @@ namespace ZEngine::Managers
         bool ReserveMeshSlot(Array<T>& slots, size_t index)
         {
             if (index < slots.capacity())
+            {
                 return true;
+            }
             if (index == SIZE_MAX || slots.capacity() > SIZE_MAX / 2)
+            {
                 return false;
+            }
             // Reserve geometrically, not one cell per import: moving the whole
             // descriptor table on each append would make large batches quadratic.
             return slots.try_reserve(std::max(index + 1, std::max(size_t(4), slots.capacity() * 2)));
@@ -200,12 +204,16 @@ namespace ZEngine::Managers
         size_t MapSlots(const NodeMap& source)
         {
             if (source.empty() || source.size() > SIZE_MAX / 2)
+            {
                 return 0;
+            }
             size_t slots = 16;
             while (slots < source.size() * 2)
             {
                 if (slots > SIZE_MAX / 2)
+                {
                     return 0;
+                }
                 slots *= 2;
             }
             return slots;
@@ -219,10 +227,14 @@ namespace ZEngine::Managers
             bool Add(size_t count)
             {
                 if (!count)
+                {
                     return true;
+                }
                 constexpr auto padding = alignof(T) - 1;
                 if (Bytes > SIZE_MAX - padding || count > (SIZE_MAX - Bytes - padding) / sizeof(T))
+                {
                     return false;
+                }
                 Bytes += padding + count * sizeof(T);
                 return true;
             }
@@ -230,10 +242,16 @@ namespace ZEngine::Managers
             bool Names(const Array<String>& names)
             {
                 if (!Add<String>(names.size()))
+                {
                     return false;
+                }
                 for (const auto& name : names)
+                {
                     if (name.size() == SIZE_MAX || !Add<char>(name.size() + 1))
+                    {
                         return false;
+                    }
+                }
                 return true;
             }
 
@@ -250,12 +268,18 @@ namespace ZEngine::Managers
             static_assert(std::is_trivially_copyable_v<T>);
             destination.m_allocator = &arena;
             if (source.empty())
+            {
                 return true;
+            }
             if (source.size() > SIZE_MAX / sizeof(T))
+            {
                 return false;
+            }
             auto* data = static_cast<T*>(arena.AllocateNoZero(source.size() * sizeof(T), alignof(T)));
             if (!data || Helpers::secure_memcpy(data, source.size() * sizeof(T), source.data(), source.size() * sizeof(T)) != Helpers::MEMORY_OP_SUCCESS)
+            {
                 return false;
+            }
             destination.m_data = data;
             destination.m_size = destination.m_capacity = source.size();
             return true;
@@ -265,12 +289,18 @@ namespace ZEngine::Managers
         {
             destination.m_allocator = &arena;
             if (source.empty())
+            {
                 return true;
+            }
             if (source.size() > SIZE_MAX / sizeof(String))
+            {
                 return false;
+            }
             auto* names = static_cast<String*>(arena.AllocateNoZero(source.size() * sizeof(String), alignof(String)));
             if (!names)
+            {
                 return false;
+            }
             destination.m_data     = names;
             destination.m_capacity = source.size();
             for (const auto& source_name : source)
@@ -280,7 +310,9 @@ namespace ZEngine::Managers
                 const auto bytes = source_name.size() + 1; // PayloadSize checked overflow.
                 name->m_data     = static_cast<char*>(arena.AllocateNoZero(bytes, alignof(char)));
                 if (!name->m_data || (source_name.size() && Helpers::secure_memcpy(name->m_data, bytes, source_name.c_str(), source_name.size()) != Helpers::MEMORY_OP_SUCCESS))
+                {
                     return false;
+                }
                 name->m_data[source_name.size()] = '\0';
                 name->m_allocator                = &arena;
                 name->m_size                     = source_name.size();
@@ -292,22 +324,34 @@ namespace ZEngine::Managers
         bool CopyMap(const UnorderedHashMap<uint32_t, uint32_t>& source, UnorderedHashMap<uint32_t, uint32_t>& destination, ArenaAllocator& arena)
         {
             if (source.empty())
+            {
                 return true;
+            }
             if (!destination.try_init(&arena, MapSlots(source)))
+            {
                 return false;
+            }
             for (const auto& [key, value] : source)
+            {
                 destination.insert(key, value);
+            }
             return true;
         }
 
         bool MeasureMesh(const AssetMesh& source, const AssetNodeHierarchy& source_hierarchy, PayloadSize& size)
         {
             if (!size.Add<float>(source.Vertices.size()) || !size.Add<uint32_t>(source.Indices.size()) || !size.Add<AssetSubMesh>(source.SubMeshes.size()))
+            {
                 return false;
+            }
             if (!size.Add<Helpers::NodeHierarchy>(source_hierarchy.Hierarchies.size()) || !size.Add<Core::Maths::Mat4f>(source_hierarchy.LocalTransforms.size()) || !size.Add<Core::Maths::Mat4f>(source_hierarchy.GlobalTransforms.size()))
+            {
                 return false;
+            }
             if (!size.Names(source_hierarchy.Names) || !size.Names(source_hierarchy.MaterialNames) || !size.Map(source_hierarchy.NodeNames) || !size.Map(source_hierarchy.NodeMeshes) || !size.Map(source_hierarchy.NodeMaterials))
+            {
                 return false;
+            }
             return true;
         }
 
@@ -315,19 +359,31 @@ namespace ZEngine::Managers
         {
             PayloadSize size = {};
             if (!MeasureMesh(source, source_hierarchy, size))
+            {
                 return {};
+            }
             auto storage = AllocatePayload(slab, size.Bytes);
             if (!storage)
+            {
                 return {};
+            }
             auto& arena = storage->Arena;
             if (!CopyArray(source.Vertices, mesh.Vertices, arena) || !CopyArray(source.Indices, mesh.Indices, arena) || !CopyArray(source.SubMeshes, mesh.SubMeshes, arena))
+            {
                 return {};
+            }
             if (!CopyArray(source_hierarchy.Hierarchies, hierarchy.Hierarchies, arena) || !CopyArray(source_hierarchy.LocalTransforms, hierarchy.LocalTransforms, arena) || !CopyArray(source_hierarchy.GlobalTransforms, hierarchy.GlobalTransforms, arena))
+            {
                 return {};
+            }
             if (!CopyNames(source_hierarchy.Names, hierarchy.Names, arena) || !CopyNames(source_hierarchy.MaterialNames, hierarchy.MaterialNames, arena))
+            {
                 return {};
+            }
             if (!CopyMap(source_hierarchy.NodeNames, hierarchy.NodeNames, arena) || !CopyMap(source_hierarchy.NodeMeshes, hierarchy.NodeMeshes, arena) || !CopyMap(source_hierarchy.NodeMaterials, hierarchy.NodeMaterials, arena))
+            {
                 return {};
+            }
             mesh.MeshUUID               = source.MeshUUID;
             mesh.BoundsCenter           = source.BoundsCenter;
             mesh.BoundsRadius           = source.BoundsRadius;
@@ -345,11 +401,13 @@ namespace ZEngine::Managers
             auto minimum = Core::Maths::Vec3f(mesh.Vertices[0], mesh.Vertices[1], mesh.Vertices[2]);
             auto maximum = minimum;
             for (size_t i = 8; i < mesh.Vertices.size(); i += 8)
+            {
                 for (uint32_t axis = 0; axis < 3; ++axis)
                 {
                     minimum[axis] = std::min(minimum[axis], mesh.Vertices[i + axis]);
                     maximum[axis] = std::max(maximum[axis], mesh.Vertices[i + axis]);
                 }
+            }
             double squared = 0.0;
             for (uint32_t axis = 0; axis < 3; ++axis)
             {
@@ -362,7 +420,9 @@ namespace ZEngine::Managers
             {
                 mesh.BoundsRadius = float(radius);
                 if (double(mesh.BoundsRadius) < radius)
+                {
                     mesh.BoundsRadius = std::nextafter(mesh.BoundsRadius, std::numeric_limits<float>::infinity());
+                }
             }
             mesh.BoundsMin   = minimum;
             mesh.BoundsMax   = maximum;
@@ -570,7 +630,9 @@ namespace ZEngine::Managers
     void AssetManager::InitFallbackTexture()
     {
         if (!s_Instance || !s_Instance->Device || !s_Instance->Device->RRM)
+        {
             return;
+        }
         auto* rrm                         = static_cast<Rendering::RenderResourceManager*>(s_Instance->Device->RRM);
         s_Instance->FallbackTextureHandle = rrm->GetOrCreateFallbackTexture();
         ZENGINE_LOG_ASSET_INFO("Fallback texture ready")
@@ -585,7 +647,9 @@ namespace ZEngine::Managers
                 ZENGINE_VALIDATE_ASSERT(pins.load(std::memory_order_acquire) == 0, "CPU asset owner survived shutdown of its cache slab")
             }
             for (auto* allocation : s_Instance->MeshCacheAllocations)
+            {
                 AssetPayloadAllocation::Destroy(allocation);
+            }
             s_Instance->MeshCacheAllocations.clear();
             for (auto* allocation : s_Instance->MaterialCacheAllocations)
             {
@@ -627,31 +691,43 @@ namespace ZEngine::Managers
     bool AssetManager::IngestMesh(AssetMesh&& mesh, AssetNodeHierarchy&& hierarchy, const AssetRecordSnapshot* expected_record)
     {
         if (!s_Instance)
+        {
             return false;
+        }
         std::lock_guard lock(s_Instance->IngestMutex);
         if (s_Instance->m_sources_frozen)
         {
             return false;
         }
         if (!s_Instance->Registry || mesh.MeshUUID.is_nil() || hierarchy.MeshUUID != mesh.MeshUUID || hierarchy.NodeHierarchyUUID.is_nil() || hierarchy.NodeHierarchyUUID == mesh.MeshUUID)
+        {
             return false;
+        }
         AssetRecordSnapshot expected = {};
         if (expected_record)
+        {
             expected = *expected_record;
+        }
         else if (!s_Instance->Registry->TryReadRecord(mesh.MeshUUID, &expected))
         {
             if (!s_Instance->Registry->Register(mesh.MeshUUID, AssetType::MESH, {}, {}).IsOk() || !s_Instance->Registry->TryReadRecord(mesh.MeshUUID, &expected))
+            {
                 return false;
+            }
         }
         if (expected.Record.Type != AssetType::MESH || expected.Record.UUID != mesh.MeshUUID)
+        {
             return false;
+        }
         // Stage without touching retained slots. Registry deletion/re-registration
         // can race ingestion; PublishMesh checks the exact record generation.
         AssetMesh          m       = {};
         AssetNodeHierarchy h       = {};
         auto               storage = CloneMesh(s_Instance->ContainerSlab, mesh, hierarchy, m, h);
         if (!storage)
+        {
             return false;
+        }
 
         // Runtime bounds are not part of the .zemesh codec. Reset on every reload
         // so an empty/malformed replacement cannot retain the previous box/sphere.
@@ -689,7 +765,9 @@ namespace ZEngine::Managers
             if (valid)
             {
                 for (uint32_t axis = 0; axis < 3; ++axis)
+                {
                     m.BoundsCenter[axis] = float(std::clamp(sum[axis] / double(vcount), double(minimum[axis]), double(maximum[axis])));
+                }
                 double max_squared = 0.0;
                 for (size_t vi = 0; vi < vcount; ++vi)
                 {
@@ -706,7 +784,9 @@ namespace ZEngine::Managers
                 {
                     m.BoundsRadius = float(radius);
                     if (double(m.BoundsRadius) < radius)
+                    {
                         m.BoundsRadius = std::nextafter(m.BoundsRadius, std::numeric_limits<float>::infinity());
+                    }
                 }
                 // An unrepresentable sphere keeps radius zero (always visible in
                 // culling). The finite AABB is still available for decorations.
@@ -717,7 +797,9 @@ namespace ZEngine::Managers
         }
 
         if (s_Instance->PublishMesh(expected, std::move(m), std::move(h), storage.get()).Failed())
+        {
             return false;
+        }
         (void) storage.release();
         return true;
     }
@@ -730,7 +812,9 @@ namespace ZEngine::Managers
     Rendering::Textures::TextureHandle AssetManager::IngestTextureInternal(const uuids::uuid& uuid, const Core::Containers::String& path, bool required, bool reload)
     {
         if (!s_Instance || uuid.is_nil())
+        {
             return {};
+        }
         std::lock_guard lock(s_Instance->IngestMutex);
 
         if (s_Instance->m_sources_frozen)
@@ -866,7 +950,9 @@ namespace ZEngine::Managers
     void AssetManager::IngestTextures(Core::Containers::Array<AssetTexture>&& textures)
     {
         if (!s_Instance)
+        {
             return;
+        }
         std::lock_guard lock(s_Instance->IngestMutex);
         if (s_Instance->m_sources_frozen)
         {
@@ -877,7 +963,9 @@ namespace ZEngine::Managers
             return;
         }
         for (size_t i = 0; i < textures.size(); ++i)
+        {
             IngestTexture(textures[i].TextureUUID, textures[i].Path);
+        }
     }
 
     bool AssetManager::IngestMaterial(AssetMaterial&& mat)
@@ -1023,7 +1111,9 @@ namespace ZEngine::Managers
     bool AssetManager::IngestMaterialFromUUID(Core::Memory::ArenaAllocator* scratch, const uuids::uuid& material_uuid)
     {
         if (!s_Instance || !s_Instance->Registry || !scratch || material_uuid.is_nil())
+        {
             return false;
+        }
         {
             // The map is mutated by import workers. Its fast deduplication path
             // still needs the same ownership guard as the eventual insertion.
@@ -1038,7 +1128,9 @@ namespace ZEngine::Managers
         AssetRecordSnapshot expected = {};
         auto*               registry = s_Instance->Registry;
         if (!registry->TryReadRecord(material_uuid, &expected) || expected.Record.Type != AssetType::MATERIAL || !expected.Record.Path.IsValid() || !expected.Record.Path.Extension().Equals(".zematerial"))
+        {
             return false;
+        }
 
         char native[MAX_FILE_PATH_COUNT] = {};
         expected.Record.Path.ResolveNative(s_Instance->CurrentWorkingSpacePath, native, sizeof(native));
@@ -1046,7 +1138,9 @@ namespace ZEngine::Managers
         Importers::AssetMaterial mat  = {};
         const auto               read = Importers::AssetCodec::TryDeserializeMaterialAssetFile(scratch, native, mat, material_uuid);
         if (read.Failed())
+        {
             return false;
+        }
         return TryIngestMaterial(mat, &expected, true);
     }
 
@@ -1138,19 +1232,27 @@ namespace ZEngine::Managers
     uint32_t AssetManager::ResolveTextureMapIndex(const uuids::uuid& id, const Core::Containers::String& path)
     {
         if (!s_Instance || id.is_nil())
+        {
             return INVALID_MAP_HANDLE;
+        }
         auto* h = s_Instance->UUIDToTextureHandle.find(id);
         if (h)
+        {
             return h->Index;
+        }
         if (!path.empty())
+        {
             return IngestTexture(id, path).Index;
+        }
         return INVALID_MAP_HANDLE;
     }
 
     Rendering::Textures::TextureHandle AssetManager::FindTextureHandle(const uuids::uuid& uuid)
     {
         if (!s_Instance)
+        {
             return {};
+        }
         std::lock_guard lock(s_Instance->IngestMutex);
         auto*           h = s_Instance->UUIDToTextureHandle.find(uuid);
         return h ? *h : Rendering::Textures::TextureHandle{};
@@ -1350,10 +1452,14 @@ namespace ZEngine::Managers
     Importers::AssetMesh* AssetManager::GetMeshAsset(const uuids::uuid& id)
     {
         if (!Registry)
+        {
             return nullptr;
+        }
         AssetHandle slot = 0;
         if (!Registry->TryReadSlot(id, AssetType::MESH, &slot) || ReadAssetHandleType(slot) != AssetType::MESH)
+        {
             return nullptr;
+        }
         uint32_t index = ReadAssetHandleIndex(slot);
         return index < Meshes.size() && index < MeshCacheAllocations.size() && MeshCacheAllocations[index] && Meshes[index].MeshUUID == id ? &Meshes[index] : nullptr;
     }
@@ -1361,7 +1467,9 @@ namespace ZEngine::Managers
     bool AssetManager::TryGetMeshDrawCount(const uuids::uuid& id, uint32_t* out_draws)
     {
         if (!out_draws || id.is_nil())
+        {
             return false;
+        }
         std::lock_guard lock(IngestMutex);
         return TryGetMeshDrawCountLocked(id, out_draws);
     }
@@ -1576,7 +1684,9 @@ namespace ZEngine::Managers
         std::lock_guard lock(IngestMutex);
         auto*           mesh = GetMeshAsset(id);
         if (!mesh || !std::isfinite(mesh->BoundsRadius) || mesh->BoundsRadius <= 0.0f || !std::isfinite(mesh->BoundsCenter.x) || !std::isfinite(mesh->BoundsCenter.y) || !std::isfinite(mesh->BoundsCenter.z))
+        {
             return false;
+        }
 
         out_center = mesh->BoundsCenter;
         out_radius = mesh->BoundsRadius;
@@ -1587,13 +1697,21 @@ namespace ZEngine::Managers
     {
         std::unique_lock lock(IngestMutex, std::try_to_lock);
         if (!lock.owns_lock())
+        {
             return false; // Optional per-frame decoration must not wait on a full ingestion scan.
+        }
         const auto* mesh = GetMeshAsset(id);
         if (!mesh || !mesh->BoundsValid)
+        {
             return false;
+        }
         for (uint32_t axis = 0; axis < 3; ++axis)
+        {
             if (!std::isfinite(mesh->BoundsMin[axis]) || !std::isfinite(mesh->BoundsMax[axis]) || mesh->BoundsMin[axis] > mesh->BoundsMax[axis])
+            {
                 return false;
+            }
+        }
         out_min = mesh->BoundsMin;
         out_max = mesh->BoundsMax;
         return true;
@@ -1602,7 +1720,9 @@ namespace ZEngine::Managers
     Importers::AssetNodeHierarchy* AssetManager::GetMeshNodeHierarchy(const uuids::uuid& mesh_id)
     {
         if (!s_Instance)
+        {
             return nullptr;
+        }
         const auto* binding = s_Instance->MeshBindings.find(mesh_id);
         return (s_Instance->GetMeshAsset(mesh_id) && binding && binding->HierarchySlot < s_Instance->NodeHierarchies.size()) ? &s_Instance->NodeHierarchies[binding->HierarchySlot] : nullptr;
     }
@@ -1610,7 +1730,9 @@ namespace ZEngine::Managers
     AssetHandle AssetManager::GetMeshNodeHierarchyHandle(const uuids::uuid& id)
     {
         if (!Registry)
+        {
             return 0;
+        }
         const Core::VFS::AssetRecord* rec = Registry->FindByUUID(id);
         return rec ? rec->SlotHandle : 0;
     }
@@ -1618,7 +1740,9 @@ namespace ZEngine::Managers
     void AssetManager::ReloadFromDisk(Core::Memory::ArenaAllocator* scratch)
     {
         if (!s_Instance || !s_Instance->Registry || !scratch)
+        {
             return;
+        }
         // Materials — deserialize each .zematerial that has not been ingested yet.
         {
             auto result = s_Instance->Registry->Query({.Type = AssetType::MATERIAL}, scratch);
@@ -1626,9 +1750,13 @@ namespace ZEngine::Managers
             {
                 auto* rec = s_Instance->Registry->Access(result.Handles[i]);
                 if (!rec || rec->UUID.is_nil())
+                {
                     continue;
+                }
                 if (s_Instance->UUIDToMaterialSlot.find(rec->UUID) != nullptr)
+                {
                     continue;
+                }
 
                 char native[MAX_FILE_PATH_COUNT] = {};
                 rec->Path.ResolveNative(s_Instance->CurrentWorkingSpacePath, native, sizeof(native));
@@ -1650,9 +1778,13 @@ namespace ZEngine::Managers
             {
                 auto* rec = s_Instance->Registry->Access(result.Handles[i]);
                 if (!rec || rec->UUID.is_nil())
+                {
                     continue;
+                }
                 if (s_Instance->UUIDToTextureHandle.find(rec->UUID) != nullptr)
+                {
                     continue;
+                }
 
                 Core::Containers::String rel_path = {};
                 rel_path.init(scratch, rec->Path.CStr());
@@ -1669,9 +1801,13 @@ namespace ZEngine::Managers
             {
                 auto* rec = s_Instance->Registry->Access(result.Handles[i]);
                 if (!rec || rec->UUID.is_nil())
+                {
                     continue;
+                }
                 if (s_Instance->GetMeshAsset(rec->UUID) != nullptr)
+                {
                     continue;
+                }
 
                 char native[MAX_FILE_PATH_COUNT] = {};
                 rec->Path.ResolveNative(s_Instance->CurrentWorkingSpacePath, native, sizeof(native));
@@ -1697,7 +1833,9 @@ namespace ZEngine::Managers
         auto hash = Core::VFS::MetaFileIO::ComputeHash(ctx, asset_path);
         auto meta = Core::VFS::MetaFileIO::GetOrCreate(ctx, asset_path, importer_name, hash.Succeeded() ? hash.Value() : 0);
         if (meta.Succeeded())
+        {
             return meta.Value().AssetUUID;
+        }
 
         std::random_device           rd;
         std::mt19937                 generator(rd());
@@ -1721,20 +1859,30 @@ namespace ZEngine::Managers
         if (replacing)
         {
             if (mesh_slot >= Meshes.size() || mesh_slot >= MeshCacheAllocations.size() || hierarchy_slot >= NodeHierarchies.size() || Meshes[mesh_slot].MeshUUID != uuid || NodeHierarchies[hierarchy_slot].MeshUUID != uuid)
+            {
                 return VFSResult<uint32_t>::Fail(VFSError::Corrupted);
+            }
             hierarchy.NodeHierarchyUUID = NodeHierarchies[hierarchy_slot].NodeHierarchyUUID;
             if (Registry->TryReadRecord(hierarchy.NodeHierarchyUUID, &retained_hierarchy))
+            {
                 retained = &retained_hierarchy;
+            }
         }
         if (mesh_slot >= AssetCacheLease::SlotsPerType || hierarchy_slot >= AssetCacheLease::SlotsPerType || (!replacing && (MeshBindings.size() + 1) * 4 > MeshBindings.capacity() * 3))
+        {
             return VFSResult<uint32_t>::Fail(VFSError::SizeLimitExceeded);
+        }
         if (!ReserveMeshSlot(Meshes, mesh_slot) || !ReserveMeshSlot(NodeHierarchies, hierarchy_slot) || !ReserveMeshSlot(MeshCacheAllocations, mesh_slot))
+        {
             return VFSResult<uint32_t>::Fail(VFSError::OutOfMemory);
+        }
         const auto mesh_handle      = CreateHandle(uint32_t(mesh_slot), AssetType::MESH);
         const auto hierarchy_handle = CreateHandle(uint32_t(hierarchy_slot), AssetType::MESH_HIERARCHY);
         const bool bound            = recovery ? Registry->TryBindStaleMesh(expected, hierarchy.NodeHierarchyUUID, mesh_handle, hierarchy_handle, retained) : Registry->TryBindLoadedMesh(expected, hierarchy.NodeHierarchyUUID, mesh_handle, hierarchy_handle, retained);
         if (!bound)
+        {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         const auto draws          = uint32_t(mesh.SubMeshes.size());
         const auto hierarchy_uuid = hierarchy.NodeHierarchyUUID;
         storage->OwnerPins        = &CpuAssetOwnerPins[mesh_slot];
@@ -2042,7 +2190,9 @@ namespace ZEngine::Managers
         ZENGINE_PROFILE_SCOPE("SceneLoad.Worker.MeshLoad");
         const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
         if (stopped())
+        {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         if (lease && !lease->Initialized())
         {
             return VFSResult<uint32_t>::Fail(VFSError::OutOfMemory);
@@ -2089,12 +2239,18 @@ namespace ZEngine::Managers
             return !lease || RetainMeshAssets(uuid, *lease);
         };
         if (reuse())
+        {
             return VFSResult<uint32_t>::Ok(draws);
+        }
         std::unique_lock decode_lock(MeshLoadMutex, std::try_to_lock);
         if (!decode_lock.owns_lock())
+        {
             return VFSResult<uint32_t>::Fail(VFSError::AlreadyExists);
+        }
         if (stopped())
+        {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         {
             std::lock_guard lock(IngestMutex);
             if (m_source_loads_paused || m_sources_frozen)
@@ -2103,19 +2259,27 @@ namespace ZEngine::Managers
             }
         }
         if (reuse())
+        {
             return VFSResult<uint32_t>::Ok(draws);
+        }
         AssetRecordSnapshot expected = {};
         auto*               registry = Registry;
         if (!registry || !registry->TryReadRecord(uuid, &expected))
+        {
             return VFSResult<uint32_t>::Fail(VFSError::NotFound);
+        }
         if (reload && !MatchesAssetRecordSnapshot(&expected.Handle, &expected.Record, *reload))
         {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
         }
         if (expected.Record.Type != AssetType::MESH || !expected.Record.Path.IsValid() || !expected.Record.Path.Extension().Equals(".zemesh"))
+        {
             return VFSResult<uint32_t>::Fail(VFSError::InvalidPath);
+        }
         if (!limits.MaxDecodedBytes || limits.MaxDecodedBytes > ZMega(512ULL))
+        {
             return VFSResult<uint32_t>::Fail(VFSError::SizeLimitExceeded);
+        }
 
         ArenaAllocator scratch = {};
         scratch.Initialize(limits.MaxDecodedBytes, 0, "AssetManager/MeshRead");
@@ -2138,9 +2302,13 @@ namespace ZEngine::Managers
             read = AssetCodec::ReadMeshAssetFileVFS(&scratch, vfs, expected.Record.Path, &source, &source_hierarchy, uuid, limits);
         }
         if (read.Failed())
+        {
             return VFSResult<uint32_t>::Fail(read.Error());
+        }
         if (stopped())
+        {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         Bounds(source);
 
         // A mesh is not independently renderable: each submesh references a
@@ -2152,7 +2320,9 @@ namespace ZEngine::Managers
         for (const AssetSubMesh& submesh : source.SubMeshes)
         {
             if (submesh.MaterialUUID.is_nil())
+            {
                 continue;
+            }
             if (reload)
             {
                 AssetRecordSnapshot material = {};
@@ -2163,18 +2333,26 @@ namespace ZEngine::Managers
             }
             ArenaScratch material_decode(&scratch);
             if (!IngestMaterialFromUUID(material_decode.Arena(), submesh.MaterialUUID))
+            {
                 return VFSResult<uint32_t>::Fail(VFSError::NotFound);
+            }
             if (stopped())
+            {
                 return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+            }
         }
 
         {
             std::lock_guard lock(IngestMutex);
             if (stopped() || Registry != registry)
+            {
                 return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+            }
             // Avoid a clone if an importer won during decoding.
             if (reuse())
+            {
                 return VFSResult<uint32_t>::Ok(draws);
+            }
         }
         AssetMesh          mesh      = {};
         AssetNodeHierarchy hierarchy = {};
@@ -2202,14 +2380,20 @@ namespace ZEngine::Managers
             }
         }
         if (!storage)
+        {
             return VFSResult<uint32_t>::Fail(VFSError::OutOfMemory);
+        }
         std::lock_guard lock(IngestMutex);
         if (stopped() || Registry != registry)
+        {
             return VFSResult<uint32_t>::Fail(VFSError::Cancelled);
+        }
         // A competing ingestion may also win during staging. Placement reuses
         // its complete binding; it must never replace or mark that binding stale.
         if (reuse())
+        {
             return VFSResult<uint32_t>::Ok(draws);
+        }
         const auto published = PublishMesh(expected, std::move(mesh), std::move(hierarchy), storage.get(), reload != nullptr);
         if (published.Succeeded())
         {

@@ -22,7 +22,9 @@ namespace Tetragrama::Panels
                     ++q;
                 }
                 if (!*q)
+                {
                     return true;
+                }
             }
             return !*query;
         }
@@ -44,12 +46,18 @@ namespace Tetragrama::Panels
     void FolderTreeCache::LoadChildren(IVFSContext& vfs, uint32_t parent)
     {
         if (!Count)
+        {
             Invalidate();
+        }
         PollChildren();
         if (parent >= Count || Nodes[parent].Loaded)
+        {
             return;
+        }
         if (m_pending_parent != None)
+        {
             return;
+        }
         Node& node = Nodes[parent];
         if (node.Depth >= VFS_MAX_COMPONENTS)
         {
@@ -78,9 +86,13 @@ namespace Tetragrama::Panels
     {
         const auto* result = Listings.Poll();
         if (m_pending_parent == None)
+        {
             return;
+        }
         if (!result && Listings.GetStatus() != DirectoryListing::Status::Failed)
+        {
             return;
+        }
         const uint32_t parent = m_pending_parent;
         m_pending_parent      = None;
         Node& node            = Nodes[parent];
@@ -106,26 +118,36 @@ namespace Tetragrama::Panels
                 child.Depth       = node.Depth + 1;
                 child.PrevSibling = node.LastChild;
                 if (node.LastChild != None)
+                {
                     Nodes[node.LastChild].NextSibling = index;
+                }
                 else
+                {
                     node.FirstChild = index;
+                }
                 node.LastChild = index;
             }
         }
         else
+        {
             Incomplete = true;
+        }
     }
 
     void FolderTreeCache::UpdateSearch(IVFSContext& vfs, const char* query, uint32_t listing_budget)
     {
         if (!Count)
+        {
             Invalidate();
+        }
         PollChildren();
         char next_query[sizeof(m_query)] = {};
         snprintf(next_query, sizeof(next_query), "%s", query ? query : "");
         const bool changed = ZEngine::Helpers::secure_strcmp(m_query, next_query) != 0;
         if (changed)
+        {
             ZEngine::Helpers::secure_memcpy(m_query, sizeof(m_query), next_query, sizeof(m_query));
+        }
         if (m_query[0])
         {
             uint32_t listed = 0;
@@ -142,26 +164,40 @@ namespace Tetragrama::Panels
                 if (!Nodes[m_scan].Loaded)
                 {
                     if (listed == listing_budget)
+                    {
                         break;
+                    }
                     LoadChildren(vfs, m_scan);
                     ++listed;
                     if (!Nodes[m_scan].Loaded)
+                    {
                         break; // A pending async request must not advance the cursor.
+                    }
                 }
                 ++m_scan;
             }
         }
         else
+        {
             LoadChildren(vfs, 0);
+        }
 
         if (!changed && m_filtered_count == Count)
+        {
             return;
+        }
         for (uint32_t i = 0; i < Count; ++i)
+        {
             Nodes[i].Visible = !m_query[0] || ContainsCI(Nodes[i].Path + Nodes[i].NameOffset, m_query);
+        }
         // Every child is appended after its parent: a reverse pass retains all ancestors.
         for (uint32_t i = Count; i-- > 1;)
+        {
             if (Nodes[i].Visible)
+            {
                 Nodes[Nodes[i].Parent].Visible = true;
+            }
+        }
         m_filtered_count = Count;
     }
 } // namespace Tetragrama::Panels

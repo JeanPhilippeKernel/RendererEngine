@@ -252,7 +252,9 @@ int applicationEntryPoint(int argc, char* argv[])
     logger_cfg.OutputDirectory       = log_directory_override.empty() ? log_directory.string() : log_directory_override;
     logger_cfg.CrashLogDir           = crash_log_directory_string;
     if (cooked_lifecycle_stress)
+    {
         logger_cfg.FileMaxBytes = 64 * 1024 * 1024;
+    }
     manager.CreateBudgetedArena(manager.Budget.Logging, &logger_arena);
     Logger::Initialize(&logger_arena, logger_cfg);
     CrashHandler::SetPreCrashCallback([](void*) {
@@ -272,21 +274,37 @@ int applicationEntryPoint(int argc, char* argv[])
         app                                                     = ZPushStructCtor<Tetragrama::Editor>(arena);
         static_cast<Tetragrama::Editor*>(app)->EnableGizmoDebug = gizmo_debug;
         if (!cooked_package.empty())
+        {
             static_cast<Tetragrama::Editor*>(app)->ConfigureCookedStartup(cooked_package, *cooked_uuid, cooked_exit_after_frame, cooked_expected_draws, cooked_capture, cooked_reloads, alternate_uuid.value_or(uuids::uuid{}), cooked_cancel_reload, cooked_fail_reload_staging, cooked_cancel_cpu);
+        }
         if (cooked_runtime_view)
+        {
             static_cast<Tetragrama::Editor*>(app)->ConfigureCookedRuntimeView(camera_uuid.value_or(uuids::uuid{}));
+        }
         if (cooked_retry_failure)
+        {
             static_cast<Tetragrama::Editor*>(app)->EnableCookedRetryProbe();
+        }
         if (cooked_reject_reload_submit)
+        {
             static_cast<Tetragrama::Editor*>(app)->EnableCookedSubmitRejectionProbe();
+        }
         if (cooked_supersede_reload)
+        {
             static_cast<Tetragrama::Editor*>(app)->EnableCookedSupersedeProbe();
+        }
         if (cooked_supersede_cpu)
+        {
             static_cast<Tetragrama::Editor*>(app)->EnableCookedCpuSupersedeProbe();
+        }
         if (cooked_supersede_gpu)
+        {
             static_cast<Tetragrama::Editor*>(app)->EnableCookedGpuSupersedeProbe();
+        }
         if (!source_capture.empty())
+        {
             static_cast<Tetragrama::Editor*>(app)->ConfigureSourceCapture(source_capture, cooked_expected_draws, source_import);
+        }
         app->EnableRenderOverlay = true;
     }
     else
@@ -294,29 +312,53 @@ int applicationEntryPoint(int argc, char* argv[])
         auto* runtime = ZPushStructCtor<StandaloneRuntimeApplication>(arena);
         runtime->Configure(cooked_package, *cooked_uuid, camera_uuid.value_or(uuids::uuid{}), cooked_exit_after_frame, cooked_expected_draws, cooked_reloads, alternate_uuid.value_or(uuids::uuid{}), cooked_retry_failure, cooked_cancel_reload, cooked_cancel_cpu, cooked_supersede_cpu, cooked_supersede_gpu, cooked_supersede_reload);
         if (cooked_lifecycle_stress)
+        {
             runtime->EnableLifecycleStress();
+        }
         if (cooked_fixed_window)
+        {
             runtime->EnableFixedTestWindow();
+        }
         if (cooked_observe_gpu_completion)
+        {
             runtime->EnableGpuCompletionObservation();
+        }
         if (cooked_shutdown_cpu || cooked_shutdown_gpu)
+        {
             runtime->EnableShutdownProbe(cooked_shutdown_gpu);
+        }
         if (cooked_fail_preflight)
+        {
             runtime->EnablePreflightRefusalProbe();
+        }
         if (cooked_steady_frames)
+        {
             runtime->ConfigureSteadyFrames(cooked_steady_frames);
+        }
         if (cooked_post_steady_frames)
+        {
             runtime->ConfigurePostSteadyFrames(cooked_post_steady_frames);
+        }
         if (cooked_reject_reload_submit)
+        {
             runtime->EnableUploadSubmissionRejectionProbe();
+        }
         if (cooked_fail_reload_staging)
+        {
             runtime->EnableStagingRefusalProbe();
+        }
         if (cooked_device_loss)
+        {
             runtime->EnableDeviceLossProbe();
+        }
         if (cooked_audit_source)
+        {
             runtime->EnableSourceIndependenceAudit();
+        }
         if (!cooked_capture.empty())
+        {
             runtime->ConfigureCapture(cooked_capture);
+        }
         app = runtime;
     }
 
@@ -334,7 +376,9 @@ int applicationEntryPoint(int argc, char* argv[])
     bool trace_ok                           = true;
 #if ZENGINE_PROFILING && !ZENGINE_TRACY
     if (!cooked_stage_trace.empty())
+    {
         trace_ok = ZEngine::Profiling::ProfilerBuffer::StartTimedCapture(120000, "SceneLoad.");
+    }
 #endif
     app->Initialize(&manager);
     app->Run();

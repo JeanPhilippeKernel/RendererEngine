@@ -2,6 +2,7 @@
 #include <ZEngine/Core/Containers/Strings.h>
 #include <ZEngine/Core/Containers/UnorderedHashMap.h>
 #include <ZEngine/Core/Memory/Allocator.h>
+#include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Logging/Logger.h>
 #include <ZEngine/Logging/LoggerDefinition.h>
 #include <fmt/format.h>
@@ -138,11 +139,6 @@ namespace ZEngine::Logging
                 msg.Color[3] = 1.0f;
                 break; // orange
             case LogLevel::ERR:
-                msg.Color[0] = 0.90f;
-                msg.Color[1] = 0.10f;
-                msg.Color[2] = 0.10f;
-                msg.Color[3] = 1.0f;
-                break; // red
             case LogLevel::CRITICAL:
                 msg.Color[0] = 0.90f;
                 msg.Color[1] = 0.10f;
@@ -232,8 +228,13 @@ namespace ZEngine::Logging
 
     void Logger::FlushRingBufferToCrashLog(std::string_view path)
     {
-        char path_buf[4096] = {};
-        std::memcpy(path_buf, path.data(), std::min(path.size(), sizeof(path_buf) - 1));
+        constexpr size_t MaxCrashPathBytes           = 4096;
+        char             path_buf[MaxCrashPathBytes] = {};
+        const size_t     path_bytes                  = std::min(path.size(), sizeof(path_buf) - 1);
+        if (path_bytes > 0 && Helpers::secure_memcpy(path_buf, sizeof(path_buf), path.data(), path_bytes) != Helpers::MEMORY_OP_SUCCESS)
+        {
+            return;
+        }
 
         std::FILE* f = std::fopen(path_buf, "w");
         if (!f)

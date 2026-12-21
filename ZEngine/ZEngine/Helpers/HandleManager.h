@@ -221,7 +221,7 @@ namespace ZEngine::Helpers
 
         void PushFree(uint64_t index)
         {
-            FreeHead expected, desired;
+            FreeHead expected{}, desired{};
             expected.raw = m_free_head.value.load(std::memory_order_acquire);
             do
             {
@@ -233,7 +233,7 @@ namespace ZEngine::Helpers
 
         uint64_t TryPopFree()
         {
-            FreeHead expected, desired;
+            FreeHead expected{}, desired{};
             expected.raw = m_free_head.value.load(std::memory_order_acquire);
             do
             {

@@ -77,20 +77,28 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::ReserveActiveBakeMemory(uint64_t revision, uint64_t bytes)
     {
         if (!m_has_active_bake || m_active_bake.Revision != revision)
+        {
             return false;
+        }
 
         // Unit tests and integrations that do not configure a budget retain
         // the existing scheduler behavior. The renderer always configures its
         // non-zero project/default budget before accepting a bake.
         if (m_memory_budget_bytes == 0)
+        {
             return true;
+        }
 
         if (m_active_bake_reserved_memory_bytes != 0)
+        {
             return false;
+        }
 
         const uint64_t reserved_memory_bytes = GetReservedMemoryBytes();
         if (reserved_memory_bytes > m_memory_budget_bytes || bytes > m_memory_budget_bytes - reserved_memory_bytes)
+        {
             return false;
+        }
 
         m_active_bake_reserved_memory_bytes = bytes;
         return true;
@@ -99,7 +107,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::SubmitConfig(const SkyConfig& config, uint64_t revision, const EnvironmentLightingBakeSettings& bake_settings, const SkyCelestialLight& celestial_light, uint64_t hdri_source_hash, bool hdri_artifact_ready, SkyEnvironmentPublication publication)
     {
         if (revision == 0 || revision < m_latest_revision)
+        {
             return false;
+        }
 
         const bool                            has_required_sun       = !config.IsAtmosphere() || celestial_light.IsAvailable;
         SkyConfig                             sanitized              = config;
@@ -114,7 +124,9 @@ namespace ZEngine::Rendering::Scenes
         // but a new source hash or cooked-artifact readiness must replace any
         // pending/active work for the prior source.
         if (revision == m_latest_revision && (!is_hdri || (m_bake_config.IsHDRI() && m_bake_config.EnvironmentMap == sanitized.EnvironmentMap && m_bake_hdri_source_hash == hdri_source_hash && m_bake_hdri_artifact_ready == hdri_artifact_ready)))
+        {
             return false;
+        }
 
         const bool  previous_request_was_deferred = m_defer_publication;
         const auto* published                     = GetPublishedSnapshot();
@@ -187,7 +199,9 @@ namespace ZEngine::Rendering::Scenes
         // submitted direction is still retained as presentation state above.
         const bool only_dynamic_celestial_input_changed = sanitized.IsAtmosphere() && inputs_valid && m_bake_inputs_valid && m_bake_config.IsAtmosphere() && m_bake_settings.Matches(resolved_bake_settings) && HasEquivalentAtmosphereSourceInputs(m_bake_config, sanitized) && !m_bake_celestial_light.Matches(celestial_light) && !HasSignificantCelestialLightChange(m_bake_celestial_light, celestial_light);
         if (!m_defer_publication && !previous_request_was_deferred && only_dynamic_celestial_input_changed && revision >= m_latest_bake_revision && revision - m_latest_bake_revision < DynamicCelestialBakeRevisionInterval)
+        {
             return true;
+        }
 
         if (!m_defer_publication && !previous_request_was_deferred && inputs_valid && m_bake_inputs_valid && HasEquivalentBakeInputs(m_bake_config, m_bake_celestial_light, m_bake_hdri_source_hash, m_bake_hdri_artifact_ready, sanitized, celestial_light, hdri_source_hash, hdri_artifact_ready) && m_bake_settings.Matches(resolved_bake_settings))
         {
@@ -233,7 +247,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::TakeBakeRequest(SkyEnvironmentBakeRequest& out_request)
     {
         if (!m_has_pending_request || m_has_active_bake)
+        {
             return false;
+        }
 
         out_request                         = m_pending_request;
         m_active_bake                       = m_pending_request;
@@ -257,7 +273,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::AttachBakeResource(uint64_t revision, Textures::TextureHandle source_radiance)
     {
         if (!m_has_active_bake || m_active_bake.Revision != revision || !source_radiance.Valid())
+        {
             return false;
+        }
 
         m_active_bake_source = source_radiance;
         return true;
@@ -266,7 +284,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::AttachBakeAtmosphere(uint64_t revision, const AtmosphereStaticResources& atmosphere, bool owns_resources)
     {
         if (!m_has_active_bake || m_active_bake.Revision != revision || !m_active_bake.Config.IsAtmosphere() || !atmosphere.Valid())
+        {
             return false;
+        }
 
         m_active_bake_atmosphere      = atmosphere;
         m_active_bake_owns_atmosphere = owns_resources;
@@ -276,7 +296,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::AttachBakeLighting(uint64_t revision, const EnvironmentLightingResources& lighting)
     {
         if (!m_has_active_bake || m_active_bake.Revision != revision || !lighting.Valid() || !lighting.BakeSettings.Matches(m_active_bake.BakeSettings))
+        {
             return false;
+        }
 
         m_active_bake_lighting = lighting;
         return true;
@@ -285,7 +307,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::BeginGpuBake(uint64_t revision)
     {
         if (!m_has_active_bake || m_active_bake.Revision != revision || m_active_bake_stage != SkyEnvironmentBakeStage::AwaitingSource || !m_active_bake_source.Valid() || !m_active_bake_lighting.Valid() || (m_active_bake.Config.IsAtmosphere() && !m_active_bake_atmosphere.Valid()))
+        {
             return false;
+        }
 
         m_active_bake_stage      = m_active_bake.Config.IsAtmosphere() ? SkyEnvironmentBakeStage::AtmosphereTransmittance : SkyEnvironmentBakeStage::SourceMipChain;
         m_active_stage_timeline  = 0;
@@ -315,7 +339,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::MarkGpuBakeStageSubmitted(uint64_t revision, uint64_t timeline_value)
     {
         if (!CanRecordGpuBakeStage() || !m_active_stage_recorded || m_active_bake.Revision != revision || timeline_value == 0)
+        {
             return false;
+        }
 
         m_active_stage_timeline  = timeline_value;
         m_active_stage_submitted = true;
@@ -325,7 +351,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::AdvanceCompletedGpuBakeStage(uint64_t completed_timeline_value)
     {
         if (!m_has_active_bake || !m_active_stage_submitted || completed_timeline_value < m_active_stage_timeline)
+        {
             return false;
+        }
 
         m_active_stage_submitted = false;
         m_active_stage_recorded  = false;
@@ -382,7 +410,9 @@ namespace ZEngine::Rendering::Scenes
     SkyEnvironmentBakeResult SkyEnvironment::CompleteBake(uint64_t revision, Textures::TextureHandle source_radiance, bool success, const EnvironmentLightingResources& lighting, const AtmosphereStaticResources& atmosphere)
     {
         if (!m_has_active_bake || m_active_bake.Revision != revision)
+        {
             return SkyEnvironmentBakeResult::Ignored;
+        }
 
         const bool active_bake_is_current = IsActiveBakeCurrent();
         const bool explicit_bake          = m_active_bake.Publication == SkyEnvironmentPublication::Explicit;
@@ -427,7 +457,9 @@ namespace ZEngine::Rendering::Scenes
         m_has_active_bake                                        = false;
 
         if (!active_bake_is_current)
+        {
             return SkyEnvironmentBakeResult::Discarded;
+        }
 
         if (!success || !completed_source.Valid() || (requires_atmosphere && !completed_atmosphere.Valid()) || (explicit_bake && !explicit_resources_valid))
         {
@@ -592,7 +624,9 @@ namespace ZEngine::Rendering::Scenes
     const SkyEnvironmentSnapshot* SkyEnvironment::AcquireForFrame()
     {
         if (m_published_slot >= MaxSnapshots || m_frame_pin_count == MaxPendingFramePins)
+        {
             return nullptr;
+        }
 
         SkyEnvironmentSnapshot& snapshot = m_snapshots[m_published_slot];
         if (!snapshot.SourceRadiance.Valid() || snapshot.PinCount == UINT32_MAX)
@@ -636,11 +670,15 @@ namespace ZEngine::Rendering::Scenes
         {
             SkyEnvironmentSnapshot& snapshot = m_snapshots[index];
             if (!snapshot.Retired || snapshot.IsFallback || snapshot.PinCount != 0 || snapshot.LastUseTimeline > completed_timeline_value)
+            {
                 continue;
+            }
 
             out_resources.SourceRadiance = snapshot.SourceRadiance;
             if (!IsAtmosphereShared(index, snapshot.Atmosphere))
+            {
                 out_resources.Atmosphere = snapshot.Atmosphere;
+            }
             out_resources.Lighting = snapshot.Lighting;
             snapshot               = {};
             return out_resources.SourceRadiance.Valid();
@@ -654,12 +692,16 @@ namespace ZEngine::Rendering::Scenes
         RetirePreparedSnapshot();
         m_defer_publication = false;
         while (m_frame_pin_count > 0)
+        {
             ReleaseNextFramePin(UINT64_MAX);
+        }
 
         for (uint32_t index = 0; index < MaxSnapshots; ++index)
         {
             if (!m_snapshots[index].IsFallback)
+            {
                 m_snapshots[index].Retired = true;
+            }
         }
         SkyEnvironmentResources active_bake_resources = {
             .Atmosphere     = m_active_bake_owns_atmosphere ? m_active_bake_atmosphere : AtmosphereStaticResources{},
@@ -707,7 +749,9 @@ namespace ZEngine::Rendering::Scenes
     {
         const SkyEnvironmentSnapshot* const published = GetPublishedSnapshot();
         if (!published || published->IsFallback || !published->Config.IsAtmosphere() || !published->Atmosphere.Valid() || !HasEquivalentAtmosphereStaticInputs(published->Config, config))
+        {
             return nullptr;
+        }
         return &published->Atmosphere;
     }
 
@@ -793,7 +837,9 @@ namespace ZEngine::Rendering::Scenes
         for (const SkyEnvironmentSnapshot& snapshot : m_snapshots)
         {
             if (snapshot.MemoryBytes > std::numeric_limits<uint64_t>::max() - reserved_memory_bytes)
+            {
                 return std::numeric_limits<uint64_t>::max();
+            }
             reserved_memory_bytes += snapshot.MemoryBytes;
         }
         return reserved_memory_bytes;
@@ -821,7 +867,9 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::HasEquivalentAtmosphereSourceInputs(const SkyConfig& left, const SkyConfig& right)
     {
         if (!left.IsAtmosphere() || !right.IsAtmosphere() || !HasEquivalentAtmosphereStaticInputs(left, right))
+        {
             return false;
+        }
 
         const auto equal3 = [](const float (&first)[3], const float (&second)[3]) { return first[0] == second[0] && first[1] == second[1] && first[2] == second[2]; };
         return left.Atmosphere.SunAngularRadiusRadians == right.Atmosphere.SunAngularRadiusRadians && left.Atmosphere.SunIlluminanceLux == right.Atmosphere.SunIlluminanceLux && equal3(left.Atmosphere.GroundAlbedo, right.Atmosphere.GroundAlbedo) && left.Atmosphere.GroundAmbientIrradiance == right.Atmosphere.GroundAmbientIrradiance && equal3(left.SkyLowerHemisphereColor, right.SkyLowerHemisphereColor);
@@ -830,15 +878,21 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::HasSignificantCelestialLightChange(const SkyCelestialLight& previous, const SkyCelestialLight& next)
     {
         if (previous.IsAvailable != next.IsAvailable)
+        {
             return true;
+        }
         if (!previous.IsAvailable)
+        {
             return false;
+        }
 
         const auto  squared_length          = [](const SkyCelestialLight& light) { return light.DirectionToLight[0] * light.DirectionToLight[0] + light.DirectionToLight[1] * light.DirectionToLight[1] + light.DirectionToLight[2] * light.DirectionToLight[2]; };
         const float previous_length_squared = squared_length(previous);
         const float next_length_squared     = squared_length(next);
         if (!std::isfinite(previous_length_squared) || !std::isfinite(next_length_squared) || previous_length_squared <= 1.0e-8f || next_length_squared <= 1.0e-8f)
+        {
             return true;
+        }
 
         const float dot            = previous.DirectionToLight[0] * next.DirectionToLight[0] + previous.DirectionToLight[1] * next.DirectionToLight[1] + previous.DirectionToLight[2] * next.DirectionToLight[2];
         const float normalized_dot = std::clamp(dot / std::sqrt(previous_length_squared * next_length_squared), -1.0f, 1.0f);
@@ -848,11 +902,17 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::HasEquivalentBakeInputs(const SkyConfig& left, const SkyCelestialLight& left_celestial_light, uint64_t left_hdri_source_hash, bool left_hdri_artifact_ready, const SkyConfig& right, const SkyCelestialLight& right_celestial_light, uint64_t right_hdri_source_hash, bool right_hdri_artifact_ready)
     {
         if (left.Mode != right.Mode)
+        {
             return false;
+        }
         if (left.IsHDRI())
+        {
             return left.EnvironmentMap == right.EnvironmentMap && left_hdri_source_hash == right_hdri_source_hash && left_hdri_artifact_ready == right_hdri_artifact_ready;
+        }
         if (left.IsSkySphere())
+        {
             return true;
+        }
 
         return HasEquivalentAtmosphereSourceInputs(left, right) && left_celestial_light.Matches(right_celestial_light);
     }
@@ -860,17 +920,23 @@ namespace ZEngine::Rendering::Scenes
     bool SkyEnvironment::IsAtmosphereShared(uint32_t excluded_snapshot_slot, const AtmosphereStaticResources& atmosphere) const
     {
         if (!atmosphere.Valid())
+        {
             return false;
+        }
 
         const auto matches_texture = [](const Textures::TextureHandle& left, const Textures::TextureHandle& right) { return left.Index == right.Index && left.Generation == right.Generation; };
         const auto matches         = [&atmosphere, &matches_texture](const AtmosphereStaticResources& other) { return matches_texture(other.Transmittance, atmosphere.Transmittance) || matches_texture(other.Multiscattering, atmosphere.Multiscattering); };
         if (m_has_active_bake && matches(m_active_bake_atmosphere))
+        {
             return true;
+        }
 
         for (uint32_t index = 0; index < MaxSnapshots; ++index)
         {
             if (index != excluded_snapshot_slot && matches(m_snapshots[index].Atmosphere))
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -878,19 +944,27 @@ namespace ZEngine::Rendering::Scenes
     void SkyEnvironment::ReleaseNextFramePin(uint64_t timeline_value)
     {
         if (m_frame_pin_count == 0)
+        {
             return;
+        }
 
         const uint32_t slot = m_frame_pin_slots[m_frame_pin_head];
         m_frame_pin_head    = (m_frame_pin_head + 1) % MaxPendingFramePins;
         --m_frame_pin_count;
         if (slot >= MaxSnapshots)
+        {
             return;
+        }
 
         SkyEnvironmentSnapshot& snapshot = m_snapshots[slot];
         if (snapshot.PinCount > 0)
+        {
             --snapshot.PinCount;
+        }
         if (timeline_value > snapshot.LastUseTimeline)
+        {
             snapshot.LastUseTimeline = timeline_value;
+        }
     }
 
     int32_t SkyEnvironment::FindFreeSnapshotSlot() const
@@ -899,7 +973,9 @@ namespace ZEngine::Rendering::Scenes
         {
             const SkyEnvironmentSnapshot& snapshot = m_snapshots[index];
             if (!snapshot.SourceRadiance.Valid() && !snapshot.Retired && snapshot.PinCount == 0)
+            {
                 return static_cast<int32_t>(index);
+            }
         }
         return -1;
     }

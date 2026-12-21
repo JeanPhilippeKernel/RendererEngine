@@ -39,11 +39,15 @@ namespace ZEngine::ECS::Systems
 
                 const UUIDComponent* identity = scene.GetComponent<UUIDComponent>(entity);
                 if (render_scene.Sky.PrimaryCelestialLight.is_nil() || !identity || identity->Value != render_scene.Sky.PrimaryCelestialLight)
+                {
                     return;
+                }
 
                 const float length_squared = forward_x * forward_x + forward_y * forward_y + forward_z * forward_z;
                 if (!std::isfinite(length_squared) || length_squared <= 1.0e-8f)
+                {
                     return;
+                }
 
                 const float reciprocal_length       = 1.0f / std::sqrt(length_squared);
                 celestial_light.DirectionToLight[0] = -forward_x * reciprocal_length;

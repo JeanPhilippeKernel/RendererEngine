@@ -14,13 +14,21 @@ namespace Tetragrama::Panels
     void MemoryProfilerPanel::FormatBytes(char* buf, int n, uint64_t bytes)
     {
         if (bytes >= 1024ULL * 1024 * 1024)
+        {
             snprintf(buf, (size_t) n, "%.2f GB", (double) bytes / (1024.0 * 1024.0 * 1024.0));
+        }
         else if (bytes >= 1024ULL * 1024)
+        {
             snprintf(buf, (size_t) n, "%.1f MB", (double) bytes / (1024.0 * 1024.0));
+        }
         else if (bytes >= 1024ULL)
+        {
             snprintf(buf, (size_t) n, "%.1f KB", (double) bytes / 1024.0);
+        }
         else
+        {
             snprintf(buf, (size_t) n, "%llu B", (unsigned long long) bytes);
+        }
     }
 
     void MemoryProfilerPanel::UsageColor(float f, float out[4])
@@ -115,7 +123,9 @@ namespace Tetragrama::Panels
             // Reset Peaks button
             ZUISignal rst = ZUIButton(ctx, "Reset Peaks##mp_rst");
             if (rst.Flags & ZUI_SignalClicked)
+            {
                 MemoryProfiler::ResetPeaks();
+            }
 
             ZUISpacer(ctx, 8.f);
             ZUIEndRow(ctx);

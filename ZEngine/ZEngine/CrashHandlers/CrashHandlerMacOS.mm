@@ -49,7 +49,10 @@
                         logText:(NSString*)logText
 {
     self = [super init];
-    if (!self) return nil;
+    if (!self)
+    {
+        return nil;
+    }
     _userDidSend = NO;
     _userComment = @"";
 
@@ -219,7 +222,10 @@ static bool ShowCrashDialogCocoa(cstring app_name,
         NSString* logText = [NSString stringWithContentsOfFile:nsPath
                                                       encoding:NSUTF8StringEncoding
                                                          error:nil];
-        if (!logText) logText = @"(log unavailable)";
+        if (!logText)
+        {
+            logText = @"(log unavailable)";
+        }
 
         // Two call paths reach here:
         //
@@ -298,11 +304,15 @@ static bool ShowCrashDialogCocoa(cstring app_name,
             // Pump the main run loop from this worker thread so the dispatch_async
             // block above can execute (the main thread is stuck in sigsuspend).
             while (dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0)
+            {
                 [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            }
         }
 
         if (didSend && comment.length > 0)
+        {
             snprintf(out_comment, comment_cap, "%s", comment.UTF8String);
+        }
 
         return didSend;
     }
@@ -352,13 +362,17 @@ namespace ZEngine::CrashHandlers
     static void SafeWrite(int fd, cstring str)
     {
         if (fd < 0 || !str)
+        {
             return;
+        }
         size_t len = secure_strlen(str);
         while (len > 0)
         {
             ssize_t written = write(fd, str, len);
             if (written <= 0)
+            {
                 break;
+            }
             len -= static_cast<size_t>(written);
             str += written;
         }
@@ -367,9 +381,13 @@ namespace ZEngine::CrashHandlers
     static bool HasGUISession()
     {
         if (getenv("ZENGINE_CRASH_NO_DIALOG"))
+        {
             return false;
+        }
         if (getenv("CI"))
+        {
             return false;
+        }
         // Check for a live window server connection. This works whether the
         // process was launched from a terminal, an IDE, or directly by launchd.
         // It returns false in headless SSH sessions and pure CI environments.
@@ -394,7 +412,9 @@ namespace ZEngine::CrashHandlers
         {
             size_t len = sizeof(cpu_model);
             if (sysctlbyname("machdep.cpu.brand_string", cpu_model, &len, nullptr, 0) != 0)
+            {
                 sysctlbyname("hw.model", cpu_model, &len, nullptr, 0);
+            }
         }
 
         char line_buf[512];
@@ -424,11 +444,17 @@ namespace ZEngine::CrashHandlers
                 free(demangled);
             }
             else if (symbols && symbols[i])
+            {
                 written = snprintf(line_buf, sizeof(line_buf), "\t#%-2d  %s\n", i, symbols[i]);
+            }
             else
+            {
                 written = snprintf(line_buf, sizeof(line_buf), "\t#%-2d  [%p]\n", i, addrs[i]);
+            }
             if (written > 0)
+            {
                 SafeWrite(fd, line_buf);
+            }
         }
         free(symbols);
     }
@@ -440,10 +466,15 @@ namespace ZEngine::CrashHandlers
         for (uint32_t i = 0; i < count; ++i)
         {
             const char* name = _dyld_get_image_name(i);
-            if (!name) continue;
+            if (!name)
+            {
+                continue;
+            }
             int written = snprintf(line_buf, sizeof(line_buf), "\t%s\n", name);
             if (written > 0)
+            {
                 SafeWrite(fd, line_buf);
+            }
         }
     }
 
@@ -454,11 +485,15 @@ namespace ZEngine::CrashHandlers
         do { r = read(s_crash_pipe[0], &byte, 1); } while (r == -1 && errno == EINTR);
 
         if (byte == 0)
+        {
             return nullptr;
+        }
 
         WorkerThreadParams* params = &s_crash_params;
         if (!params->BacktraceFromSignal && params->BacktraceSize == 0)
+        {
             params->BacktraceSize = backtrace(params->BacktraceAddrs, kMaxBacktraceFrames);
+        }
 
         {
             time_t     t_now = time(nullptr);
@@ -480,7 +515,7 @@ namespace ZEngine::CrashHandlers
                 void*                    ctx;
             };
 
-            CallbackSync sync;
+            CallbackSync sync{};
             pthread_mutex_init(&sync.mutex, nullptr);
             pthread_cond_init(&sync.cond, nullptr);
             sync.done = false;
@@ -509,7 +544,9 @@ namespace ZEngine::CrashHandlers
             while (!sync.done)
             {
                 if (pthread_cond_timedwait(&sync.cond, &sync.mutex, &deadline) == ETIMEDOUT)
+                {
                     break;
+                }
             }
             bool completed = sync.done;
             pthread_mutex_unlock(&sync.mutex);
@@ -626,7 +663,9 @@ namespace ZEngine::CrashHandlers
                     s_crash_params.BacktraceAddrs[0] = reinterpret_cast<void*>(uc->uc_mcontext->__ss.__rip);
 #elif defined(__aarch64__)
                 if (s_crash_params.BacktraceSize > 0)
+                {
                     s_crash_params.BacktraceAddrs[0] = reinterpret_cast<void*>(uc->uc_mcontext->__ss.__pc);
+                }
 #endif
             }
         }
@@ -636,7 +675,9 @@ namespace ZEngine::CrashHandlers
         sigset_t all;
         sigfillset(&all);
         while (true)
+        {
             sigsuspend(&all);
+        }
     }
 
     void CrashHandler::Install(cstring app_name, cstring version, cstring crash_log_dir)
@@ -732,7 +773,9 @@ namespace ZEngine::CrashHandlers
         // worker thread (which shows the Cocoa dialog) can execute here on
         // the main thread.  The worker calls _exit() when the dialog closes.
         while (true)
+        {
             [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        }
     }
 
     [[noreturn]] void CrashHandler::OnAssertionFailure(cstring file, int line, cstring message)

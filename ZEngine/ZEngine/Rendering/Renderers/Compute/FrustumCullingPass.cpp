@@ -12,7 +12,9 @@ namespace ZEngine::Rendering::Renderers
     void FrustumCullingPass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr scene, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!scene || scene->IndirectCommandCount == 0)
+        {
             return;
+        }
 
         ZENGINE_VALIDATE_ASSERT(scene->IndirectCommandCount <= Rendering::Scenes::SceneData::MAX_DRAW_COMMANDS, "Frustum culling command count exceeds its fixed GPU buffer capacity")
         auto push      = scene->CullingPushConstants;

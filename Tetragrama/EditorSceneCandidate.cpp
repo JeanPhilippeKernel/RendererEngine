@@ -224,10 +224,14 @@ namespace Tetragrama
         }
         auto candidate = ZEngine::Helpers::Scope<EditorSceneCandidate>(new (std::nothrow) EditorSceneCandidate{});
         if (!candidate)
+        {
             return Reject(diagnostics, "Cannot allocate editor scene ownership.");
+        }
         candidate->m_instance = std::move(instance);
         if (!candidate->PrepareRenderAdapter(source, resolver, diagnostics, limits, true))
+        {
             return false;
+        }
         *out = std::move(candidate);
         return true;
     }
@@ -292,17 +296,25 @@ namespace Tetragrama
             bool scratch_ok                                          = true;
             world.ForEach<MeshComponent, LightComponent>([&](EntityID entity, const MeshComponent& mesh, const LightComponent& light) {
                 if (mesh.MeshUUID == *legacy_icon && light.LightType == LightComponent::Type::Directional && !retired_icons.try_push(entity))
+                {
                     scratch_ok = false;
+                }
             });
             if (!scratch_ok)
+            {
                 return Reject(diagnostics, "Scene storage cannot retain legacy icon cleanup scratch.");
+            }
             for (const EntityID entity : retired_icons)
+            {
                 world.RemoveComponent<MeshComponent>(entity);
+            }
             m_instance->RecordMemoryUsage();
         }
 
         if (!ZEngine::Rendering::Scenes::BuildSceneMeshBindings(*m_instance, render, assets, limits, m_required_meshes, m_draw_count, diagnostics))
+        {
             return false;
+        }
 
         render.Name         = settings->Name.data(); // NUL-terminated text owned by the retained document.
         render.UUID         = settings->UUID;

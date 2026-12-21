@@ -10,14 +10,20 @@ namespace ZEngine::Rendering::Scenes::Serialization
     inline void WriteFloatArray(std::ostream& out, const float* values, size_t count)
     {
         for (size_t i = 0; i < count; ++i)
+        {
             Helpers::WriteBinary(out, values[i]);
+        }
     }
 
     inline bool ReadFloatArray(std::istream& in, float* values, size_t count)
     {
         for (size_t i = 0; i < count; ++i)
+        {
             if (!Helpers::ReadBinary(in, values[i]))
+            {
                 return false;
+            }
+        }
         return true;
     }
 
@@ -82,23 +88,33 @@ namespace ZEngine::Rendering::Scenes::Serialization
         uint8_t mode          = 0;
         uint8_t show_sun_disc = 0;
         if (!Helpers::ReadBinary(in, mode) || !Helpers::ReadBinary(in, sky.EnvironmentMap) || !Helpers::ReadBinary(in, sky.EnvironmentIntensity) || !ReadFloatArray(in, sky.EnvironmentTint, 4) || !Helpers::ReadBinary(in, sky.EnvironmentYawRadians))
+        {
             return false;
+        }
 
         if (has_lighting_controls && (!Helpers::ReadBinary(in, sky.SkyLuminanceFactor) || !Helpers::ReadBinary(in, sky.SkyDiffuseIntensity) || !Helpers::ReadBinary(in, sky.SkySpecularIntensity) || !ReadFloatArray(in, sky.SkyLowerHemisphereColor, 3) || !Helpers::ReadBinary(in, sky.AerialPerspectiveStartDepthKilometers) || !Helpers::ReadBinary(in, sky.AerialPerspectiveDistanceScale)))
+        {
             return false;
+        }
 
         if (!Helpers::ReadBinary(in, sky.PrimaryCelestialLight))
+        {
             return false;
+        }
 
         sky.Mode         = static_cast<SkyMode>(mode);
         auto& atmosphere = sky.Atmosphere;
         if (!ReadFloatArray(in, atmosphere.PlanetCenterWorld, 3) || !Helpers::ReadBinary(in, atmosphere.WorldUnitsPerMeter) || !Helpers::ReadBinary(in, atmosphere.PlanetRadiusKilometers) || !Helpers::ReadBinary(in, atmosphere.AtmosphereRadiusKilometers) || !ReadFloatArray(in, atmosphere.RayleighScatteringPerKilometer, 3) || !Helpers::ReadBinary(in, atmosphere.RayleighScaleHeightKilometers) || !Helpers::ReadBinary(in, atmosphere.MieScatteringPerKilometer) || !Helpers::ReadBinary(in, atmosphere.MieAbsorptionPerKilometer) ||
             !Helpers::ReadBinary(in, atmosphere.MieScaleHeightKilometers) || !Helpers::ReadBinary(in, atmosphere.MieAnisotropy) || !ReadFloatArray(in, atmosphere.OzoneAbsorptionPerKilometer, 3) || !Helpers::ReadBinary(in, atmosphere.OzoneCenterKilometers) || !Helpers::ReadBinary(in, atmosphere.OzoneThicknessKilometers) || !Helpers::ReadBinary(in, atmosphere.SunAngularRadiusRadians) || !Helpers::ReadBinary(in, atmosphere.SunIlluminanceLux) || !ReadFloatArray(in, atmosphere.GroundAlbedo, 3) || !Helpers::ReadBinary(in, atmosphere.GroundAmbientIrradiance))
+        {
             return false;
+        }
 
         auto& sphere = sky.Sphere;
         if (!ReadFloatArray(in, sphere.HorizonColor, 4) || !ReadFloatArray(in, sphere.ZenithColor, 4) || !ReadFloatArray(in, sphere.GroundColor, 4) || !Helpers::ReadBinary(in, sphere.SunDiscAngularRadiusRadians) || !Helpers::ReadBinary(in, sphere.SunDiscIntensity) || !Helpers::ReadBinary(in, sphere.HorizonSharpness) || !Helpers::ReadBinary(in, show_sun_disc) || show_sun_disc > 1u)
+        {
             return false;
+        }
 
         sphere.ShowSunDisc = show_sun_disc != 0;
         sky.Sanitize();

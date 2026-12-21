@@ -17,14 +17,22 @@ namespace ZEngine::Applications
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Main.RuntimePublication");
         if (!candidate || !request || !generation || generation == std::numeric_limits<uint64_t>::max() || !engine.ScenePublication.Idle() || engine.ScenePublication.Generation() != generation || engine.CloseRequested.value.load(std::memory_order_acquire) || !app.RenderPipeline || !engine.RenderResourceManager || !frame.RenderTargetW || !frame.RenderTargetH)
+        {
             return false;
+        }
         if (m_active && (engine.Scene != &m_active->Instance().World() || engine.ActorManager != &m_active->Instance().Actors() || engine.WorldCommands != &m_active->Instance().Commands() || engine.WorldTick != &m_active->Instance().Tick() || app.CurrentScene != &m_active->Render()))
+        {
             return false;
+        }
         Rendering::RenderResourceManager::SceneResourcePreparationResult result = {};
         if (!candidate->Resources().Poll(&result) || result.Id.Request != request || result.ExpectedGeneration != generation || result.State != Rendering::RenderResourceManager::SceneResourcePreparationState::ResourcesRetained)
+        {
             return false;
+        }
         if (!ECS::CaptureSceneRuntimeCamera(candidate->Instance().World(), camera, frame.RenderTargetW, frame.RenderTargetH, &frame.Camera, diagnostics))
+        {
             return false;
+        }
         frame.SceneGeneration = generation + 1;
         frame.SceneResources  = candidate->Resources().InitialResources();
         frame.ShowGrid        = false;
@@ -34,7 +42,9 @@ namespace ZEngine::Applications
         frame.FramebufferH                             = app.CurrentWindow ? app.CurrentWindow->GetHeight() : 0;
         AppRenderPipeline::PreparedFrameState prepared = {};
         if (!app.RenderPipeline->PrepareFrameState(frame, &candidate->Render(), &prepared))
+        {
             return false;
+        }
         ECS::ScenePublication::Transition                transition = {};
         std::unique_ptr<Rendering::Scenes::RuntimeScene> retired    = {};
         // Preparation above can fail. Once the generation and request guards
@@ -42,7 +52,9 @@ namespace ZEngine::Applications
         {
             ZENGINE_PROFILE_SCOPE("SceneLoad.Main.RuntimeGuardedCommit");
             if (!engine.ScenePublication.TryBegin(generation, &transition) || !engine.SceneLoads.BeginCommit(request, generation))
+            {
                 return false;
+            }
             if (!m_active)
             {
                 m_original_world    = engine.Scene;
@@ -70,9 +82,13 @@ namespace ZEngine::Applications
     bool RuntimeSceneHost::ShutdownAfterReadersJoined(EngineContext& engine, GameApplication& app) noexcept
     {
         if (!m_active)
+        {
             return true;
+        }
         if (engine.Scene != &m_active->Instance().World() || engine.ActorManager != &m_active->Instance().Actors() || engine.WorldCommands != &m_active->Instance().Commands() || engine.WorldTick != &m_active->Instance().Tick() || app.CurrentScene != &m_active->Render())
+        {
             return false;
+        }
         engine.Scene         = m_original_world;
         engine.ActorManager  = m_original_actors;
         engine.WorldCommands = m_original_commands;

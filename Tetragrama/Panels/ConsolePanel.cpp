@@ -11,7 +11,9 @@ namespace Tetragrama::Panels
     static bool ContainsCI(const char* haystack, const char* needle)
     {
         if (!needle[0])
+        {
             return true;
+        }
         for (; *haystack; ++haystack)
         {
             const char* h = haystack;
@@ -22,7 +24,9 @@ namespace Tetragrama::Panels
                 ++n;
             }
             if (!*n)
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -36,7 +40,9 @@ namespace Tetragrama::Panels
     ConsolePanel::~ConsolePanel()
     {
         if (m_cookie)
+        {
             ZEngine::Logging::Logger::RemoveEventHandler(m_cookie);
+        }
     }
 
     void ConsolePanel::PushEntry(const LogEntry& e)
@@ -45,9 +51,13 @@ namespace Tetragrama::Panels
         m_ring[m_head] = e;
         m_head         = (m_head + 1) % kMaxEntries;
         if (m_count < kMaxEntries)
+        {
             ++m_count;
+        }
         if (m_auto_scroll.load(std::memory_order_relaxed))
+        {
             m_scroll_pending = true;
+        }
     }
 
     void ConsolePanel::OnLogEntry(void* user, const ZEngine::Logging::LogMessage& msg)
@@ -56,9 +66,13 @@ namespace Tetragrama::Panels
         LogEntry e    = {};
         int      len  = msg.Message ? (int) ZEngine::Helpers::secure_strlen(msg.Message) : 0;
         if (len > (int) sizeof(e.Text) - 1)
+        {
             len = (int) sizeof(e.Text) - 1;
+        }
         if (msg.Message)
+        {
             ZEngine::Helpers::secure_memcpy(e.Text, sizeof(e.Text), msg.Message, len);
+        }
         e.Text[len] = '\0';
         e.Color[0]  = msg.Color[0];
         e.Color[1]  = msg.Color[1];
@@ -71,9 +85,13 @@ namespace Tetragrama::Panels
     bool ConsolePanel::PassesFilter(const LogEntry& e) const
     {
         if (m_filter_level > 0 && e.Level != (uint8_t) (m_filter_level - 1))
+        {
             return false;
+        }
         if (m_search[0] && !ContainsCI(e.Text, m_search))
+        {
             return false;
+        }
         return true;
     }
 
@@ -107,8 +125,12 @@ namespace Tetragrama::Panels
         if (ZUIBeginCombo(ctx, "##con_flt", flt_preview, ZPx(100.f)))
         {
             for (int i = 0; i < 6; ++i)
+            {
                 if (ZUIComboItem(ctx, kLevels[i], m_filter_level == i))
+                {
                     m_filter_level = i;
+                }
+            }
             ZUIEndCombo(ctx);
         }
 
@@ -151,12 +173,16 @@ namespace Tetragrama::Panels
             {
                 const LogEntry& e = m_ring[(start + i) % kMaxEntries];
                 if (!PassesFilter(e))
+                {
                     continue;
+                }
                 ZUILabel(ctx, e.Text, e.Color);
             }
         }
         if (pending)
+        {
             ZUIScrollToBottom(ctx, "##con_scroll");
+        }
 
         ZUIEndScrollRegion(ctx);
         ZUIEndColumn(ctx);

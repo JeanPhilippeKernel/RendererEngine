@@ -67,10 +67,14 @@ namespace ZEngine::UI
     static void GrowPopupForLabel(ZUIContext* ctx, const char* label, float extra, ZUIFontSize role = ZUIFontSize::Body)
     {
         if (!ctx->PopupBuildDepth || !label)
+        {
             return;
+        }
         auto* popup = ctx->PopupStack[ctx->PopupBuildDepth - 1].Box;
         if (!popup || !popup->FirstChild)
+        {
             return;
+        }
         float measured[2] = {};
         if (auto* font = ctx->GetFont(role))
         {
@@ -91,15 +95,21 @@ namespace ZEngine::UI
         // Floor to 50% on first hover frame so the transition is visible immediately.
         // The lerp in ZUISignalFromBox catches up to 1.0 within a few frames.
         if (ctx->HotKey == box->Key)
+        {
             ht = ht > 0.5f ? ht : 0.5f;
+        }
         if (ctx->ActiveKey == box->Key)
+        {
             at = 1.f;
+        }
         for (int ch = 0; ch < 4; ++ch)
         {
             const float hover = rest[ch] + (hov[ch] - rest[ch]) * ht;
             const float col   = hover + (act[ch] - hover) * at;
             for (int k = 0; k < 4; ++k)
+            {
                 box->Colors[k][ch] = col;
+            }
         }
     }
 
@@ -138,18 +148,26 @@ namespace ZEngine::UI
     static void ApplyScrollbarDrag(ZUIContext* ctx, uint64_t region_key, ZUIPersistentState& state, int axis)
     {
         if (ctx->Disabled || !ctx->ActiveKey || !ctx->MouseDown[0])
+        {
             return;
+        }
         const float extent  = axis ? state.ScreenMaxY - state.ScreenMinY : state.ScreenMaxX - state.ScreenMinX;
         const float maximum = axis ? state.MaxScrollY : state.MaxScrollX;
         if (!(extent > 0.f) || !(maximum > 1.f))
+        {
             return;
+        }
         char key[64] = {};
         snprintf(key, sizeof(key), axis ? "##sbthm_%llu" : "##hsbthm_%llu", static_cast<unsigned long long>(region_key));
         if (ctx->ActiveKey != ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key))))
+        {
             return;
+        }
         const float delta = ctx->MousePos[axis] - ctx->PrevMousePos[axis];
         if (!std::isfinite(delta) || delta == 0.f)
+        {
             return;
+        }
         const float thumb    = std::clamp(extent * extent / (extent + maximum), fminf(ctx->Style.ScrollbarMinThumbPx, extent), extent);
         const float ratio    = extent > thumb ? maximum / (extent - thumb) : 0.f;
         float&      position = axis ? state.ScrollY : state.ScrollX;
@@ -183,19 +201,31 @@ namespace ZEngine::UI
 
             ps->ScrollY += (ps->ScrollYTarget - ps->ScrollY) * alpha;
             if (fabsf(ps->ScrollYTarget - ps->ScrollY) < 2.f)
+            {
                 ps->ScrollY = ps->ScrollYTarget;
+            }
             if (ps->ScrollY < 0.f)
+            {
                 ps->ScrollY = 0.f;
+            }
             if (ps->ScrollY > ps->MaxScrollY)
+            {
                 ps->ScrollY = ps->MaxScrollY;
+            }
 
             ps->ScrollX += (ps->ScrollXTarget - ps->ScrollX) * alpha;
             if (fabsf(ps->ScrollXTarget - ps->ScrollX) < 2.f)
+            {
                 ps->ScrollX = ps->ScrollXTarget;
+            }
             if (ps->ScrollX < 0.f)
+            {
                 ps->ScrollX = 0.f;
+            }
             if (ps->ScrollX > ps->MaxScrollX)
+            {
                 ps->ScrollX = ps->MaxScrollX;
+            }
             // Finalize immediate thumb motion before children choose a virtual
             // window. Applying it at EndScrollRegion makes those rows disappear
             // for a frame when layout sees a different scroll offset.
@@ -227,7 +257,9 @@ namespace ZEngine::UI
                 const float dt         = ctx->DeltaTime > 0.f ? ctx->DeltaTime : (1.f / 60.f);
                 ps->ScrollbarShowTimer = fmaxf(0.f, ps->ScrollbarShowTimer - dt);
                 if (fabsf(ps->ScrollY - ps->ScrollYTarget) > 0.5f || fabsf(ps->ScrollX - ps->ScrollXTarget) > 0.5f)
+                {
                     ps->ScrollbarShowTimer = fmaxf(ps->ScrollbarShowTimer, kScrollbarShowDuration * 0.6f);
+                }
             }
             if (ps && ps->MaxScrollY > 1.f && ps->ScreenMaxX > ps->ScreenMinX)
             {
@@ -238,9 +270,13 @@ namespace ZEngine::UI
                 float content_h = track_h + ps->MaxScrollY;
                 float thumb_h   = (content_h > 0.f) ? (track_h * track_h / content_h) : track_h;
                 if (thumb_h < ctx->Style.ScrollbarMinThumbPx)
+                {
                     thumb_h = ctx->Style.ScrollbarMinThumbPx;
+                }
                 if (thumb_h > track_h)
+                {
                     thumb_h = track_h;
+                }
                 float       thumb_y   = (ps->MaxScrollY > 0.f) ? sy0 + (ps->ScrollY / ps->MaxScrollY) * (track_h - thumb_h) : sy0;
 
                 // Visibility: floor (always discoverable) + scroll-timer + hover — VS Code model.
@@ -266,7 +302,9 @@ namespace ZEngine::UI
                 const bool   hot    = ctx->HotKey == thumb->Key;
                 const float* grab   = active ? ctx->Theme.ScrollbarGrabAct : (hot ? ctx->Theme.ScrollbarGrabHov : ctx->Theme.ScrollbarGrab);
                 if (hot || active)
+                {
                     vis = 1.f;
+                }
                 vis                 = fminf(vis, 1.f);
                 char visual_key[80] = {};
                 snprintf(visual_key, sizeof(visual_key), "%s_v", thm);
@@ -291,9 +329,13 @@ namespace ZEngine::UI
                 float content_w = track_w + ps->MaxScrollX;
                 float thumb_w   = (content_w > 0.f) ? (track_w * track_w / content_w) : track_w;
                 if (thumb_w < ctx->Style.ScrollbarMinThumbPx)
+                {
                     thumb_w = ctx->Style.ScrollbarMinThumbPx;
+                }
                 if (thumb_w > track_w)
+                {
                     thumb_w = track_w;
+                }
                 // FloatPos is parent-relative; convert absolute coords to scroll-region-relative
                 const float kBarH       = ctx->Style.ScrollbarSize;
                 float       thumb_x_rel = (ps->MaxScrollX > 0.f) ? (ps->ScrollX / ps->MaxScrollX) * (track_w - thumb_w) : 0.f;
@@ -313,7 +355,9 @@ namespace ZEngine::UI
                 const bool   hot    = ctx->HotKey == hthumb->Key;
                 const float* grab   = active ? ctx->Theme.ScrollbarGrabAct : (hot ? ctx->Theme.ScrollbarGrabHov : ctx->Theme.ScrollbarGrab);
                 if (hot || active)
+                {
                     vis_h = 1.f;
+                }
                 vis_h               = fminf(vis_h, 1.f);
                 char visual_key[80] = {};
                 snprintf(visual_key, sizeof(visual_key), "%s_v", hthm);
@@ -379,7 +423,9 @@ namespace ZEngine::UI
     void ZUIEndDisabled(ZUIContext* ctx)
     {
         if (ctx->DisabledDepth > 0)
+        {
             --ctx->DisabledDepth;
+        }
         ctx->Disabled = (ctx->DisabledDepth > 0);
     }
 
@@ -408,11 +454,17 @@ namespace ZEngine::UI
         ZUIBoxSetCornerRadius(box, Metrics::Radius4);
         SetTextColor(box, disabled ? kDisabled : kText);
         if (disabled)
+        {
             SetBgArr(box, ghost ? kClear : (primary ? kControl : kPanel));
+        }
         else if (active)
+        {
             SetBgArr(box, ghost ? kHover : kSelection);
+        }
         else
+        {
             ApplyHotActive(box, ctx, primary ? kSelection : (ghost ? kClear : kControl), primary ? kSelHover : kHover, primary ? kSelPress : kPressed);
+        }
 
         if (!ghost && (!primary || (active && !disabled)))
         {
@@ -450,11 +502,15 @@ namespace ZEngine::UI
         const uint32_t len = (uint32_t) ZEngine::Helpers::secure_strlen(text);
         ZUIBox*        box = ZUIPushBox(ctx, key ? key : text, key ? static_cast<uint32_t>(Helpers::secure_strlen(key)) : len, ZUI_DrawText);
         if (key)
+        {
             box->Label = ZUIPushStr(&ctx->FrameArena, text, len);
+        }
         const ZUIFont* font   = ctx->GetFont(size);
         float          ext[2] = {0.f, 0.f};
         if (font && font->Glyphs && box->Label.Ptr)
+        {
             ZUIMeasureText(font, box->Label.Ptr, box->Label.Len, ext);
+        }
         box->TextScale = std::isfinite(text_scale) && text_scale > 0.f ? text_scale : 1.f;
         box->Size[0]   = ZPx(ext[0] * box->TextScale);
         box->Size[1]   = ZPx((ext[1] > 0.f ? ext[1] : ctx->Style.FontSize) * box->TextScale);
@@ -462,7 +518,9 @@ namespace ZEngine::UI
         box->FontSize  = size;
         const float* c = color ? color : ctx->Theme.TextDefault;
         for (int i = 0; i < 4; ++i)
+        {
             box->TextColor[i] = c[i];
+        }
         ZUIPopBox(ctx);
         return box;
     }
@@ -473,7 +531,9 @@ namespace ZEngine::UI
         const auto* font = ctx->GetFont(size);
         max_width        = fmaxf(max_width, 0.f);
         if (!font || !font->Glyphs || box->Size[0].Value <= max_width)
+        {
             return box;
+        }
 
         // ZUIPushStr has already folded the atlas-supported UTF-8 symbols to
         // their single-byte glyph slots. Measure and copy those exact bytes.
@@ -498,7 +558,9 @@ namespace ZEngine::UI
                 const uint32_t cp      = static_cast<uint8_t>(box->Label.Ptr[prefix_len]);
                 const float    advance = cp >= font->FirstCodepoint && cp - font->FirstCodepoint < font->GlyphCount ? font->Glyphs[cp - font->FirstCodepoint].AdvanceX * scale : 0.f;
                 if (prefix_width + advance + suffix_size[0] > max_width)
+                {
                     break;
+                }
                 prefix_width += advance;
             }
         }
@@ -509,7 +571,9 @@ namespace ZEngine::UI
         }
         const uint32_t fitted_len = prefix_len + suffix_len;
         if (!prefix_len)
+        {
             box->Label = {suffix, suffix_len};
+        }
         else
         {
             // ZUILabelTight owns a mutable frame-arena copy. Reuse it rather
@@ -554,7 +618,9 @@ namespace ZEngine::UI
         b->Flags            = b->Flags | ZUI_DrawBackground | ZUI_Clickable;
         b->MinSize[0] = b->MinSize[1] = Metrics::HeightControl;
         if (disabled)
+        {
             b->Flags = b->Flags | ZUI_Disabled;
+        }
         b->Padding[0] = b->Padding[2] = Metrics::Space8;
         b->Gap                        = 6.f;
         b->CrossAlign                 = ZUIAlign::Center;
@@ -564,20 +630,30 @@ namespace ZEngine::UI
         ZUISignal sig = ZUISignalFromBox(ctx, b);
         StyleButton(ctx, b, primary ? ZUIButtonKind::Primary : ZUIButtonKind::Secondary, active, disabled);
         if (!disabled && ctx->FocusKey == b->Key && (ctx->SpacePressed || ctx->EnterPressed))
+        {
             sig.Flags |= ZUI_SignalClicked;
+        }
         const float  disabled_color[4] = ZUI_TOKEN(Tokens::TextDisabled);
         const float  accent[4]         = ZUI_TOKEN(Tokens::AccentBlue);
         const float* fg                = disabled ? disabled_color : ctx->Theme.TextDefault;
         const float* icon_fg           = disabled ? disabled_color : ((active && !primary) ? accent : (icon_color ? icon_color : fg));
         if (icon != ZUIIcon::Count)
+        {
             ZUIIconBox(ctx, icon, 16.f, icon_fg);
+        }
         if (label)
+        {
             ZUILabelTight(ctx, label, fg, ZUIFontSize::Body);
+        }
         if (chevron)
+        {
             ZUIIconBox(ctx, ZUIIcon::ChevronDown, 10.f, disabled ? disabled_color : ctx->Theme.TextDim);
+        }
         ZUIEndRow(ctx);
         if (label)
+        {
             ZUISetTooltip(ctx, sig, label);
+        }
         return sig;
     }
 
@@ -586,7 +662,9 @@ namespace ZEngine::UI
         uint32_t    len   = (uint32_t) ZEngine::Helpers::secure_strlen(label);
         ZUIBoxFlags flags = ZUI_DrawBackground | ZUI_DrawText | ZUI_DrawBorder;
         if (!ctx->Disabled)
+        {
             flags = flags | ZUI_Clickable;
+        }
 
         ZUIBox* box     = ZUIPushBox(ctx, label, len, flags);
         box->TextAlign  = ZUITextAlign::Center;
@@ -602,7 +680,9 @@ namespace ZEngine::UI
         ZUISignal sig = ZUISignalFromBox(ctx, box);
         StyleButton(ctx, box, kind, false, ctx->Disabled);
         if (!ctx->Disabled && ctx->FocusKey == box->Key && (ctx->SpacePressed || ctx->EnterPressed))
+        {
             sig.Flags |= ZUI_SignalClicked;
+        }
         ZUIPopBox(ctx);
         return sig;
     }
@@ -631,7 +711,9 @@ namespace ZEngine::UI
         uint32_t    len   = (uint32_t) ZEngine::Helpers::secure_strlen(label);
         ZUIBoxFlags flags = ZUI_DrawBackground | ZUI_DrawText | ZUI_DrawBorder;
         if (!ctx->Disabled)
+        {
             flags = flags | ZUI_Clickable;
+        }
 
         ZUIBox* box          = ZUIPushBox(ctx, label, len, flags);
         box->TextAlign       = ZUITextAlign::Center;
@@ -645,10 +727,14 @@ namespace ZEngine::UI
 
         ZUISignal sig = ZUISignalFromBox(ctx, box);
         if (!ctx->Disabled && ctx->FocusKey == box->Key && (ctx->SpacePressed || ctx->EnterPressed))
+        {
             sig.Flags |= ZUI_SignalClicked;
+        }
         const bool clicked = !ctx->Disabled && active && (sig.Flags & ZUI_SignalClicked);
         if (clicked)
+        {
             *active = !*active;
+        }
         StyleButton(ctx, box, ZUIButtonKind::Secondary, active && *active, ctx->Disabled);
         ZUIPopBox(ctx);
         return clicked;
@@ -716,7 +802,9 @@ namespace ZEngine::UI
         {
             auto* ps = ZUIStateGetOrInsert(&ctx->StateStore, ind->Key);
             if (ps)
+            {
                 ps->UserData = (open && *open) ? 2.f : 3.f; // chevron: ∨ expanded, › collapsed
+            }
         }
         ZUIPopBox(ctx);
 
@@ -747,9 +835,13 @@ namespace ZEngine::UI
             }
             // Arrow Right opens, Arrow Left closes
             if (is_focused && ctx->ArrowRightPressed && !(*open))
+            {
                 *open = true;
+            }
             if (is_focused && ctx->ArrowLeftPressed && (*open))
+            {
                 *open = false;
+            }
         }
 
         return sig;
@@ -760,20 +852,28 @@ namespace ZEngine::UI
     void ZUIOpenPopup(ZUIContext* ctx, const char* key, float pos_x, float pos_y)
     {
         if (ctx->Disabled || ctx->PopupBuildDepth >= ZUIContext::kMaxPopupDepth)
+        {
             return;
+        }
         ctx->PendingPopupKey           = ZUIHashStr(key, (uint32_t) ZEngine::Helpers::secure_strlen(key));
         ctx->PendingPopupDepth         = ctx->PopupBuildDepth; // open at the caller's render depth
         ctx->PendingPopupOwnerFocusKey = ctx->KeyboardFocus || !ctx->HotKey ? ctx->FocusKey : ctx->HotKey;
         ctx->PendingPopupPosX          = (pos_x >= 0.f) ? pos_x : ctx->MousePos[0];
         ctx->PendingPopupPosY          = (pos_y >= 0.f) ? pos_y : ctx->MousePos[1];
         if (ctx->KeyboardFocus && ctx->FocusKey && (pos_x < 0.f || pos_y < 0.f))
+        {
             if (auto* state = ZUIStateGetOrInsert(&ctx->StateStore, ctx->FocusKey))
             {
                 if (pos_x < 0.f)
+                {
                     ctx->PendingPopupPosX = state->ScreenMinX;
+                }
                 if (pos_y < 0.f)
+                {
                     ctx->PendingPopupPosY = state->ScreenMaxY;
+                }
             }
+        }
         ctx->PopupNavIdx   = -1;
         ctx->PopupBuildIdx = 0;
     }
@@ -785,13 +885,19 @@ namespace ZEngine::UI
         if (ctx->Disabled)
         {
             if (depth < ctx->PopupStackSize && ctx->PopupStack[depth].Key == hash)
+            {
                 ctx->PopupStackSize = depth;
+            }
             if (ctx->PendingPopupKey == hash)
+            {
                 ctx->PendingPopupKey = 0;
+            }
             return false;
         }
         if (depth >= ctx->PopupStackSize || ctx->PopupStack[depth].Key != hash)
+        {
             return false;
+        }
 
         // Reset item counter each frame the popup builds
         ctx->PopupBuildIdx = 0;
@@ -873,11 +979,15 @@ namespace ZEngine::UI
         uint32_t    len = (uint32_t) ZEngine::Helpers::secure_strlen(label);
         ZUIBoxFlags fl  = ZUI_DrawText | ZUI_DrawBackground;
         if (enabled)
+        {
             fl = fl | ZUI_Clickable;
+        }
 
         ZUIBox* box = ZUIPushBox(ctx, key ? key : label, key ? static_cast<uint32_t>(Helpers::secure_strlen(key)) : len, fl);
         if (key)
+        {
             box->Label = ZUIPushStr(&ctx->FrameArena, label, len);
+        }
         box->Size[0]      = ZFill();
         box->Size[1]      = ZPx(26.f);
         box->Padding[0]   = 32.f;
@@ -892,7 +1002,9 @@ namespace ZEngine::UI
         SetTextColor(box, enabled ? ctx->Theme.TextDefault : disabled);
 
         if (enabled)
+        {
             ctx->PopupBuildIdx++; // disabled items are invisible to keyboard nav
+        }
 
         ZUISignal sig = ZUISignalFromBox(ctx, box);
 
@@ -902,7 +1014,9 @@ namespace ZEngine::UI
             bool is_hot    = (ctx->HotKey == box->Key);
             bool is_active = (ctx->ActiveKey == box->Key);
             if (is_active || is_hot)
+            {
                 ZUIBoxSetColorArr(box, ctx->Theme.HeaderActiveBg);
+            }
         }
         ZUIPopBox(ctx);
 
@@ -920,7 +1034,9 @@ namespace ZEngine::UI
     {
         float shortcut_size[2] = {};
         if (shortcut && ctx->GetFont(ZUIFontSize::Small))
+        {
             ZUIMeasureText(ctx->GetFont(ZUIFontSize::Small), shortcut, (uint32_t) Helpers::secure_strlen(shortcut), shortcut_size);
+        }
         GrowPopupForLabel(ctx, label, 44.f + (shortcut ? shortcut_size[0] + 8.f : 0.f) + (submenu ? 24.f : 0.f));
         enabled                                = enabled && !ctx->Disabled;
         char box_key[ZUIMenuWidgetKeyCapacity] = {};
@@ -929,7 +1045,9 @@ namespace ZEngine::UI
         ZUIBox* box = ZUIBeginRow(ctx, box_key, ZFill(), ZPx(26.f));
         box->Flags  = ZUIBoxFlags((box->Flags & ~ZUI_DrawText) | ZUI_DrawBackground);
         if (enabled)
+        {
             box->Flags = box->Flags | ZUI_Clickable;
+        }
         box->EdgeSoftness = 0.5f;
         box->Padding[0]   = 8.f;
         box->Padding[2]   = 12.f;
@@ -945,7 +1063,9 @@ namespace ZEngine::UI
         ZUIBoxSetColor(box, 0.f, 0.f, 0.f, 0.f);
 
         if (enabled)
+        {
             ctx->PopupBuildIdx++;
+        }
 
         // 1. 16 px icon slot (always present so labels align): item icon, else a check mark when selected.
         {
@@ -1003,7 +1123,9 @@ namespace ZEngine::UI
             bool is_hot    = (ctx->HotKey == box->Key);
             bool is_active = (ctx->ActiveKey == box->Key);
             if (is_active || is_hot)
+            {
                 ZUIBoxSetColorArr(box, ctx->Theme.HeaderActiveBg);
+            }
         }
         ZUIEndRow(ctx);
 
@@ -1032,14 +1154,20 @@ namespace ZEngine::UI
 
         bool kb_focus   = !ctx->Disabled && ctx->KeyboardFocus && ctx->FocusKey == box->Key;
         if (!ctx->Disabled && selected)
+        {
             ZUIBoxSetColorArr(box, ctx->Theme.RowSelectedBg);
+        }
         else
+        {
             ZUIBoxSetColor(box, 0.f, 0.f, 0.f, 0.f);
+        }
         const float disabled[4] = ZUI_TOKEN(Tokens::TextDisabled);
         SetTextColor(box, ctx->Disabled ? disabled : ctx->Theme.TextDefault);
 
         if (!ctx->Disabled)
+        {
             ctx->PopupBuildIdx++;
+        }
 
         ZUISignal sig = ZUISignalFromBox(ctx, box);
         if (!ctx->Disabled)
@@ -1047,11 +1175,17 @@ namespace ZEngine::UI
             bool is_hot    = (ctx->HotKey == box->Key);
             bool is_active = (ctx->ActiveKey == box->Key);
             if (is_active)
+            {
                 ZUIBoxSetColorArr(box, ctx->Theme.HeaderActiveBg);
+            }
             else if (is_hot)
+            {
                 ZUIBoxSetColorArr(box, ctx->Theme.HeaderHoveredBg);
+            }
             else if (selected)
+            {
                 ZUIBoxSetColorArr(box, ctx->Theme.RowSelectedBg);
+            }
         }
         ZUIPopBox(ctx);
 
@@ -1119,12 +1253,16 @@ namespace ZEngine::UI
             ctx->TabBarSelectedIdx = idx;
             ZUIPersistentState* ps = ZUIStateGetOrInsert(&ctx->StateStore, ctx->TabBarKey);
             if (ps)
+            {
                 ps->ScrollY = (float) idx;
+            }
         }
 
         ctx->TabItemWasSelected = active;
         if (!active)
+        {
             return false;
+        }
 
         // Close the button row so content goes below it
         ZUIEndRow(ctx);
@@ -1176,7 +1314,9 @@ namespace ZEngine::UI
     bool ZUISliderFloat(ZUIContext* ctx, const char* key, float* value, float v_min, float v_max, ZUISize w, ZUISize h)
     {
         if (!value)
+        {
             return false;
+        }
         const float range          = v_max - v_min;
         const bool  enabled        = !ctx->Disabled && std::isfinite(range) && range > 0.f && std::isfinite(v_min) && std::isfinite(v_max) && std::isfinite(*value);
         uint32_t    len            = (uint32_t) Helpers::secure_strlen(key);
@@ -1197,23 +1337,33 @@ namespace ZEngine::UI
             if (box_w > 0.f)
             {
                 if (sig.Flags & ZUI_SignalPressed)
+                {
                     *value = v_min + std::clamp((ctx->MousePos[0] - ps->ScreenMinX) / box_w, 0.f, 1.f) * range;
+                }
                 else if (sig.Flags & ZUI_SignalHeld)
+                {
                     *value += sig.DragDelta[0] * (range / box_w);
+                }
             }
             if (is_focused)
             {
                 if (ctx->ArrowRightPressed || ctx->ArrowUpPressed)
+                {
                     *value += range / 100.f;
+                }
                 if (ctx->ArrowLeftPressed || ctx->ArrowDownPressed)
+                {
                     *value -= range / 100.f;
+                }
                 track->Flags           = track->Flags | ZUI_DrawBorder;
                 track->BorderThickness = 1.f;
                 SetBdrArr(track, ctx->Theme.InputFocusBorder);
             }
             // Keep caller-owned values unchanged until input actually edits them.
             if (*value != previous_value)
+            {
                 *value = std::clamp(*value, v_min, v_max);
+            }
         }
         const float        fraction     = std::isfinite(*value) && range > 0.f && std::isfinite(range) ? std::clamp((*value - v_min) / range, 0.f, 1.f) : 0.f;
         // Figma "Slider": 4 px rail (bg/surface) with an accent/blue fill and a 12 px round thumb.
@@ -1277,7 +1427,9 @@ namespace ZEngine::UI
     bool ZUIInputInt(ZUIContext* ctx, const char* key, int* value, int v_min, int v_max, ZUISize w)
     {
         if (!value)
+        {
             return false;
+        }
 
         const int original = *value;
 
@@ -1345,7 +1497,9 @@ namespace ZEngine::UI
             field->Label = ZUIPushStr(&ctx->FrameArena, disp, (uint32_t) ZEngine::Helpers::secure_strlen(disp));
 
             if (ctx->KeyboardFocus)
+            {
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
+            }
         }
         else
         {
@@ -1366,9 +1520,13 @@ namespace ZEngine::UI
         {
             *value += (int) (sig.DragDelta[0] * 0.5f);
             if (*value < v_min)
+            {
                 *value = v_min;
+            }
             if (*value > v_max)
+            {
                 *value = v_max;
+            }
         }
 
         return *value != original;
@@ -1377,7 +1535,9 @@ namespace ZEngine::UI
     bool ZUIInputTextMultiline(ZUIContext* ctx, const char* key, char* buf, uint32_t buf_size, ZUISize w, ZUISize h)
     {
         if (!buf || buf_size == 0)
+        {
             return false;
+        }
         // Outer bordered frame
         char frame_key[64] = {};
         snprintf(frame_key, sizeof(frame_key), "##itmf_%s", key);
@@ -1396,12 +1556,18 @@ namespace ZEngine::UI
         bool focused = !ctx->Disabled && (ctx->FocusKey == frame->Key);
         StyleField(ctx, frame, focused);
         if (focused)
+        {
             ctx->TextInputActive = true;
+        }
         char disp[1024] = {};
         if (focused)
+        {
             snprintf(disp, sizeof(disp), "%s|", buf);
+        }
         else
+        {
             snprintf(disp, sizeof(disp), "%s", buf);
+        }
 
         ZUILabel(ctx, disp, frame->TextColor);
 
@@ -1412,7 +1578,9 @@ namespace ZEngine::UI
 
         bool changed = false;
         if ((sig.Flags & ZUI_SignalClicked))
+        {
             ctx->FocusKey = frame->Key;
+        }
         if (focused)
         {
             const auto length = static_cast<uint32_t>(Helpers::secure_strlen(buf));
@@ -1442,7 +1610,9 @@ namespace ZEngine::UI
         // Change the current parent's layout axis to X so the NEXT sibling
         // is placed horizontally next to the previous one.
         if (ctx->Current)
+        {
             ctx->Current->LayoutAxis = ZUIAxis::X;
+        }
     }
 
     void ZUIBeginTable(ZUIContext* ctx, const char* key, int columns, const float* widths, ZUISize h)
@@ -1454,7 +1624,9 @@ namespace ZEngine::UI
         // Allocate per-column widths in FrameArena
         ctx->TableColWidths  = ZPushArray<float>(&ctx->FrameArena, columns);
         for (int i = 0; i < columns; ++i)
+        {
             ctx->TableColWidths[i] = widths ? widths[i] : 0.f;
+        }
 
         // Outer column container
         ZUIBeginColumn(ctx, key, ZFill(), h);
@@ -1475,7 +1647,9 @@ namespace ZEngine::UI
         if (ctx->Current)
         {
             for (auto* c = ctx->Current->FirstChild; c; c = c->NextSib)
+            {
                 ++child_count;
+            }
         }
         snprintf(row_key, sizeof(row_key), "##trow_%p_%d", (void*) ctx->Current, child_count);
         ZUIBox* row      = ZUIBeginRow(ctx, row_key, ZFill(), ZFit());
@@ -1487,7 +1661,9 @@ namespace ZEngine::UI
     {
         // Close previous cell
         if (ctx->TableCurrentCol >= 0)
+        {
             ZUIEndColumn(ctx);
+        }
 
         ctx->TableCurrentCol = col_index;
         bool    has_width    = (col_index < ctx->TableColumns && ctx->TableColWidths && ctx->TableColWidths[col_index] > 0.f);
@@ -1530,7 +1706,9 @@ namespace ZEngine::UI
         const ZUISignal sig        = ZUISignalFromBox(ctx, row);
         const bool      activated  = !ctx->Disabled && checked && ((sig.Flags & ZUI_SignalClicked) || (is_focused && (ctx->SpacePressed || ctx->EnterPressed)));
         if (activated)
+        {
             *checked = !*checked;
+        }
 
         const float disabled_text[4] = ZUI_TOKEN(Tokens::TextDisabled);
         if (leading_label_width > 0.f)
@@ -1548,7 +1726,9 @@ namespace ZEngine::UI
         snprintf(tick_key, sizeof(tick_key), "##tick_%s", label);
         ZUIBoxFlags tick_draw = ZUI_DrawBackground | ZUI_DrawBorder;
         if (is_checked && !ctx->Disabled)
+        {
             tick_draw = tick_draw | ZUI_DrawCheckmark;
+        }
         ZUIBox*            box         = ZUIPushBox(ctx, tick_key, (uint32_t) ZEngine::Helpers::secure_strlen(tick_key), tick_draw);
         // Figma "Checkbox": 16x16, radius 3; Checked = accent/blue fill with a dark (#171717) tick,
         // Unchecked = bg/window with a 1 px border/field (border/strong on hover).
@@ -1567,7 +1747,9 @@ namespace ZEngine::UI
             StyleField(ctx, box);
         }
         else if (!is_checked && ctx->HotKey == row->Key)
+        {
             SetBdrArr(box, kCbHover);
+        }
         ZUIPopBox(ctx);
 
         if (leading_label_width <= 0.f)
@@ -1609,15 +1791,21 @@ namespace ZEngine::UI
         const bool      focused              = !ctx->Disabled && ctx->FocusKey == pill->Key;
         const bool      activated            = !ctx->Disabled && on && ((sig.Flags & ZUI_SignalClicked) || (focused && (ctx->SpacePressed || ctx->EnterPressed)));
         if (activated)
+        {
             *on = !*on;
+        }
         const bool is_on   = on && *on;
         float      thumb_t = is_on ? 1.f : 0.f;
         if (auto* state = ZUIStateGetOrInsert(&ctx->StateStore, pill->Key))
         {
             if (state->ToggleT < 0.f || ctx->Style.ReducedMotion || ctx->Disabled)
+            {
                 state->ToggleT = thumb_t;
+            }
             else
+            {
                 state->ToggleT += (thumb_t - state->ToggleT) * (1.f - expf(-ctx->Style.HoverAnimSpeed * fmaxf(ctx->DeltaTime, 0.f)));
+            }
             thumb_t = state->ToggleT;
         }
         pill->CrossAlign = ZUIAlign::Center;
@@ -1627,7 +1815,9 @@ namespace ZEngine::UI
         ZUIBoxSetCornerRadius(pill, 8.f);
         const bool hot = !ctx->Disabled && ctx->HotKey == pill->Key;
         if (is_on)
+        {
             ZUIBoxSetColorArr(pill, ctx->Disabled ? kDisabledOn : kOn);
+        }
         else
         {
             ZUIBoxSetColorArr(pill, kOff);
@@ -1661,7 +1851,9 @@ namespace ZEngine::UI
         snprintf(dot_key, sizeof(dot_key), "##dot_%s_%d", label, index);
         ZUIBoxFlags dot_fl = ZUI_DrawBackground | ZUI_DrawBorder;
         if (is_active)
+        {
             dot_fl = dot_fl | ZUI_DrawCircleFill;
+        }
         ZUIBox* circle  = ZUIPushBox(ctx, dot_key, (uint32_t) ZEngine::Helpers::secure_strlen(dot_key), dot_fl);
         circle->Size[0] = ZPx(ctx->Style.FontSize);
         circle->Size[1] = ZPx(ctx->Style.FontSize); // ImGui: FontSize
@@ -1677,7 +1869,9 @@ namespace ZEngine::UI
             ZUIBoxSetCornerRadius(circle, ctx->Style.FontSize * 0.5f);
         }
         else
+        {
             ApplyHotActive(circle, ctx, ctx->Theme.InputBg, ctx->Theme.InputHoveredBg, ctx->Theme.InputActiveBg);
+        }
         ZUIPopBox(ctx);
 
         ZUISpacer(ctx, ZUIGetInnerSpac(ctx)); // ImGui ItemInnerSpacing.x
@@ -1735,8 +1929,12 @@ namespace ZEngine::UI
         const bool focused = sig.Key && ctx->KeyboardFocus && ctx->FocusKey == sig.Key;
         bool       hovered = (sig.Flags & ZUI_SignalHovered) && sig.Key == ctx->TooltipHoverKey && ctx->TooltipHoverTime >= 0.4f && !ctx->MouseDown[0];
         if (hovered)
+        {
             if (auto* state = ZUIStateGetOrInsert(&ctx->StateStore, sig.Key))
+            {
                 hovered = ctx->MousePos[0] >= state->ScreenMinX && ctx->MousePos[0] <= state->ScreenMaxX && ctx->MousePos[1] >= state->ScreenMinY && ctx->MousePos[1] <= state->ScreenMaxY;
+            }
+        }
         if ((!focused && !hovered) || !text || !text[0])
         {
             return;
@@ -1745,11 +1943,13 @@ namespace ZEngine::UI
         float tx = ctx->MousePos[0] + 12.f;
         float ty = ctx->MousePos[1] + 12.f;
         if (focused)
+        {
             if (auto* state = ZUIStateGetOrInsert(&ctx->StateStore, sig.Key))
             {
                 tx = state->ScreenMinX + 12.f;
                 ty = state->ScreenMaxY + 12.f;
             }
+        }
 
         ZUIBox* saved     = ZUIBeginForeground(ctx);
 
@@ -1839,14 +2039,18 @@ namespace ZEngine::UI
     static void PaneSashResize(float* heights, const bool* opens, int n, int boundary, float delta, float min_h)
     {
         if (fabsf(delta) < 0.05f)
+        {
             return;
+        }
 
         // Pass 1: apply +delta upward from boundary
         float rem = delta;
         for (int i = boundary; i >= 0 && fabsf(rem) > 0.05f; --i)
         {
             if (!opens[i])
+            {
                 continue;
+            }
             if (rem > 0.f)
             {
                 heights[i] += rem; // grow freely (no hard max)
@@ -1865,7 +2069,9 @@ namespace ZEngine::UI
         for (int i = boundary + 1; i < n && fabsf(compensate) > 0.05f; ++i)
         {
             if (!opens[i])
+            {
                 continue;
+            }
             if (compensate < 0.f)
             {
                 // down side must shrink
@@ -1895,7 +2101,9 @@ namespace ZEngine::UI
 
         bool hot                                  = (ctx->HotKey == sash->Key) || (ctx->ActiveKey == sash->Key);
         if (hot)
+        {
             ZUIRequestCursor(ctx, ZUICursor::VerticalResize, ZUI_CursorPriorityUI);
+        }
 
         // 1 px visual line centered vertically in the 4 px hit zone
         {
@@ -1922,7 +2130,9 @@ namespace ZEngine::UI
         ZUIPopBox(ctx);
 
         if ((sig.Flags & ZUI_SignalHeld) && fabsf(sig.DragDelta[1]) > 0.05f)
+        {
             PaneSashResize(heights, opens, n, boundary, sig.DragDelta[1], min_h);
+        }
     }
 
     void ZUIDropZoneFill(ZUIContext* ctx, const char* key, float float_x, float float_y, float w, float h)
@@ -1991,12 +2201,18 @@ namespace ZEngine::UI
         header->CrossAlign = ZUIAlign::Center;
         ZUIActiveTabIndicator(ctx, "##ghost_active", gw);
         if (icon >= 0 && icon < (int) ZUIIcon::Count)
+        {
             ZUIIconBox(ctx, (ZUIIcon) icon, 13.f, ctx->Theme.TextDefault);
+        }
         ZUILabelTight(ctx, label ? label : "", ctx->Theme.TextDefault);
         if (closeable)
+        {
             ZUIIconBox(ctx, ZUIIcon::X, 10.f, ctx->Theme.TextDim);
+        }
         else
+        {
             ZUISpacer(ctx, 10.f);
+        }
         ZUIEndRow(ctx);
 
         // One outline around both header and stub, painted last so children cannot
@@ -2079,9 +2295,13 @@ namespace ZEngine::UI
         // Use RowSelectedBg for selected, transparent for rest — hover lerps via HotT
         static const float kTransparent[4] = {0.f, 0.f, 0.f, 0.f};
         if (selected && *selected)
+        {
             ZUIBoxSetColorArr(row, ctx->Theme.RowSelectedBg);
+        }
         else
+        {
             ZUIBoxSetColorArr(row, kTransparent);
+        }
 
         ZUISpacer(ctx, 6.f);
         ZUILabel(ctx, label, ctx->Theme.TextDefault);
@@ -2091,7 +2311,9 @@ namespace ZEngine::UI
         ZUISignal sig        = ZUISignalFromBox(ctx, row);
         // Lerp transparent → RowHoverBg → RowSelectedBg
         if (!(selected && *selected))
+        {
             ApplyHotActive(row, ctx, kTransparent, ctx->Theme.HeaderHoveredBg, ctx->Theme.HeaderActiveBg);
+        }
         ZUIEndRow(ctx);
 
         bool activated = (sig.Flags & ZUI_SignalClicked) || (is_focused && (ctx->SpacePressed || ctx->EnterPressed));
@@ -2130,7 +2352,9 @@ namespace ZEngine::UI
     {
         // Opens on right-click anywhere (not on a specific item)
         if (ctx->MousePressed[1])
+        {
             ZUIOpenPopup(ctx, key);
+        }
         return ZUIBeginPopup(ctx, key);
     }
     void ZUIEndContextMenu(ZUIContext* ctx)
@@ -2185,9 +2409,13 @@ namespace ZEngine::UI
         if (ctx->Disabled)
         {
             if (already_open)
+            {
                 ctx->PopupStackSize = ctx->PopupBuildDepth;
+            }
             if (ctx->PendingPopupKey == popup_hash)
+            {
                 ctx->PendingPopupKey = 0;
+            }
             return false;
         }
         bool open_popup = (sig.Flags & ZUI_SignalClicked) || (!already_open && is_focused && (ctx->SpacePressed || ctx->EnterPressed || ctx->ArrowDownPressed));
@@ -2232,7 +2460,9 @@ namespace ZEngine::UI
         snprintf(key, sizeof(key), "%s##menu_%s", label, label);
         ZUIBoxFlags fl = ZUI_DrawText | ZUI_DrawBackground;
         if (enabled)
+        {
             fl = fl | ZUI_Clickable;
+        }
 
         ZUIBox* btn       = ZUIPushBox(ctx, key, (uint32_t) ZEngine::Helpers::secure_strlen(key), fl);
         btn->Size[0]      = ZText();
@@ -2248,9 +2478,13 @@ namespace ZEngine::UI
 
         // Open menu uses the selection accent; hover uses the neutral hover surface.
         if (is_open && enabled)
+        {
             ZUIBoxSetColorArr(btn, ctx->Theme.HeaderActiveBg);
+        }
         else
+        {
             ZUIBoxSetColor(btn, 0.f, 0.f, 0.f, 0.f);
+        }
 
         const float disabled_text[4] = ZUI_TOKEN(Tokens::TextDisabled);
         SetTextColor(btn, enabled ? ctx->Theme.TextDefault : disabled_text);
@@ -2275,7 +2509,9 @@ namespace ZEngine::UI
         if (enabled && ((sig.Flags & ZUI_SignalClicked) || (any_menu_open && cursor_over) || (ctx->FocusKey == btn->Key && (ctx->SpacePressed || ctx->EnterPressed || ctx->ArrowDownPressed))))
         {
             if (any_menu_open)
+            {
                 ctx->PopupStackSize = 0; // close current menu so new one opens cleanly next frame
+            }
             // ImGui: menu popup opens at button's LEFT EDGE, BOTTOM of the menu bar.
             float px = (ps && ps->ScreenMinX > 0.f) ? ps->ScreenMinX : ctx->MousePos[0];
             float py = (ps && ps->ScreenMaxY > 0.f) ? ps->ScreenMaxY : (ctx->MousePos[1] + 26.f);
@@ -2285,9 +2521,13 @@ namespace ZEngine::UI
         if (!enabled)
         {
             if (is_open)
+            {
                 ctx->PopupStackSize = ctx->PopupBuildDepth;
+            }
             if (ctx->PendingPopupKey == popup_hash)
+            {
                 ctx->PendingPopupKey = 0;
+            }
             return false;
         }
         return ZUIBeginPopup(ctx, label);
@@ -2305,7 +2545,9 @@ namespace ZEngine::UI
         // A stationary cursor is the triangle's apex, not evidence of travel.
         // Require actual progress toward its vertical base and a nonzero area.
         if (fabsf(px - b1x) >= fabsf(ax - b1x) || fabsf(ax - b1x) < 0.001f)
+        {
             return false;
+        }
         auto  cross   = [](float x1, float y1, float x2, float y2, float qx, float qy) -> float { return (qx - x1) * (y2 - y1) - (qy - y1) * (x2 - x1); };
         float d1      = cross(ax, ay, b1x, b1y, px, py);
         float d2      = cross(b1x, b1y, b2x, b2y, px, py);
@@ -2339,12 +2581,18 @@ namespace ZEngine::UI
 
         bool kb_focus = enabled && ctx->KeyboardFocus && ctx->FocusKey == row->Key;
         if (enabled)
+        {
             ctx->PopupBuildIdx++;
+        }
 
         if (enabled && is_open)
+        {
             ZUIBoxSetColorArr(row, ctx->Theme.HeaderActiveBg);
+        }
         else
+        {
             ZUIBoxSetColor(row, 0.f, 0.f, 0.f, 0.f);
+        }
 
         const float  disabled[4] = ZUI_TOKEN(Tokens::TextDisabled);
         const float* fg          = enabled ? ctx->Theme.TextDefault : disabled;
@@ -2380,16 +2628,22 @@ namespace ZEngine::UI
         {
             bool hot = (ctx->HotKey == row->Key), act = (ctx->ActiveKey == row->Key);
             if (act || hot)
+            {
                 ZUIBoxSetColorArr(row, ctx->Theme.HeaderActiveBg);
+            }
         }
         ZUIEndRow(ctx);
 
         if (!enabled)
         {
             if (is_open)
+            {
                 ctx->PopupStackSize = ctx->PopupBuildDepth;
+            }
             if (ctx->PendingPopupKey == popup_hash)
+            {
                 ctx->PendingPopupKey = 0;
+            }
             return false;
         }
 
@@ -2404,9 +2658,13 @@ namespace ZEngine::UI
             auto&      submenu             = ctx->PopupStack[ctx->PopupBuildDepth];
             const bool keyboard_navigation = ctx->TabPressed || ctx->ShiftTabPressed || ctx->ArrowLeftPressed || ctx->ArrowRightPressed || ctx->ArrowUpPressed || ctx->ArrowDownPressed || ctx->EnterPressed || ctx->SpacePressed;
             if (keyboard_navigation)
+            {
                 submenu.MouseNavigation = false;
+            }
             else if (!ctx->KeyboardFocus || (sig.Flags & ZUI_SignalHovered) || ctx->MousePos[0] != ctx->PrevMousePos[0] || ctx->MousePos[1] != ctx->PrevMousePos[1])
+            {
                 submenu.MouseNavigation = true;
+            }
             if (submenu.ScreenMax[0] > submenu.ScreenMin[0] && submenu.ScreenMax[1] > submenu.ScreenMin[1])
             {
                 const auto* owner      = ZUIStateGetOrInsert(&ctx->StateStore, row->Key);
@@ -2419,7 +2677,9 @@ namespace ZEngine::UI
                 }
                 const bool in_tri = MenuTriangleContains(ctx->PrevMousePos[0], ctx->PrevMousePos[1], submenu.ScreenMin[0], submenu.ScreenMin[1] - 8.f, submenu.ScreenMin[0], submenu.ScreenMax[1] + 8.f, ctx->MousePos[0], ctx->MousePos[1]);
                 if (submenu.MouseNavigation && !in_row && !in_submenu && !in_tri)
+                {
                     ctx->PopupStackSize = ctx->PopupBuildDepth;
+                }
             }
         }
 
@@ -2441,9 +2701,13 @@ namespace ZEngine::UI
                 // First frame — use parent popup's right edge from its persistent state
                 uint32_t par_depth = (ctx->PopupBuildDepth > 0) ? ctx->PopupBuildDepth - 1 : 0;
                 if (par_depth < ctx->PopupStackSize)
+                {
                     px = ctx->PopupStack[par_depth].ScreenMax[0];
+                }
                 if (px == 0.f)
+                {
                     px = ctx->MousePos[0];
+                }
             }
             ZUIOpenPopup(ctx, popup_key, px, py);
         }
@@ -2463,9 +2727,13 @@ namespace ZEngine::UI
             {
                 uint32_t par_depth = (ctx->PopupBuildDepth > 0) ? ctx->PopupBuildDepth - 1 : 0;
                 if (par_depth < ctx->PopupStackSize)
+                {
                     px = ctx->PopupStack[par_depth].ScreenMax[0];
+                }
                 if (px == 0.f)
+                {
                     px = ctx->MousePos[0];
+                }
             }
             ZUIOpenPopup(ctx, popup_key, px, py);
         }
@@ -2562,17 +2830,27 @@ namespace ZEngine::UI
             if (kind != ZUIDragPayloadKind::Opaque)
             {
                 if (copy_len && payload[copy_len - 1] == '\0')
+                {
                     --copy_len;
+                }
                 if (copy_len == 0 || copy_len >= sizeof(ctx->DragPayload))
+                {
                     return;
+                }
                 for (uint32_t i = 0; i < copy_len; ++i)
+                {
                     if (payload[i] == '\0')
+                    {
                         return;
+                    }
+                }
             }
             ctx->DragSourceKey = box->Key;
             Helpers::secure_memcpy(ctx->DragPayload, sizeof(ctx->DragPayload), payload, copy_len);
             if (copy_len < sizeof(ctx->DragPayload))
+            {
                 ctx->DragPayload[copy_len] = '\0';
+            }
             ctx->DragPayloadLen  = copy_len;
             ctx->DragPayloadKind = kind;
         }
@@ -2581,7 +2859,9 @@ namespace ZEngine::UI
     bool ZUIAcceptDrop(ZUIContext* ctx, const ZUIBox* box, char* out_buf, uint32_t out_size, ZUIDragPayloadKind* kind)
     {
         if (kind)
+        {
             *kind = ZUIDragPayloadKind::Opaque;
+        }
         if (!ctx || !box)
         {
             return false;
@@ -2591,30 +2871,46 @@ namespace ZEngine::UI
             return false;
         }
         if (ctx->DragPayloadLen > sizeof(ctx->DragPayload))
+        {
             return false;
+        }
         const bool text     = ctx->DragPayloadKind != ZUIDragPayloadKind::Opaque;
         uint32_t   copy_len = ctx->DragPayloadLen;
         if (text)
         {
             // Accept both legacy string lengths (including NUL) and exact character counts.
             if (copy_len && ctx->DragPayload[copy_len - 1] == '\0')
+            {
                 --copy_len;
+            }
             if (!copy_len || copy_len >= sizeof(ctx->DragPayload))
+            {
                 return false;
+            }
             for (uint32_t i = 0; i < copy_len; ++i)
+            {
                 if (ctx->DragPayload[i] == '\0')
+                {
                     return false;
+                }
+            }
         }
         if (out_buf)
         {
             if (out_size < copy_len || (text && out_size == copy_len))
+            {
                 return false;
+            }
             Helpers::secure_memcpy(out_buf, out_size, ctx->DragPayload, copy_len);
             if (out_size > copy_len)
+            {
                 out_buf[copy_len] = '\0';
+            }
         }
         if (kind)
+        {
             *kind = ctx->DragPayloadKind;
+        }
         return true;
     }
 
@@ -2637,7 +2933,9 @@ namespace ZEngine::UI
     bool ZUIDragFloat(ZUIContext* ctx, const char* key, float* value, float speed, float width_px)
     {
         if (!value)
+        {
             return false;
+        }
         uint32_t key_len  = (uint32_t) ZEngine::Helpers::secure_strlen(key);
         uint64_t key_hash = ZUIHashStr(key, key_len);
 
@@ -2667,7 +2965,9 @@ namespace ZEngine::UI
         {
             ctx->TextInputActive = true;
             if (ctx->KeyboardFocus)
+            {
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
+            }
 
             // Accumulate typed characters (digits, '.', '-')
             for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
@@ -2684,16 +2984,22 @@ namespace ZEngine::UI
             {
                 uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(text);
                 if (l > 0)
+                {
                     text[l - 1] = '\0';
+                }
             }
 
             // Display with blinking cursor
             char display[72] = {};
             bool show_pipe   = CaretVisible(ctx);
             if (show_pipe)
+            {
                 snprintf(display, sizeof(display), "%s|", text);
+            }
             else
+            {
                 snprintf(display, sizeof(display), "%s", text);
+            }
             field->Label = ZUIPushStr(&ctx->FrameArena, display, (uint32_t) ZEngine::Helpers::secure_strlen(display));
         }
         else
@@ -2702,16 +3008,22 @@ namespace ZEngine::UI
             char val_buf[40] = {};
             snprintf(val_buf, sizeof(val_buf), "%.*f%s", ctx->DragFloatDecimals, (double) *value, ctx->DragFloatSuffix ? ctx->DragFloatSuffix : "");
             if (is_focused && ctx->KeyboardFocus)
+            {
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
+            }
             uint32_t vlen = (uint32_t) Helpers::secure_strlen(val_buf);
             field->Label  = ZUIPushStr(&ctx->FrameArena, val_buf, vlen);
         }
 
         StyleField(ctx, field, is_focused, !ctx->Disabled && !text_mode && ctx->ActiveKey == field->Key && ctx->MouseDown[0]);
         if (ctx->FlatInputs && !ctx->Disabled)
+        {
             field->BorderThickness = 0.f;
+        }
         else if (ctx->Disabled)
+        {
             field->Flags = field->Flags | ZUI_DrawBorder;
+        }
         ZUISignal sig = ZUISignalFromBox(ctx, field);
         ZUIPopBox(ctx);
 
@@ -2787,7 +3099,9 @@ namespace ZEngine::UI
     bool ZUIDragInt(ZUIContext* ctx, const char* key, int* value, float speed, float width_px)
     {
         if (!value)
+        {
             return false;
+        }
         uint32_t key_len  = (uint32_t) ZEngine::Helpers::secure_strlen(key);
         uint64_t key_hash = ZUIHashStr(key, key_len);
 
@@ -2811,7 +3125,9 @@ namespace ZEngine::UI
         {
             ctx->TextInputActive = true;
             if (ctx->KeyboardFocus)
+            {
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
+            }
             for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
             {
                 char     c = ctx->TextInput[i];
@@ -2826,14 +3142,20 @@ namespace ZEngine::UI
             {
                 uint32_t l = (uint32_t) ZEngine::Helpers::secure_strlen(text);
                 if (l > 0)
+                {
                     text[l - 1] = '\0';
+                }
             }
 
             char display[sizeof(text) + 2] = {};
             if (CaretVisible(ctx))
+            {
                 snprintf(display, sizeof(display), "%s|", text);
+            }
             else
+            {
                 snprintf(display, sizeof(display), "%s", text);
+            }
             field->Label = ZUIPushStr(&ctx->FrameArena, display, (uint32_t) ZEngine::Helpers::secure_strlen(display));
         }
         else
@@ -2939,7 +3261,9 @@ namespace ZEngine::UI
         for (int i = 0; i < 3; ++i)
         {
             if (i > 0)
+            {
                 ZUISpacer(ctx, 2.f);
+            }
 
             // Colored axis chip (X / Y / Z)
             char lk[48] = {};
@@ -2974,20 +3298,28 @@ namespace ZEngine::UI
     bool ZUIInputFloat(ZUIContext* ctx, const char* key, float* value, float width_px)
     {
         if (!value)
+        {
             return false;
+        }
         const auto hash = ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
         auto*      ps   = ZUIStateGetOrInsert(&ctx->StateStore, hash);
         if (!ps)
+        {
             return false;
+        }
         const bool focused = !ctx->Disabled && ctx->FocusKey == hash;
         // Most numeric fields are only displayed. Allocate retained text state
         // on first focus, not for every field visited in an inspector/importer.
         if (!ps->FloatInputState && focused)
         {
             if (auto* storage = ZPushStruct<ZUIFloatInputState>(&ctx->PersistentArena))
+            {
                 ps->FloatInputState = new (storage) ZUIFloatInputState{};
+            }
             else
+            {
                 ctx->FocusKey = 0; // A failed allocation must not dereference null.
+            }
         }
         if (!ps->FloatInputState)
         {
@@ -3063,10 +3395,14 @@ namespace ZEngine::UI
             ps->UserData    = -1.f;
             ps->SelectStart = -1;
             if (ctx->FocusKey == hash && !ctx->TabPressed && !ctx->ShiftTabPressed)
+            {
                 ctx->FocusKey = 0;
+            }
             snprintf(state.Buffer, sizeof(state.Buffer), "%.*g", std::numeric_limits<float>::max_digits10, static_cast<double>(*value));
             if (parent && parent->LastChild)
+            {
                 parent->LastChild->Label = ZUIPushStr(&ctx->FrameArena, state.Buffer, static_cast<uint32_t>(Helpers::secure_strlen(state.Buffer)));
+            }
         }
         state.BindingIdentity = identity;
         state.LastFrame       = ctx->FrameIndex;
@@ -3088,7 +3424,9 @@ namespace ZEngine::UI
         for (int i = 0; i < 3; ++i)
         {
             if (i > 0)
+            {
                 ZUISpacer(ctx, gap);
+            }
 
             float phase  = ctx->Time * speed - (float) i * 0.5f;
             float t      = 0.5f + 0.5f * sinf(phase);
@@ -3114,7 +3452,9 @@ namespace ZEngine::UI
     bool ZUITextField(ZUIContext* ctx, const char* key, char* buf, uint32_t buf_size, float width_px)
     {
         if (!buf || buf_size == 0)
+        {
             return false;
+        }
         uint32_t key_len  = (uint32_t) ZEngine::Helpers::secure_strlen(key);
         ZUIBox*  field    = ZUIPushBox(ctx, key, key_len, ZUI_DrawBackground | ZUI_DrawBorder | ZUI_Clickable | ZUI_DrawText);
         field->Size[0]    = ZPx(width_px);
@@ -3146,19 +3486,27 @@ namespace ZEngine::UI
         if (is_focused)
         {
             if (ctx->KeyboardFocus)
+            {
                 SetBdrArr(field, ctx->Theme.InputFocusBorder);
+            }
 
             uint32_t len  = (uint32_t) Helpers::secure_strlen(buf);
             int      cpos = (ps && ps->UserData >= 0.f) ? (int) ps->UserData : (int) len;
             if (cpos < 0)
+            {
                 cpos = 0;
+            }
             if ((uint32_t) cpos > len)
+            {
                 cpos = (int) len;
+            }
 
             cpos          = UTF8CursorBoundary(buf, cpos);
             int sel_start = ps ? ps->SelectStart : -1;
             if (sel_start > (int) len)
+            {
                 sel_start = (int) len;
+            }
             sel_start                      = UTF8CursorBoundary(buf, sel_start);
 
             // Undo/Redo helpers
@@ -3199,7 +3547,9 @@ namespace ZEngine::UI
                 CopyFieldText(buf, buf_size, e.Buf, static_cast<int>(Helpers::secure_strlen(e.Buf)));
                 cpos = e.Cursor;
                 if ((uint32_t) cpos > ZEngine::Helpers::secure_strlen(buf))
+                {
                     cpos = (int) ZEngine::Helpers::secure_strlen(buf);
+                }
                 sel_start = -1;
                 changed   = true;
             }
@@ -3216,7 +3566,9 @@ namespace ZEngine::UI
                 snprintf(buf, buf_size, "%s", r.Buf);
                 cpos = r.Cursor;
                 if ((uint32_t) cpos > ZEngine::Helpers::secure_strlen(buf))
+                {
                     cpos = (int) ZEngine::Helpers::secure_strlen(buf);
+                }
                 sel_start = -1;
                 changed   = true;
             }
@@ -3228,7 +3580,9 @@ namespace ZEngine::UI
 
             auto delete_sel = [&]() {
                 if (!has_sel())
+                {
                     return;
+                }
                 int lo = sel_lo(), hi = sel_hi();
                 ZEngine::Helpers::secure_memmove(buf + lo, buf_size - (uint32_t) lo, buf + hi, Helpers::secure_strlen(buf) - hi + 1);
                 cpos      = lo;
@@ -3290,7 +3644,9 @@ namespace ZEngine::UI
 
                 auto  char_at = [&](float offset) -> int {
                     if (!font || offset <= 0.f)
+                    {
                         return 0;
+                    }
                     uint32_t slen = (uint32_t) Helpers::secure_strlen(buf);
                     float    cum  = 0.f;
                     for (uint32_t i = 0; i < slen;)
@@ -3319,7 +3675,9 @@ namespace ZEngine::UI
                 {
                     // Drag: extend selection from initial click position to current mouse
                     if (sel_start < 0)
+                    {
                         sel_start = cpos; // anchor at click pos
+                    }
                     cpos = char_at(ctx->MousePos[0] - field_x);
                 }
             }
@@ -3345,7 +3703,9 @@ namespace ZEngine::UI
             {
                 push_undo();
                 if (has_sel())
+                {
                     delete_sel();
+                }
                 else if (cpos > 0)
                 {
                     len                = (uint32_t) Helpers::secure_strlen(buf);
@@ -3362,7 +3722,9 @@ namespace ZEngine::UI
             {
                 push_undo();
                 if (has_sel())
+                {
                     delete_sel();
+                }
                 else if ((uint32_t) cpos < len)
                 {
                     const auto bytes = UTF8CharacterLength(buf + cpos, len - cpos);
@@ -3378,7 +3740,9 @@ namespace ZEngine::UI
                 if (ctx->ShiftDown)
                 {
                     if (sel_start < 0)
+                    {
                         sel_start = cpos;
+                    }
                     if (cpos > 0)
                     {
                         cpos = UTF8CursorBoundary(buf, cpos - 1);
@@ -3395,7 +3759,9 @@ namespace ZEngine::UI
                 if (ctx->ShiftDown)
                 {
                     if (sel_start < 0)
+                    {
                         sel_start = cpos;
+                    }
                     if (static_cast<uint32_t>(cpos) < len)
                     {
                         cpos += static_cast<int>(UTF8CharacterLength(buf + cpos, len - cpos));
@@ -3412,10 +3778,14 @@ namespace ZEngine::UI
                 if (ctx->ShiftDown)
                 {
                     if (sel_start < 0)
+                    {
                         sel_start = cpos;
+                    }
                 }
                 else
+                {
                     sel_start = -1;
+                }
                 cpos = 0;
             }
             if (ctx->EndPressed)
@@ -3423,10 +3793,14 @@ namespace ZEngine::UI
                 if (ctx->ShiftDown)
                 {
                     if (sel_start < 0)
+                    {
                         sel_start = cpos;
+                    }
                 }
                 else
+                {
                     sel_start = -1;
+                }
                 cpos = (int) len;
             }
 
@@ -3445,7 +3819,9 @@ namespace ZEngine::UI
                     CopyFieldText(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf + sel_lo(), sel_hi() - sel_lo());
                 }
                 else
+                {
                     CopyFieldText(ctx->ClipboardWrite, sizeof(ctx->ClipboardWrite), buf, static_cast<int>(len));
+                }
             }
             if (ctx->CtrlXPressed)
             {
@@ -3470,13 +3846,17 @@ namespace ZEngine::UI
             {
                 push_undo();
                 if (has_sel())
+                {
                     delete_sel();
+                }
                 else
                 {
                     len       = (uint32_t) Helpers::secure_strlen(buf);
                     int start = cpos - 1;
                     while (start > 0 && buf[start - 1] != ' ' && buf[start - 1] != '/' && buf[start - 1] != '\\' && buf[start - 1] != '.')
+                    {
                         start--;
+                    }
                     ZEngine::Helpers::secure_memmove(buf + start, buf_size - (uint32_t) start, buf + cpos, len - cpos + 1);
                     cpos    = start;
                     changed = true;
@@ -3486,9 +3866,13 @@ namespace ZEngine::UI
             // Clamp and save state
             len = (uint32_t) Helpers::secure_strlen(buf);
             if (cpos < 0)
+            {
                 cpos = 0;
+            }
             if ((uint32_t) cpos > len)
+            {
                 cpos = (int) len;
+            }
             if (ps)
             {
                 ps->UserData    = (float) cpos;
@@ -3643,7 +4027,9 @@ namespace ZEngine::UI
         {
             SetBdrArr(field, ctx->Theme.InputBorder);
             if (ps)
+            {
                 ps->SelectStart = -1;
+            }
             uint32_t dlen = (uint32_t) Helpers::secure_strlen(buf);
             field->Label  = ZUIPushStr(&ctx->FrameArena, buf, dlen);
         }
@@ -3679,7 +4065,9 @@ namespace ZEngine::UI
                     ps->UserData = (float) cp;
                 }
                 else
+                {
                     ps->UserData = (float) ZEngine::Helpers::secure_strlen(buf);
+                }
                 ps->SelectStart = -1;
             }
         }
@@ -3713,9 +4101,13 @@ namespace ZEngine::UI
             float delta  = horizontal ? sig.DragDelta[1] : sig.DragDelta[0];
             *value      += delta;
             if (*value < min_v)
+            {
                 *value = min_v;
+            }
             if (*value > max_v)
+            {
                 *value = max_v;
+            }
             dragging = (delta != 0.f);
         }
         return dragging;
@@ -3726,7 +4118,9 @@ namespace ZEngine::UI
     static void PlotSetup(ZUIContext* ctx, const char* key, const float* values, int count, float v_min, float v_max, ZUIBoxFlags draw_flag, ZUISize w, ZUISize h)
     {
         if (!values || count <= 0)
+        {
             return;
+        }
 
         // Auto-scale
         if (v_min >= 3.0e+38f || v_max >= 3.0e+38f)
@@ -3736,9 +4130,13 @@ namespace ZEngine::UI
             for (int i = 1; i < count; ++i)
             {
                 if (values[i] < v_min)
+                {
                     v_min = values[i];
+                }
                 if (values[i] > v_max)
+                {
                     v_max = values[i];
+                }
             }
             if (v_min == v_max)
             {
@@ -3750,7 +4148,9 @@ namespace ZEngine::UI
         // Copy values to FrameArena so they survive until PreparePayload
         float* data = ZPushArray<float>(&ctx->FrameArena, (uint32_t) count);
         for (int i = 0; i < count; ++i)
+        {
             data[i] = values[i];
+        }
 
         uint32_t klen   = (uint32_t) ZEngine::Helpers::secure_strlen(key);
         ZUIBox*  box    = ZUIPushBox(ctx, key, klen, ZUI_DrawBackground | draw_flag);
@@ -3787,7 +4187,9 @@ namespace ZEngine::UI
         // This stabilises after frame 0; panels typically fill most of ScreenW.
         int max_c     = (item_w > 0.f) ? (int) ((float) ctx->ScreenW / item_w) : 1;
         if (max_c < 1)
+        {
             max_c = 1;
+        }
         ctx->GV_MaxCols = max_c;
         ctx->GV_CurCol  = 0;
         ctx->GV_CurRow  = 0;
@@ -3824,9 +4226,13 @@ namespace ZEngine::UI
 
         float cell_bg[4] = {ctx->Theme.PanelBgAlt[0], ctx->Theme.PanelBgAlt[1], ctx->Theme.PanelBgAlt[2], 0.8f};
         if (selected)
+        {
             ZUIBoxSetColorArr(cell, ctx->Theme.RowSelectedBg);
+        }
         else
+        {
             ZUIBoxSetColorArr(cell, cell_bg);
+        }
 
         cell->BorderColor[0]  = ctx->Theme.TabActiveBorder[0];
         cell->BorderColor[1]  = ctx->Theme.TabActiveBorder[1];
@@ -3838,7 +4244,9 @@ namespace ZEngine::UI
 
         ZUISignal sig      = ZUISignalFromBox(ctx, cell);
         if (!selected)
+        {
             ApplyHotActive(cell, ctx, cell_bg, ctx->Theme.RowHoverBg, ctx->Theme.RowSelectedBg);
+        }
         // Note: cell stays open (NOT popped) — caller adds content, then calls EndItem
         ctx->GV_CurCol++;
         return (sig.Flags & ZUI_SignalClicked) != 0;
@@ -3940,7 +4348,9 @@ namespace ZEngine::UI
             {
                 auto* ps = ZUIStateGetOrInsert(&ctx->StateStore, ab->Key);
                 if (ps)
+                {
                     ps->UserData = is_open ? 2.f : 3.f; // chevron: ∨ expanded, › collapsed
+                }
             }
             ZUIPopBox(ctx);
         }
@@ -3993,15 +4403,19 @@ namespace ZEngine::UI
 
         // Hover/active: ImGui uses HeaderHovered (strong) not subtle RowHoverBg
         if (!selected)
+        {
             ApplyHotActive(
                 row,
                 ctx,
                 kRest,
                 ctx->Theme.HeaderHoveredBg, // ImGui ImGuiCol_HeaderHovered
                 ctx->Theme.HeaderActiveBg); // ImGui ImGuiCol_HeaderActive
+        }
 
         if (is_focused && (ctx->SpacePressed || ctx->EnterPressed))
+        {
             sig.Flags = sig.Flags | ZUI_SignalClicked;
+        }
 
         ZUIPopBox(ctx);
         return sig;
@@ -4013,7 +4427,9 @@ namespace ZEngine::UI
         auto*    state = ZUIStateGetOrInsert(&ctx->StateStore, hash);
         // UserData < 0 means never explicitly set — apply initial_open on first use
         if (state && state->UserData < 0.f)
+        {
             state->UserData = initial_open ? 1.f : 0.f;
+        }
         bool      is_open = state && state->UserData > 0.5f;
 
         ZUISignal sig     = TV_BuildRow(ctx, label, selected, true, is_open, icon_col);
@@ -4022,7 +4438,9 @@ namespace ZEngine::UI
         {
             is_open = !is_open;
             if (state)
+            {
                 state->UserData = is_open ? 1.f : 0.f;
+            }
         }
         // Arrow Right opens a closed node; Arrow Left closes an open one (when row has focus)
         // The row key matches what TV_BuildRow built: "##tvrow_<depth>_<label>"
@@ -4035,13 +4453,17 @@ namespace ZEngine::UI
                 {
                     is_open = true;
                     if (state)
+                    {
                         state->UserData = 1.f;
+                    }
                 }
                 if (ctx->ArrowLeftPressed && is_open)
                 {
                     is_open = false;
                     if (state)
+                    {
                         state->UserData = 0.f;
+                    }
                 }
             }
         }
@@ -4056,7 +4478,9 @@ namespace ZEngine::UI
     void ZUITreeViewEndNode(ZUIContext* ctx)
     {
         if (ctx->TV_Depth > 0)
+        {
             ctx->TV_Depth--;
+        }
     }
 
     bool ZUITreeViewLeaf(ZUIContext* ctx, const char* label, bool selected, const float icon_col[4])
@@ -4101,7 +4525,9 @@ namespace ZEngine::UI
 
         float total_init                        = 0.f;
         for (int i = 0; i < col_count; ++i)
+        {
             total_init += (cols && cols[i].InitWidth > 0.f) ? cols[i].InitWidth : kDT_ColDefault;
+        }
 
         // Proportional resize only when ZUIDataTableFlags_ProportionalResize is set.
         // Default: columns keep their stored pixel widths regardless of panel resize.
@@ -4121,18 +4547,24 @@ namespace ZEngine::UI
                 float w = s->UserData * scale;
                 w       = fmaxf(w, 30.f);
                 if (prop_resize)
+                {
                     s->UserData = w; // only persist the scaled value if proportional
+                }
                 ctx->DT_ColWidths[i] = w;
             }
             else
             {
                 ctx->DT_ColWidths[i] = init;
                 if (s)
+                {
                     s->UserData = init;
+                }
             }
         }
         if (prop_resize && total_s)
+        {
             total_s->UserData = total_init;
+        }
 
         // Load sort state
         {
@@ -4164,7 +4596,9 @@ namespace ZEngine::UI
         {
             auto* copy = ZPushArray<ZUIDataTableColumn>(&ctx->FrameArena, col_count);
             for (int i = 0; i < col_count; ++i)
+            {
                 copy[i] = cols[i];
+            }
             ctx->DT_Cols = copy;
         }
         else
@@ -4199,7 +4633,9 @@ namespace ZEngine::UI
             snprintf(ck, sizeof(ck), "##dthc_%llu_%d", (unsigned long long) ctx->DT_Key, i);
             ZUIBoxFlags cell_flags = ZUI_DrawBackground;
             if (sortable)
+            {
                 cell_flags = cell_flags | ZUI_Clickable | ZUI_KeyboardActivate;
+            }
             ZUIBox* cell     = ZUIPushBox(ctx, ck, (uint32_t) ZEngine::Helpers::secure_strlen(ck), cell_flags);
             cell->Size[0]    = ZPx(cw - (resizable ? resize_w : 0.f));
             cell->Size[1]    = ZPx(header_h);
@@ -4270,7 +4706,9 @@ namespace ZEngine::UI
                 float enc           = (float) (ctx->DT_SortCol + 1) * (ctx->DT_SortAsc ? 1.f : -1.f);
                 auto* ss            = ZUIStateGetOrInsert(&ctx->StateStore, ctx->DT_Key ^ kDT_SortSuffix);
                 if (ss)
+                {
                     ss->UserData = enc;
+                }
             }
 
             // Column resize grip (right edge of header cell)
@@ -4301,19 +4739,29 @@ namespace ZEngine::UI
                     {
                         float others_min = 0.f;
                         for (int j = 0; j < ctx->DT_ColCount; ++j)
+                        {
                             if (j != i)
+                            {
                                 others_min += fmaxf(dt_cols[j].MinWidth, 30.f);
+                            }
+                        }
                         float total = 0.f;
                         for (int j = 0; j < ctx->DT_ColCount; ++j)
+                        {
                             total += ctx->DT_ColWidths[j];
+                        }
                         float max_w = total - others_min;
                         if (max_w > col_min)
+                        {
                             new_w = fminf(new_w, max_w);
+                        }
                     }
                     ctx->DT_ColWidths[i] = new_w;
                     auto* cs             = ZUIStateGetOrInsert(&ctx->StateStore, DT_ColKey(ctx->DT_Key, i));
                     if (cs)
+                    {
                         cs->UserData = new_w;
+                    }
                 }
             }
         }
@@ -4342,21 +4790,29 @@ namespace ZEngine::UI
     {
         char key[80] = {};
         if (identity)
+        {
             snprintf(key, sizeof(key), "##dtrowid_%llu_%llu", static_cast<unsigned long long>(ctx->DT_Key), static_cast<unsigned long long>(identity));
+        }
         else
+        {
             snprintf(key, sizeof(key), "##dtrow_%llu_%d", static_cast<unsigned long long>(ctx->DT_Key), ctx->DT_RowIndex);
+        }
         return ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
     }
 
     void ZUIDataTableSkipRows(ZUIContext* ctx, uint32_t count)
     {
         if (!count || !ctx->DT_ColCount)
+        {
             return;
+        }
         ZENGINE_VALIDATE_ASSERT(ctx->DT_RowIndex >= 0 && count <= uint32_t(std::numeric_limits<int>::max() - ctx->DT_RowIndex), "Data table row count overflow")
         if (ctx->DT_InRow)
         {
             if (ctx->DT_CurCol >= 0)
+            {
                 ZUIEndColumn(ctx);
+            }
             ZUIEndRow(ctx);
         }
         ctx->DT_InRow   = false;
@@ -4412,9 +4868,13 @@ namespace ZEngine::UI
 
         char rk[80] = {};
         if (identity)
+        {
             snprintf(rk, sizeof(rk), "##dtrowid_%llu_%llu", (unsigned long long) ctx->DT_Key, (unsigned long long) identity);
+        }
         else
+        {
             snprintf(rk, sizeof(rk), "##dtrow_%llu_%d", (unsigned long long) ctx->DT_Key, ctx->DT_RowIndex);
+        }
         ZUIBox* row     = ZUIPushBox(ctx, rk, (uint32_t) ZEngine::Helpers::secure_strlen(rk), ZUI_DrawBackground | ZUI_Clickable | ZUI_KeyboardActivate);
         row->Size[0]    = ZFill();
         row->Size[1]    = ZPx(row_h);
@@ -4461,7 +4921,9 @@ namespace ZEngine::UI
         {
             float pad_y = fmaxf(0.f, (kDT_RowH - ZUIGetFrameHeight(ctx)) * 0.5f);
             if (pad_y > 0.5f)
+            {
                 ZUISpacer(ctx, pad_y);
+            }
         }
     }
 
@@ -4529,7 +4991,9 @@ namespace ZEngine::UI
     bool ZUISearchBox(ZUIContext* ctx, const char* key, char* buf, uint32_t buf_size, const char* placeholder, ZUISize w, bool clear_button)
     {
         if (!buf || buf_size == 0)
+        {
             return false;
+        }
         const auto field_key_hash = ZUIHashStr(key, static_cast<uint32_t>(Helpers::secure_strlen(key)));
         // Full bordered row: [Q icon] [editable text field]
         char       rk[32]         = {};
@@ -4565,7 +5029,9 @@ namespace ZEngine::UI
         field->Size[1]         = ZPx(13.f);
         auto* ps               = ZUIStateGetOrInsert(&ctx->StateStore, field_key_hash);
         if (!is_focused && !buf[0])
+        {
             field->Label = ZUIPushStr(&ctx->FrameArena, placeholder, static_cast<uint32_t>(Helpers::secure_strlen(placeholder)));
+        }
         static constexpr float kDisabled[4] = ZUI_TOKEN(Tokens::TextDisabled);
         if (ctx->Disabled)
         {
@@ -4629,7 +5095,9 @@ namespace ZEngine::UI
         {
             ctx->FocusKey = field_key_hash;
             if (ps)
+            {
                 ps->UserData = (float) ZEngine::Helpers::secure_strlen(buf); // cursor at end on click
+            }
         }
 
         return changed;

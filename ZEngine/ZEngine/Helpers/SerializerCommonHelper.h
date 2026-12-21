@@ -92,7 +92,9 @@ namespace ZEngine::Helpers
         in.read(reinterpret_cast<char*>(&size), sizeof(size_t));
 
         if (!in.good() || size > max_size)
+        {
             return false;
+        }
 
         if (size == 0)
         {
@@ -103,7 +105,9 @@ namespace ZEngine::Helpers
         str.init(arena, size + 1);
         in.read(str.data(), size + 1);
         if (!in.good())
+        {
             return false;
+        }
 
         str.m_size       = size;
         str.data()[size] = '\0';
@@ -116,7 +120,9 @@ namespace ZEngine::Helpers
         in.read(reinterpret_cast<char*>(&size), sizeof(size_t));
 
         if (!in.good() || size > max_size)
+        {
             return false;
+        }
 
         if (size == 0)
         {
@@ -127,7 +133,9 @@ namespace ZEngine::Helpers
         str.init(arena, size + 1);
         in.read(str.data(), size);
         if (!in.good())
+        {
             return false;
+        }
 
         str.m_size       = size;
         str.data()[size] = '\0';

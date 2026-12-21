@@ -186,31 +186,43 @@ namespace ZEngine::Windows::Platform
             return request;
         }
         for (const auto filter : filters)
+        {
             if (filter.empty() || filter.size() > 32 || filter.find_first_of(std::string_view{"\0;*/\\", 5}) != std::string_view::npos)
             {
                 request.Fail();
                 return request;
             }
+        }
 #if defined(__APPLE__)
         std::vector<std::string> owned_filters  = {};
         std::vector<const char*> native_filters = {};
         owned_filters.reserve(filters.size());
         native_filters.reserve(filters.size());
         for (const auto filter : filters)
+        {
             owned_filters.emplace_back(filter);
+        }
         for (const auto& filter : owned_filters)
+        {
             native_filters.push_back(filter.c_str());
+        }
         auto* completion = new (std::nothrow) FileDialogRequest(request);
         if (!completion)
+        {
             request.Fail();
+        }
         else
         {
             ZEngineDesktopFileDialogAsync(glfwGetCocoaWindow(window), save, native_filters.data(), static_cast<int>(native_filters.size()), std::string(directory).c_str(), std::string(filename).c_str(), std::string(title).c_str(), completion, [](void* context, const char* path, bool failed) {
                 ZEngine::Helpers::Scope<FileDialogRequest> result(static_cast<FileDialogRequest*>(context));
                 if (failed)
+                {
                     result->Fail();
+                }
                 else
+                {
                     result->Complete(path ? path : "");
+                }
             });
         }
 #elif defined(_WIN32) || defined(__linux__)

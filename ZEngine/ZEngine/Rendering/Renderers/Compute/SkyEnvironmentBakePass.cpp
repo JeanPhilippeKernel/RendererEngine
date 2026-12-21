@@ -100,16 +100,24 @@ namespace ZEngine::Rendering::Renderers
         bool GetImage(Hardwares::VulkanDevice* device, Textures::TextureHandle texture_handle, Hardwares::ImageBuffer** out_image)
         {
             if (out_image)
+            {
                 *out_image = nullptr;
+            }
             if (!device || !texture_handle.Valid())
+            {
                 return false;
+            }
 
             auto* const texture = device->GlobalTextures.Access(texture_handle);
             auto* const image   = texture ? device->ImageBufferManager.Access(texture->BufferHandle) : nullptr;
             if (!image || image->GetHandle() == VK_NULL_HANDLE)
+            {
                 return false;
+            }
             if (out_image)
+            {
                 *out_image = image;
+            }
             return true;
         }
 
@@ -146,11 +154,15 @@ namespace ZEngine::Rendering::Renderers
         {
             const uint32_t mip_count = GetMipCount(device, texture_handle);
             if (!pass || mip_count == 0 || mip_count > kMaxSkyMipCount)
+            {
                 return false;
+            }
 
             VkImageSubresourceRange ranges[kMaxSkyMipCount] = {};
             for (uint32_t index = 0; index < kMaxSkyMipCount; ++index)
+            {
                 ranges[index] = MakeColorRange(index < mip_count ? index : mip_count - 1, 1);
+            }
             pass->SetStorageImageArray("Destinations", texture_handle, ranges, kMaxSkyMipCount);
             return true;
         }
@@ -159,7 +171,9 @@ namespace ZEngine::Rendering::Renderers
         {
             Hardwares::ImageBuffer* image = nullptr;
             if (!GetImage(device, texture_handle, &image))
+            {
                 return;
+            }
 
             VkImageMemoryBarrier2 transition   = {};
             transition.sType                   = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -186,7 +200,9 @@ namespace ZEngine::Rendering::Renderers
         {
             Hardwares::ImageBuffer* image = nullptr;
             if (!GetImage(device, texture_handle, &image))
+            {
                 return;
+            }
 
             VkImageMemoryBarrier2 barrier      = {};
             barrier.sType                      = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -226,7 +242,9 @@ namespace ZEngine::Rendering::Renderers
     {
         m_compute_pass = pass ? static_cast<RenderPasses::ComputePass*>(pass) : nullptr;
         if (m_compute_pass && device && UsesLinearClampSampler())
+        {
             m_compute_pass->SetSampler("LinearClampToEdgeSampler", device->GlobalLinearClampToEdgeSamplerImageInfo);
+        }
     }
 
     bool SkyEnvironmentBakePass::IsActive(Scenes::SkyEnvironmentBakeStage stage) const
@@ -258,14 +276,18 @@ namespace ZEngine::Rendering::Renderers
     void SkyAtmosphereTransmittancePass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsActive(Scenes::SkyEnvironmentBakeStage::AtmosphereTransmittance) || !m_compute_pass)
+        {
             return;
+        }
 
         const Scenes::SkyEnvironmentBakeRequest* bake   = m_environment->GetActiveBake();
         const Textures::TextureHandle            output = m_environment->GetActiveBakeAtmosphere().Transmittance;
         const uint32_t                           width  = GetWidth(device, output);
         const uint32_t                           height = GetHeight(device, output);
         if (!bake || width == 0 || height == 0)
+        {
             return;
+        }
 
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
         const AtmosphereStaticPushConstants push = MakeAtmosphereStaticPushConstants(bake->Config.Atmosphere);
@@ -301,13 +323,17 @@ namespace ZEngine::Rendering::Renderers
     void SkyAtmosphereMultiscatteringPass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsActive(Scenes::SkyEnvironmentBakeStage::AtmosphereMultiscattering) || !m_compute_pass)
+        {
             return;
+        }
 
         const Scenes::SkyEnvironmentBakeRequest* bake       = m_environment->GetActiveBake();
         const Textures::TextureHandle            output     = m_environment->GetActiveBakeAtmosphere().Multiscattering;
         const uint32_t                           resolution = GetWidth(device, output);
         if (!bake || resolution == 0)
+        {
             return;
+        }
 
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
         const AtmosphereStaticPushConstants push = MakeAtmosphereStaticPushConstants(bake->Config.Atmosphere);
@@ -355,13 +381,17 @@ namespace ZEngine::Rendering::Renderers
     void SkyAtmosphereSourceRadiancePass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsActive(Scenes::SkyEnvironmentBakeStage::AtmosphereSourceRadiance) || !m_compute_pass)
+        {
             return;
+        }
 
         const Scenes::SkyEnvironmentBakeRequest* bake       = m_environment->GetActiveBake();
         const Textures::TextureHandle            output     = m_environment->GetActiveBakeSource();
         const uint32_t                           resolution = GetWidth(device, output);
         if (!bake || resolution == 0)
+        {
             return;
+        }
 
         AtmosphereSourceRadiancePushConstants push        = {};
         push.StaticAtmosphere                             = MakeAtmosphereStaticPushConstants(bake->Config.Atmosphere);
@@ -412,9 +442,13 @@ namespace ZEngine::Rendering::Renderers
         const Textures::TextureHandle source = m_environment->GetActiveBakeSource();
         auto* const                   rrm    = m_environment && device && device->RRM ? static_cast<Rendering::RenderResourceManager*>(device->RRM) : nullptr;
         if (const auto* ticket = rrm ? rrm->FindStreamingUploadTicket(source) : nullptr)
+        {
             res_builder->ImportStreamingTexture(kSourceRadianceName, *ticket);
+        }
         else
+        {
             res_builder->ImportTexture(kSourceRadianceName, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
         // Synchronize the whole chain, but Prepare binds one storage view per
         // mip in the descriptor array. A whole-chain scalar view is invalid.
         res_builder->ReadWriteStorageImage(kSourceRadianceName, nullptr);
@@ -424,7 +458,9 @@ namespace ZEngine::Rendering::Renderers
     {
         SkyEnvironmentBakePass::Prepare(device, scene, res_inspector, pass);
         if (!m_compute_pass || !m_environment)
+        {
             return;
+        }
         m_compute_pass->SetTexture("SourceRadiance", m_environment->GetActiveBakeSource(), VK_IMAGE_LAYOUT_GENERAL);
         BindMipDestinations(m_compute_pass, device, m_environment->GetActiveBakeSource());
     }
@@ -432,12 +468,16 @@ namespace ZEngine::Rendering::Renderers
     void SkyEnvironmentMipGenerationPass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsActive(Scenes::SkyEnvironmentBakeStage::SourceMipChain) || !m_compute_pass)
+        {
             return;
+        }
 
         const Textures::TextureHandle source    = m_environment->GetActiveBakeSource();
         const uint32_t                mip_count = GetMipCount(device, source);
         if (mip_count == 0 || mip_count > kMaxSkyMipCount)
+        {
             return;
+        }
 
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
         for (uint32_t mip = 1; mip < mip_count; ++mip)
@@ -451,7 +491,9 @@ namespace ZEngine::Rendering::Renderers
         }
         MakeShaderReadable(device, command_buffer, source);
         if (const auto* bake = m_environment->GetActiveBake())
+        {
             m_environment->NotifyGpuBakeStageRecorded(bake->Revision, Scenes::SkyEnvironmentBakeStage::SourceMipChain);
+        }
     }
 
     cstring SkyEnvironmentDiffuseIrradiancePass::GetShaderName() const
@@ -481,13 +523,17 @@ namespace ZEngine::Rendering::Renderers
     void SkyEnvironmentDiffuseIrradiancePass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsActive(Scenes::SkyEnvironmentBakeStage::DiffuseIrradiance) || !m_compute_pass)
+        {
             return;
+        }
 
         const EnvironmentLightingBakeSettings& bake_settings = m_environment->GetActiveBakeLighting().BakeSettings;
         const Textures::TextureHandle          output        = m_environment->GetActiveBakeLighting().DiffuseIrradiance;
         const uint32_t                         resolution    = GetWidth(device, output);
         if (resolution == 0)
+        {
             return;
+        }
 
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
         const DiffuseIrradiancePushConstants push = {.Resolution = resolution, .SampleCount = bake_settings.DiffuseSampleCount, .FaceOffset = m_environment->GetActiveBakeFace()};
@@ -522,7 +568,9 @@ namespace ZEngine::Rendering::Renderers
     {
         SkyEnvironmentBakePass::Prepare(device, scene, res_inspector, pass);
         if (m_compute_pass && m_environment)
+        {
             BindMipDestinations(m_compute_pass, device, m_environment->GetActiveBakeLighting().SpecularEnvironment);
+        }
     }
 
     void SkyEnvironmentSpecularPrefilterPass::RegisterCompute(Hardwares::VulkanDevicePtr const /*device*/, const RenderGraphFrameContext& /*frame_context*/, RenderGraphResourceBuilderPtr const res_builder)
@@ -537,7 +585,9 @@ namespace ZEngine::Rendering::Renderers
     void SkyEnvironmentSpecularPrefilterPass::ExecuteCompute(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr /*scene*/, VkPipeline /*pipeline*/, VkPipelineLayout /*layout*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!IsActive(Scenes::SkyEnvironmentBakeStage::SpecularEnvironment) || !m_compute_pass)
+        {
             return;
+        }
 
         const EnvironmentLightingBakeSettings& bake_settings   = m_environment->GetActiveBakeLighting().BakeSettings;
         const Textures::TextureHandle          source          = m_environment->GetActiveBakeSource();
@@ -546,7 +596,9 @@ namespace ZEngine::Rendering::Renderers
         const uint32_t                         base_resolution = GetWidth(device, output);
         const uint32_t                         source_mips     = GetMipCount(device, source);
         if (mip_count == 0 || mip_count > kMaxSkyMipCount || base_resolution == 0 || source_mips == 0)
+        {
             return;
+        }
 
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
         for (uint32_t mip = 0; mip < mip_count; ++mip)

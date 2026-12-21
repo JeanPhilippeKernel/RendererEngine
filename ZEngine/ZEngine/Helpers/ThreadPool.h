@@ -26,7 +26,9 @@ namespace ZEngine::Helpers
         void operator()() const
         {
             if (Fn)
+            {
                 Fn(Context);
+            }
         }
     };
 
@@ -71,7 +73,9 @@ namespace ZEngine::Helpers
             m_active_workers.value.store(static_cast<uint32_t>(WorkerCount), std::memory_order_relaxed);
 
             for (size_t i = 0; i < WorkerCount; ++i)
+            {
                 std::thread(&ThreadPool::WorkerRun, this, i).detach();
+            }
         }
 
         ~ThreadPool()
@@ -118,7 +122,9 @@ namespace ZEngine::Helpers
 
             Worker& worker = m_workers[worker_index];
             if (!worker.queue.push({ctx, fn}))
+            {
                 return false;
+            }
             NotifyWorker(worker);
             return true;
         }
@@ -131,7 +137,9 @@ namespace ZEngine::Helpers
             m_init_fn.value.store(fn, std::memory_order_release); // release: ctx visible after fn
             m_init_generation.value.fetch_add(1, std::memory_order_release);
             for (size_t i = 0; i < WorkerCount; ++i)
+            {
                 NotifyWorker(m_workers[i]);
+            }
         }
 
         /// @brief Rejects new work, drains accepted tasks, and waits for workers.
@@ -141,9 +149,13 @@ namespace ZEngine::Helpers
             m_init_generation.value.fetch_add(1, std::memory_order_release);
             m_cancellation.value.store(true, std::memory_order_seq_cst);
             for (size_t i = 0; i < WorkerCount; ++i)
+            {
                 NotifyWorker(m_workers[i]);
+            }
             while (m_active_workers.value.load(std::memory_order_acquire) > 0)
+            {
                 std::this_thread::yield();
+            }
         }
 
     private:
@@ -221,10 +233,14 @@ namespace ZEngine::Helpers
             auto     run_init_if_new      = [&] {
                 uint32_t generation = m_init_generation.value.load(std::memory_order_acquire);
                 if (generation == last_init_generation)
+                {
                     return;
+                }
                 WorkerInitFn init = m_init_fn.value.load(std::memory_order_relaxed);
                 if (init)
+                {
                     init(m_init_ctx.value.load(std::memory_order_relaxed), idx);
+                }
                 last_init_generation = generation;
             };
 
@@ -283,7 +299,9 @@ namespace ZEngine::Helpers
         static void Initialize()
         {
             if (!Pool)
+            {
                 Pool = CreateScope<ThreadPool>(BackgroundWorkerCount() + 1);
+            }
         }
 
         static bool IsInitialized()

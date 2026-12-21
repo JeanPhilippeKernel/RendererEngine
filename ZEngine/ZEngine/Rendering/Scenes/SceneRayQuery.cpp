@@ -17,7 +17,9 @@ namespace
     {
         const float length = direction.magnitude();
         if (!std::isfinite(length) || length <= 0.00001f)
+        {
             return false;
+        }
 
         out_direction = direction / length;
         return true;
@@ -26,20 +28,26 @@ namespace
     bool IntersectSphere(const Vec3f& origin, const Vec3f& direction, const ZEngine::Rendering::Scenes::SceneRaycastBounds& bounds, float max_distance, float& out_distance)
     {
         if (!IsFinite(origin) || !IsFinite(direction) || !IsFinite(bounds.Center) || !std::isfinite(bounds.Radius) || bounds.Radius <= 0.0f)
+        {
             return false;
+        }
 
         const Vec3f offset       = origin - bounds.Center;
         const float projection   = dot(offset, direction);
         const float discriminant = projection * projection - (dot(offset, offset) - bounds.Radius * bounds.Radius);
         if (!std::isfinite(discriminant) || discriminant < 0.0f)
+        {
             return false;
+        }
 
         const float root          = std::sqrt(discriminant);
         const float near_distance = -projection - root;
         const float far_distance  = -projection + root;
         const float distance      = near_distance > 0.0f ? near_distance : far_distance;
         if (!std::isfinite(distance) || distance <= 0.0f || distance > max_distance)
+        {
             return false;
+        }
 
         out_distance = distance;
         return true;
@@ -67,11 +75,15 @@ namespace
         Vec3f local_center = {};
         float local_radius = 0.0f;
         if (!assets.TryGetMeshBounds(instance.MeshUUID, local_center, local_radius))
+        {
             return false;
+        }
 
         const auto bounds = ZEngine::Rendering::Scenes::TransformBounds(local_center, local_radius, instance.Transform, instance.Id);
         if (!IsFinite(bounds.Center) || !std::isfinite(bounds.Radius) || bounds.Radius <= 0.0f)
+        {
             return false;
+        }
 
         out_bounds = bounds;
         return true;
@@ -82,17 +94,23 @@ namespace
         const Vec3f offset   = candidate.Center - in_out_bounds.Center;
         const float distance = offset.magnitude();
         if (!std::isfinite(distance))
+        {
             return false;
+        }
 
         if (distance <= 0.00001f)
         {
             if (candidate.Radius > in_out_bounds.Radius)
+            {
                 in_out_bounds = candidate;
+            }
             return true;
         }
 
         if (distance + candidate.Radius <= in_out_bounds.Radius)
+        {
             return true;
+        }
         if (distance + in_out_bounds.Radius <= candidate.Radius)
         {
             in_out_bounds = candidate;
@@ -122,17 +140,23 @@ namespace ZEngine::Rendering::Scenes
         SceneRaycastHit result = {};
         result.Distance        = max_distance;
         if (!std::isfinite(max_distance) || max_distance <= 0.0f)
+        {
             return result;
+        }
 
         Vec3f normalized_direction = {};
         if (!NormalizeRayDirection(direction, normalized_direction))
+        {
             return result;
+        }
 
         for (size_t index = 0; index < bounds.size(); ++index)
         {
             float distance = 0.0f;
             if (!IntersectSphere(origin, normalized_direction, bounds[index], result.Distance, distance))
+            {
                 continue;
+            }
 
             result.Hit        = true;
             result.Distance   = distance;
@@ -146,21 +170,29 @@ namespace ZEngine::Rendering::Scenes
         SceneRaycastHit result = {};
         result.Distance        = max_distance;
         if (!std::isfinite(max_distance) || max_distance <= 0.0f)
+        {
             return result;
+        }
 
         auto* assets = Managers::AssetManager::Instance();
         if (!assets)
+        {
             return result;
+        }
 
         Vec3f normalized_direction = {};
         if (!NormalizeRayDirection(direction, normalized_direction))
+        {
             return result;
+        }
 
         while (true)
         {
             const uint64_t sequence_before = scene.m_seq.value.load(std::memory_order_acquire);
             if (sequence_before & 1u)
+            {
                 continue;
+            }
 
             const MeshInstance* const instances      = scene.Instances.data();
             const size_t              instance_count = scene.Instances.size();
@@ -171,11 +203,15 @@ namespace ZEngine::Rendering::Scenes
             {
                 SceneRaycastBounds bounds = {};
                 if (!TryBuildWorldBounds(instances[index], *assets, bounds))
+                {
                     continue;
+                }
 
                 float distance = 0.0f;
                 if (!IntersectSphere(origin, normalized_direction, bounds, closest.Distance, distance))
+                {
                     continue;
+                }
 
                 closest.Hit        = true;
                 closest.Distance   = distance;
@@ -185,7 +221,9 @@ namespace ZEngine::Rendering::Scenes
             std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t sequence_after = scene.m_seq.value.load(std::memory_order_acquire);
             if (sequence_before == sequence_after)
+            {
                 return closest;
+            }
         }
     }
 
@@ -193,13 +231,17 @@ namespace ZEngine::Rendering::Scenes
     {
         auto* assets = Managers::AssetManager::Instance();
         if (!assets || instance_id == 0u)
+        {
             return false;
+        }
 
         while (true)
         {
             const uint64_t sequence_before = scene.m_seq.value.load(std::memory_order_acquire);
             if (sequence_before & 1u)
+            {
                 continue;
+            }
 
             const MeshInstance* const instances      = scene.Instances.data();
             const size_t              instance_count = scene.Instances.size();
@@ -208,7 +250,9 @@ namespace ZEngine::Rendering::Scenes
             for (size_t index = 0; index < instance_count; ++index)
             {
                 if (instances[index].Id != instance_id)
+                {
                     continue;
+                }
 
                 instance = instances[index];
                 found    = true;
@@ -218,13 +262,19 @@ namespace ZEngine::Rendering::Scenes
             std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t sequence_after = scene.m_seq.value.load(std::memory_order_acquire);
             if (sequence_before != sequence_after)
+            {
                 continue;
+            }
             if (!found)
+            {
                 return false;
+            }
 
             SceneRaycastBounds bounds = {};
             if (!TryBuildWorldBounds(instance, *assets, bounds))
+            {
                 return false;
+            }
 
             out_bounds = bounds;
             return true;
@@ -235,13 +285,17 @@ namespace ZEngine::Rendering::Scenes
     {
         auto* assets = Managers::AssetManager::Instance();
         if (!assets)
+        {
             return false;
+        }
 
         while (true)
         {
             const uint64_t sequence_before = scene.m_seq.value.load(std::memory_order_acquire);
             if (sequence_before & 1u)
+            {
                 continue;
+            }
 
             const MeshInstance* const instances      = scene.Instances.data();
             const size_t              instance_count = scene.Instances.size();
@@ -252,7 +306,9 @@ namespace ZEngine::Rendering::Scenes
             {
                 SceneRaycastBounds bounds = {};
                 if (!TryBuildWorldBounds(instances[index], *assets, bounds))
+                {
                     continue;
+                }
 
                 if (!found)
                 {
@@ -269,9 +325,13 @@ namespace ZEngine::Rendering::Scenes
             std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t sequence_after = scene.m_seq.value.load(std::memory_order_acquire);
             if (sequence_before != sequence_after)
+            {
                 continue;
+            }
             if (!found || !valid)
+            {
                 return false;
+            }
 
             out_bounds = combined;
             return true;

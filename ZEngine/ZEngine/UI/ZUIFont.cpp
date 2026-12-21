@@ -60,18 +60,26 @@ namespace ZEngine::UI
     static uint8_t* LoadBytesFromVFS(const char* vfs_path, ArenaAllocator* temp_arena, uint64_t* out_size)
     {
         if (out_size)
+        {
             *out_size = 0;
+        }
         auto* engine = Engine::GetContext();
         auto* vfs    = engine ? engine->VFS : nullptr;
         if (!vfs || !vfs_path || !temp_arena)
+        {
             return nullptr;
+        }
         auto path_res = VFSPath::Parse(vfs_path);
         if (!path_res.Succeeded())
+        {
             return nullptr;
+        }
 
         auto file_res = vfs->Open(path_res.Value(), VFSOpenFlags::Read);
         if (!file_res.Succeeded())
+        {
             return nullptr;
+        }
 
         auto* file     = file_res.Value();
         auto  size_res = file->Size();
@@ -86,10 +94,14 @@ namespace ZEngine::UI
         const auto read = data ? file->ReadAll({data, sz}) : VFSResult<size_t>::Fail(VFSError::OutOfMemory);
         vfs->Close(file);
         if (read.Failed() || read.Value() != sz)
+        {
             return nullptr;
+        }
 
         if (out_size)
+        {
             *out_size = sz;
+        }
         return data;
     }
 
@@ -97,11 +109,15 @@ namespace ZEngine::UI
     {
         auto* font = ZPushStruct<ZUIFont>(arena);
         if (!font)
+        {
             return nullptr;
+        }
         new (font) ZUIFont{}; // In particular, FontScale must default to 1, not zero.
         font->Glyphs = ZPushArray<ZUIGlyph>(arena, glyph_count);
         if (!font->Glyphs)
+        {
             return nullptr;
+        }
         font->GlyphCount = glyph_count;
         return font;
     }
@@ -114,16 +130,24 @@ namespace ZEngine::UI
         constexpr int      kGlyphPad     = 1; // 1-px border so bilinear sampling never bleeds.
         const uint64_t     max_glyphs    = static_cast<uint64_t>(kFontVariants) * codepoint_count + icon_count + kZUIAssetIconCount;
         if (!persistent_arena || !temp_arena || !device || !codepoint_count || first_codepoint > std::numeric_limits<uint32_t>::max() - (codepoint_count - 1) || max_glyphs > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+        {
             return nullptr;
+        }
         for (float size : {size_small, size_body, size_header, size_tiny, size_large, size_heading, icon_size})
+        {
             if (!std::isfinite(size) || size < 0.f || size > static_cast<float>(kAtlasH - 2 * kGlyphPad))
+            {
                 return nullptr;
+            }
+        }
 
         // 1. Load TTF data
         uint64_t ttf_size = 0;
         uint8_t* ttf_data = LoadBytesFromVFS(vfs_path, temp_arena, &ttf_size);
         if (!ttf_data)
+        {
             return nullptr;
+        }
 
         uint64_t hdr_size     = ttf_size;
         uint8_t* hdr_ttf_data = ttf_data;
@@ -141,19 +165,27 @@ namespace ZEngine::UI
         // 2. Initialize FreeType
         FT_Library ft_lib = nullptr;
         if (FT_Init_FreeType(&ft_lib) != 0)
+        {
             return nullptr;
+        }
         const std::unique_ptr<std::remove_pointer_t<FT_Library>, decltype(&FT_Done_FreeType)> library(ft_lib, FT_Done_FreeType);
 
         FT_Face                                                                               ft_body   = nullptr;
         FT_Face                                                                               ft_header = nullptr;
         if (FT_New_Memory_Face(ft_lib, ttf_data, (FT_Long) ttf_size, 0, &ft_body) != 0)
+        {
             return nullptr;
+        }
         const std::unique_ptr<std::remove_pointer_t<FT_Face>, decltype(&FT_Done_Face)> body_face(ft_body, FT_Done_Face);
         if (hdr_ttf_data != ttf_data)
+        {
             FT_New_Memory_Face(ft_lib, hdr_ttf_data, (FT_Long) hdr_size, 0, &ft_header);
+        }
         const std::unique_ptr<std::remove_pointer_t<FT_Face>, decltype(&FT_Done_Face)> header_face(ft_header, FT_Done_Face);
         if (!ft_header)
+        {
             ft_header = ft_body;
+        }
 
         FT_Face ft_icon = nullptr;
         if (icon_vfs_path && icon_codepoints && icon_count > 0 && icon_size > 0.f)
@@ -161,7 +193,9 @@ namespace ZEngine::UI
             uint64_t icon_ttf_size = 0;
             uint8_t* icon_ttf      = LoadBytesFromVFS(icon_vfs_path, temp_arena, &icon_ttf_size);
             if (icon_ttf)
+            {
                 FT_New_Memory_Face(ft_lib, icon_ttf, (FT_Long) icon_ttf_size, 0, &ft_icon);
+            }
         }
         const std::unique_ptr<std::remove_pointer_t<FT_Face>, decltype(&FT_Done_Face)> icon_face(ft_icon, FT_Done_Face);
         const uint32_t                                                                 kIconGlyphs = ft_icon ? icon_count : 0;
@@ -176,9 +210,13 @@ namespace ZEngine::UI
             const auto* png      = LoadBytesFromVFS(asset_icons_vfs_path, temp_arena, &png_size);
             int         width = 0, height = 0, channels = 0;
             if (png && stbi_info_from_memory(png, static_cast<int>(png_size), &width, &height, &channels) && width == static_cast<int>(kZUIAssetIconPixels * kZUIAssetIconCount) && height == static_cast<int>(kZUIAssetIconPixels) && channels == STBI_grey)
+            {
                 asset_pixels.reset(stbi_load_from_memory(png, static_cast<int>(png_size), &width, &height, &channels, STBI_grey));
+            }
             if (!asset_pixels)
+            {
                 ZENGINE_CORE_ERROR("[ZUI] Could not load thumbnail artwork: {}", asset_icons_vfs_path);
+            }
         }
         const uint32_t kAssetGlyphs          = asset_pixels ? kZUIAssetIconCount : 0;
 
@@ -194,15 +232,21 @@ namespace ZEngine::UI
         const uint32_t kTotalGlyphs          = kAssetStart + kAssetGlyphs;
         stbrp_rect*    rects                 = ZPushArray<stbrp_rect>(temp_arena, kTotalGlyphs);
         if (!rects)
+        {
             return nullptr;
+        }
 
         // Pass A — measure
         for (int fi = 0; fi < kFontVariants; ++fi)
         {
             if (kSizes[fi] <= 0.f)
+            {
                 continue;
+            }
             if (FT_Set_Pixel_Sizes(kFaces[fi], 0, (FT_UInt) kSizes[fi]) != 0)
+            {
                 return nullptr;
+            }
             for (uint32_t gi = 0; gi < codepoint_count; ++gi)
             {
                 uint32_t ri       = (uint32_t) fi * codepoint_count + gi;
@@ -221,7 +265,9 @@ namespace ZEngine::UI
         if (ft_icon)
         {
             if (FT_Set_Pixel_Sizes(ft_icon, 0, (FT_UInt) icon_size) != 0)
+            {
                 return nullptr;
+            }
             for (uint32_t ii = 0; ii < kIconGlyphs; ++ii)
             {
                 uint32_t ri       = kFontVariants * codepoint_count + ii;
@@ -248,7 +294,9 @@ namespace ZEngine::UI
         stbrp_context pack_ctx   = {};
         stbrp_node*   pack_nodes = ZPushArray<stbrp_node>(temp_arena, kAtlasW);
         if (!pack_nodes)
+        {
             return nullptr;
+        }
         stbrp_init_target(&pack_ctx, (int) kAtlasW, (int) kAtlasH, pack_nodes, (int) kAtlasW);
         // Optional artwork must not displace text or toolbar glyphs.
         if (!stbrp_pack_rects(&pack_ctx, rects, (int) kAssetStart))
@@ -257,30 +305,42 @@ namespace ZEngine::UI
             return nullptr;
         }
         if (kAssetGlyphs && !stbrp_pack_rects(&pack_ctx, rects + kAssetStart, (int) kAssetGlyphs))
+        {
             ZENGINE_CORE_ERROR("[ZUI] Thumbnail artwork exceeds the shared atlas capacity; using toolbar glyphs where needed");
+        }
 
         // Pass B — render into atlas
         uint8_t* atlas_px = ZPushArray<uint8_t>(temp_arena, kAtlasW * kAtlasH);
         if (!atlas_px)
+        {
             return nullptr;
+        }
         // White texel at (0,0) — used by solid-color draws
         atlas_px[0] = 255u;
 
         for (int fi = 0; fi < kFontVariants; ++fi)
         {
             if (kSizes[fi] <= 0.f)
+            {
                 continue;
+            }
             if (FT_Set_Pixel_Sizes(kFaces[fi], 0, (FT_UInt) kSizes[fi]) != 0)
+            {
                 return nullptr;
+            }
             for (uint32_t gi = 0; gi < codepoint_count; ++gi)
             {
                 uint32_t ri = (uint32_t) fi * codepoint_count + gi;
                 if (!rects[ri].was_packed || rects[ri].w == 0)
+                {
                     continue;
+                }
 
                 FT_UInt glyph_idx = FT_Get_Char_Index(kFaces[fi], ZUIBakedCodepoint(first_codepoint + gi));
                 if (glyph_idx == 0 || FT_Load_Glyph(kFaces[fi], glyph_idx, FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT) != 0)
+                {
                     continue;
+                }
 
                 FT_Bitmap& bmp   = kFaces[fi]->glyph->bitmap;
                 int        dst_x = (int) rects[ri].x + kGlyphPad;
@@ -300,21 +360,31 @@ namespace ZEngine::UI
         if (ft_icon)
         {
             if (FT_Set_Pixel_Sizes(ft_icon, 0, (FT_UInt) icon_size) != 0)
+            {
                 return nullptr;
+            }
             for (uint32_t ii = 0; ii < kIconGlyphs; ++ii)
             {
                 uint32_t ri = kFontVariants * codepoint_count + ii;
                 if (!rects[ri].was_packed || rects[ri].w == 0)
+                {
                     continue;
+                }
                 FT_UInt glyph_idx = FT_Get_Char_Index(ft_icon, icon_codepoints[ii]);
                 if (glyph_idx == 0 || FT_Load_Glyph(ft_icon, glyph_idx, FT_LOAD_RENDER | FT_LOAD_NO_HINTING) != 0)
+                {
                     continue;
+                }
                 FT_Bitmap& bmp   = ft_icon->glyph->bitmap;
                 int        dst_x = (int) rects[ri].x + kGlyphPad;
                 int        dst_y = (int) rects[ri].y + kGlyphPad;
                 for (int row = 0; row < (int) bmp.rows; ++row)
+                {
                     for (int col = 0; col < (int) bmp.width; ++col)
+                    {
                         atlas_px[(dst_y + row) * (int) kAtlasW + (dst_x + col)] = bmp.buffer[row * abs(bmp.pitch) + col];
+                    }
+                }
             }
         }
 
@@ -322,7 +392,9 @@ namespace ZEngine::UI
         {
             const auto& rect = rects[kAssetStart + i];
             if (!rect.was_packed)
+            {
                 continue;
+            }
             for (uint32_t y = 0; y < kZUIAssetIconPixels; ++y)
             {
                 const size_t source      = static_cast<size_t>(y) * kZUIAssetIconCount * kZUIAssetIconPixels + i * kZUIAssetIconPixels;
@@ -335,7 +407,9 @@ namespace ZEngine::UI
         // 4. Expand single-channel → RGBA8 (white text, alpha-masked)
         uint8_t* rgba = ZPushArray<uint8_t>(temp_arena, kAtlasW * kAtlasH * 4);
         if (!rgba)
+        {
             return nullptr;
+        }
         for (uint32_t i = 0; i < kAtlasW * kAtlasH; ++i)
         {
             rgba[i * 4 + 0] = 255;
@@ -347,7 +421,9 @@ namespace ZEngine::UI
         // Build all CPU metadata before upload, so allocation failure cannot leak a GPU texture.
         ZUIFontAtlas* atlas = ZPushStruct<ZUIFontAtlas>(persistent_arena);
         if (!atlas)
+        {
             return nullptr;
+        }
         new (atlas) ZUIFontAtlas{};
         atlas->Width                   = kAtlasW;
         atlas->Height                  = kAtlasH;
@@ -362,13 +438,19 @@ namespace ZEngine::UI
         for (int fi = 0; fi < kFontVariants; ++fi)
         {
             if (kSizes[fi] <= 0.f)
+            {
                 continue;
+            }
             if (FT_Set_Pixel_Sizes(kFaces[fi], 0, (FT_UInt) kSizes[fi]) != 0)
+            {
                 return nullptr;
+            }
 
             ZUIFont* font = AllocateFont(persistent_arena, codepoint_count);
             if (!font)
+            {
                 return nullptr;
+            }
             font->FirstCodepoint = first_codepoint;
             font->FontSize       = kSizes[fi];
 
@@ -417,10 +499,14 @@ namespace ZEngine::UI
         if (ft_icon)
         {
             if (FT_Set_Pixel_Sizes(ft_icon, 0, (FT_UInt) icon_size) != 0)
+            {
                 return nullptr;
+            }
             ZUIFont* font = AllocateFont(persistent_arena, kIconGlyphs);
             if (!font)
+            {
                 return nullptr;
+            }
             font->FirstCodepoint = 0;
             font->FontSize       = icon_size;
             font->Ascent         = (float) (ft_icon->size->metrics.ascender >> 6);
@@ -460,14 +546,18 @@ namespace ZEngine::UI
         {
             auto* font = AllocateFont(persistent_arena, static_cast<uint32_t>(ZUIIcon::Count));
             if (!font)
+            {
                 return nullptr;
+            }
             font->FirstCodepoint = 0;
             font->FontSize = font->Ascent = font->LineHeight = static_cast<float>(kZUIAssetIconPixels);
             for (uint32_t i = 0; i < kAssetGlyphs; ++i)
             {
                 const auto& rect = rects[kAssetStart + i];
                 if (!rect.was_packed)
+                {
                     continue;
+                }
                 auto& glyph = font->Glyphs[static_cast<uint16_t>(kZUIAssetIcons[i])];
                 glyph.Width = glyph.Height = glyph.AdvanceX = static_cast<float>(kZUIAssetIconPixels);
                 glyph.OffsetY                               = -static_cast<float>(kZUIAssetIconPixels);
@@ -484,7 +574,9 @@ namespace ZEngine::UI
             auto* rrm     = static_cast<RenderResourceManager*>(device->RRM);
             atlas->Handle = rrm->UploadFontAtlas(rgba, kAtlasW, kAtlasH);
             if (!atlas->Handle.Valid())
+            {
                 return nullptr;
+            }
             device->RequestDescriptorUpdate(atlas->Handle);
         }
 

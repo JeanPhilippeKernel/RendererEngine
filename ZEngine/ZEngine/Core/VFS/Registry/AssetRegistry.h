@@ -313,7 +313,9 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] bool DenyLookup() const noexcept
         {
             if (!m_deny_lookup.load(std::memory_order_acquire))
+            {
                 return false;
+            }
             m_denied_lookups.fetch_add(1, std::memory_order_relaxed);
             return true;
         }

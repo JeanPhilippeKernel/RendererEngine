@@ -60,7 +60,9 @@ namespace ZEngine::Core::Containers
                 {
                     // Slot is free — claim it.
                     if (m_write.value.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
+                    {
                         break;
+                    }
                 }
                 else if (diff < 0)
                 {
@@ -78,7 +80,9 @@ namespace ZEngine::Core::Containers
         {
             Slot* slot = &m_slots[m_read & MASK];
             if (slot->seq.value.load(std::memory_order_acquire) != m_read + 1)
+            {
                 return false; // not published yet
+            }
             out = slot->data;
             slot->seq.value.store(m_read + N, std::memory_order_release); // free slot
             ++m_read;

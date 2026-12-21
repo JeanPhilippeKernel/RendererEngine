@@ -34,7 +34,9 @@ namespace Tetragrama::Helpers
 
         // Edge case: empty pattern
         if (m == 0)
+        {
             return true;
+        }
 
         Array<int> lps{};
         lps.init(arena, m, m); // longest prefix suffix table

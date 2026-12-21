@@ -136,6 +136,7 @@
             "binaryDir": "Result.Linux.x64.Debug",
             "generator": "Ninja",
             "cacheVariables": {
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_INSTALL_PREFIX": "Result.Linux.x64.Debug"
             }
         },

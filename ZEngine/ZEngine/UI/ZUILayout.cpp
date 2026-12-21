@@ -55,10 +55,12 @@ namespace ZEngine::UI
             ZUIBox* box         = dfs_stack[--stack_top];
             nodes[node_count++] = box;
             for (ZUIBox* c = box->LastChild; c; c = c->PrevSib)
+            {
                 if (stack_top < max)
                 {
                     dfs_stack[stack_top++] = c;
                 }
+            }
         }
 
         // HOT PATH — runs every frame, no heap allocation allowed.
@@ -82,7 +84,9 @@ namespace ZEngine::UI
                     {
                         float text_size[2] = {0.f, 0.f};
                         if (ctx->GetFont(box->FontSize) && box->Label.Ptr)
+                        {
                             ZUIMeasureText(ctx->GetFont(box->FontSize), box->Label.Ptr, box->Label.Len, text_size);
+                        }
                         // Include padding so text never clips its containing box
                         box->ComputedSize[axis] = text_size[axis] * ZUIBoxTextScale(box) + PadStart(box, axis) + PadEnd(box, axis);
                         break;
@@ -99,7 +103,9 @@ namespace ZEngine::UI
                             {
                                 bool floated = (axis == 0) ? !!(c->Flags & ZUI_FloatX) : !!(c->Flags & ZUI_FloatY);
                                 if (!floated)
+                                {
                                     accum += c->ComputedSize[axis];
+                                }
                             }
                             accum += GapTotal(box);
                         }
@@ -110,7 +116,9 @@ namespace ZEngine::UI
                             {
                                 bool floated = (axis == 0) ? !!(c->Flags & ZUI_FloatX) : !!(c->Flags & ZUI_FloatY);
                                 if (!floated && c->ComputedSize[axis] > mx)
+                                {
                                     mx = c->ComputedSize[axis];
+                                }
                             }
                             accum = mx + ps + pe;
                         }
@@ -172,9 +180,13 @@ namespace ZEngine::UI
                                     continue;
                                 }
                                 if (sib->Size[axis].Kind == ZUISizeKind::Fill)
+                                {
                                     ++fill_n;
+                                }
                                 else
+                                {
                                     non_fill += sib->ComputedSize[axis];
+                                }
                             }
                             float remaining         = parent->ComputedSize[axis] - ps - pe - non_fill - GapTotal(parent);
                             box->ComputedSize[axis] = (fill_n > 0) ? remaining / (float) fill_n : 0.f;
@@ -213,7 +225,9 @@ namespace ZEngine::UI
             {
                 bool floated = (axis == 0) ? !!(c->Flags & ZUI_FloatX) : !!(c->Flags & ZUI_FloatY);
                 if (!floated)
+                {
                     total += c->ComputedSize[axis];
+                }
             }
             total          += GapTotal(box);
 
@@ -350,7 +364,9 @@ namespace ZEngine::UI
                         {
                             bool pf = (axis == 0) ? !!(prev_flow->Flags & ZUI_FloatX) : !!(prev_flow->Flags & ZUI_FloatY);
                             if (!pf)
+                            {
                                 break;
+                            }
                             prev_flow = prev_flow->PrevSib;
                         }
                         if (prev_flow)
@@ -367,7 +383,9 @@ namespace ZEngine::UI
                             {
                                 ZUIPersistentState* ps_state = ZUIStateGetOrInsert(&ctx->StateStore, parent->Key);
                                 if (ps_state)
+                                {
                                     scroll = (axis == 1) ? ps_state->ScrollY : ps_state->ScrollX;
+                                }
                             }
                             box->ScreenMin[axis] = parent->ScreenMin[axis] + ps - scroll + parent->FlowOffset;
                         }
@@ -395,7 +413,9 @@ namespace ZEngine::UI
                 for (int axis = 0; axis < 2; ++axis)
                 {
                     if (box->ScreenMin[axis] + box->ComputedSize[axis] > screen[axis])
+                    {
                         box->ScreenMin[axis] -= box->ComputedSize[axis] + 24.f;
+                    }
                     box->ScreenMin[axis] = fmaxf(0.f, fminf(box->ScreenMin[axis], screen[axis] - box->ComputedSize[axis]));
                 }
             }
@@ -405,7 +425,9 @@ namespace ZEngine::UI
                 // publishing input bounds. No previous-frame size or extra pass.
                 const float screen[2] = {(float) ctx->ScreenW, (float) ctx->ScreenH};
                 for (int axis = 0; axis < 2; ++axis)
+                {
                     box->ScreenMin[axis] = fmaxf(0.f, fminf(box->ScreenMin[axis], screen[axis] - box->ComputedSize[axis]));
+                }
             }
             box->ScreenMax[0] = box->ScreenMin[0] + box->ComputedSize[0];
             box->ScreenMax[1] = box->ScreenMin[1] + box->ComputedSize[1];
@@ -443,22 +465,30 @@ namespace ZEngine::UI
             {
                 bool floated = (layout == 0) ? !!(c->Flags & ZUI_FloatX) : !!(c->Flags & ZUI_FloatY);
                 if (!floated)
+                {
                     content += c->ComputedSize[layout];
+                }
             }
             content          += GapTotal(box);
 
             float visible     = box->ComputedSize[layout] - PadStart(box, layout) - PadEnd(box, layout);
             float max_scroll  = content - visible;
             if (max_scroll < 0.f)
+            {
                 max_scroll = 0.f;
+            }
 
             ZUIPersistentState* ps = ZUIStateGetOrInsert(&ctx->StateStore, box->Key);
             if (ps)
             {
                 if (layout == (int) ZUIAxis::X)
+                {
                     ps->MaxScrollX = max_scroll;
+                }
                 else
+                {
                     ps->MaxScrollY = max_scroll;
+                }
             }
         }
     }

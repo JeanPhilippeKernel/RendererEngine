@@ -82,12 +82,18 @@ namespace ZEngine::UI
         ctx->PopupBuildDepth     = 0; // reset render depth; rebuilt during each BuildUI pass
         // Clear stale Box* pointers — boxes are re-created each frame in FrameArena
         for (uint32_t i = 0; i < ctx->PopupStackSize; i++)
+        {
             ctx->PopupStack[i].Box = nullptr;
+        }
         ctx->ModalBox = nullptr; // re-set each frame by whoever owns the active modal
         if (ctx->MousePressed[0] || ctx->MousePressed[1] || ctx->MousePressed[2])
+        {
             ctx->KeyboardFocus = false;
+        }
         else if (ctx->TabPressed || ctx->ShiftTabPressed || ctx->ArrowUpPressed || ctx->ArrowDownPressed || ctx->ArrowLeftPressed || ctx->ArrowRightPressed || ctx->EnterPressed || ctx->SpacePressed)
+        {
             ctx->KeyboardFocus = true;
+        }
         // TextInputLen, BackspacePressed, MousePressed/Released, ScrollDelta are NOT
         // cleared here — GLFW events fire before BeginFrame (in window->PollEvent) and
         // must survive until ZUIEndFrame runs the interaction pass and widget logic.
@@ -107,13 +113,21 @@ namespace ZEngine::UI
         // Relink in O(1) per overlay, without a tree scan or frame allocation.
         const auto raise_overlay = [&](ZUIBox* box) {
             if (!box || !ctx->Root || box->Parent != ctx->Root || ctx->Root->LastChild == box)
+            {
                 return;
+            }
             if (box->PrevSib)
+            {
                 box->PrevSib->NextSib = box->NextSib;
+            }
             else
+            {
                 ctx->Root->FirstChild = box->NextSib;
+            }
             if (box->NextSib)
+            {
                 box->NextSib->PrevSib = box->PrevSib;
+            }
             box->PrevSib                  = ctx->Root->LastChild;
             box->NextSib                  = nullptr;
             ctx->Root->LastChild->NextSib = box;
@@ -123,16 +137,20 @@ namespace ZEngine::UI
         // A hidden/removed owner no longer builds its popup. Drop its stale
         // entry before input gating, or an invisible popup captures all input.
         for (uint32_t i = 0; i < ctx->PopupStackSize; ++i)
+        {
             if (!ctx->PopupStack[i].Box)
             {
                 ctx->PopupStackSize = i;
                 break;
             }
+        }
 
         // Shallow menus precede their submenus; non-interactive drag ghosts and
         // tooltips remain above every popup, regardless of when they were built.
         for (uint32_t i = 0; i < ctx->PopupStackSize; ++i)
+        {
             raise_overlay(ctx->PopupStack[i].Box);
+        }
         raise_overlay(ctx->ForegroundRoot);
 
         ZUILayoutSolve(ctx);
@@ -187,20 +205,32 @@ namespace ZEngine::UI
                 if (fire)
                 {
                     if (ctx->ArrowLeftHeld)
+                    {
                         ctx->ArrowLeftPressed = true;
+                    }
                     if (ctx->ArrowRightHeld)
+                    {
                         ctx->ArrowRightPressed = true;
+                    }
                     if (ctx->ArrowUpHeld)
+                    {
                         ctx->ArrowUpPressed = true;
+                    }
                     if (ctx->ArrowDownHeld)
+                    {
                         ctx->ArrowDownPressed = true;
+                    }
                     if (ctx->DeleteHeld)
+                    {
                         ctx->DeletePressed = true;
+                    }
                 }
             }
         }
         if (!any_arrow)
+        {
             ctx->ArrowRepeatTimer = 0.f;
+        }
 
         // Dismiss overlays before resolving focus. Tab stays inside the open
         // menu/modal; Enter activates controls without dropping their focus.
@@ -221,7 +251,9 @@ namespace ZEngine::UI
         // Text editing still commits/deactivates on Enter (rename callers rely
         // on focus leaving), while ordinary buttons keep their keyboard focus.
         if (ctx->EnterPressed && ctx->TextInputActive && !ctx->PopupStackSize)
+        {
             ctx->FocusKey = 0;
+        }
         ZUIFocusPass(ctx);
         if (ctx->TextCompositionKey && (ctx->TextCompositionKey != ctx->FocusKey || ctx->TextCompositionKey != ctx->TextFieldKey))
         {
@@ -324,11 +356,17 @@ namespace ZEngine::UI
         {
             box->Flags = ZUIBoxFlags((box->Flags | ZUI_Disabled) & ~ZUI_Clickable);
             if (ctx->FocusKey == box->Key)
+            {
                 ctx->FocusKey = 0;
+            }
             if (ctx->ActiveKey == box->Key)
+            {
                 ctx->ActiveKey = 0;
+            }
             if (ctx->HotKey == box->Key)
+            {
                 ctx->HotKey = 0;
+            }
         }
 
         // link into tree
@@ -393,25 +431,35 @@ namespace ZEngine::UI
     bool ZUIStateEraseTransient(ZUIPersistentStore* store, uint64_t key)
     {
         if (!store || !store->Slots || !store->Capacity || !key)
+        {
             return false;
+        }
         const uint32_t mask = store->Capacity - 1;
         uint32_t       hole = static_cast<uint32_t>(key) & mask;
         for (uint32_t probes = 0; probes < store->Capacity; ++probes, hole = (hole + 1) & mask)
         {
             auto& slot = store->Slots[hole];
             if (!slot.Key)
+            {
                 return false;
+            }
             if (slot.Key != key)
+            {
                 continue;
+            }
             if (slot.State.ColorState || slot.State.FloatInputState)
+            {
                 return false;
+            }
             // Keep every displaced key reachable from its home bucket, including
             // a collision cluster that wraps across the end of the table.
             for (uint32_t scan = (hole + 1) & mask, moved = 0; moved < store->Capacity - 1; scan = (scan + 1) & mask, ++moved)
             {
                 const auto& candidate = store->Slots[scan];
                 if (!candidate.Key)
+                {
                     break;
+                }
                 const uint32_t home = static_cast<uint32_t>(candidate.Key) & mask;
                 if (((hole - home) & mask) < ((scan - home) & mask))
                 {
@@ -565,7 +613,9 @@ namespace ZEngine::UI
         ZENGINE_VALIDATE_ASSERT(ctx->StyleStackDepth < 64, "ZUIStyle push/pop stack overflow");
         float* ptr = StyleVarToPtr(&ctx->Style, var);
         if (!ptr)
+        {
             return;
+        }
         ctx->StyleStack[ctx->StyleStackDepth++] = {var, *ptr};
         *ptr                                    = val;
         ZUIStyleUpdate(&ctx->Style); // recompute derived fields if FramePadding changed
@@ -575,11 +625,15 @@ namespace ZEngine::UI
     {
         ZENGINE_VALIDATE_ASSERT(ctx->StyleStackDepth > 0, "ZUIStyle pop with empty stack");
         if (ctx->StyleStackDepth == 0)
+        {
             return;
+        }
         const auto& entry = ctx->StyleStack[--ctx->StyleStackDepth];
         float*      ptr   = StyleVarToPtr(&ctx->Style, entry.Id);
         if (ptr)
+        {
             *ptr = entry.Old;
+        }
         ZUIStyleUpdate(&ctx->Style);
     }
 

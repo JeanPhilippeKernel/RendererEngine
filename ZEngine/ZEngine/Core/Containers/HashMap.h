@@ -63,9 +63,13 @@ namespace ZEngine::Core::Containers
         value_type operator*() const
         {
             if constexpr (IsConst)
+            {
                 return {m_entries[m_index].key, m_entries[m_index].value};
+            }
             else
+            {
                 return {m_entries[m_index].key, const_cast<V&>(m_entries[m_index].value)};
+            }
         }
 
         pointer operator->() const
@@ -101,7 +105,9 @@ namespace ZEngine::Core::Containers
             m_capacity_mask = cap - 1;
             m_entries.init(m_allocator, cap, cap);
             for (size_type i = 0; i < cap; ++i)
+            {
                 m_entries[i] = Entry{};
+            }
             m_size = 0;
             m_head = size_type(-1);
             m_tail = size_type(-1);
@@ -236,7 +242,9 @@ namespace ZEngine::Core::Containers
         {
             size_type cap = capacity();
             for (size_type i = 0; i < cap; ++i)
+            {
                 m_entries[i] = Entry{};
+            }
             m_size = 0;
             m_head = size_type(-1);
             m_tail = size_type(-1);
@@ -245,14 +253,18 @@ namespace ZEngine::Core::Containers
         void sort_keys()
         {
             if (m_size < 2)
+            {
                 return;
+            }
 
             auto             scratch = ZGetScratch(m_allocator);
             Array<size_type> indices;
             indices.init(scratch.Arena, m_size);
 
             for (size_type cur = m_head; cur != npos; cur = m_entries[cur].next)
+            {
                 indices.push(cur);
+            }
 
             std::sort(indices.data(), indices.data() + indices.size(), [this](size_type a, size_type b) { return key_less(m_entries[a].key, m_entries[b].key); });
 
@@ -286,7 +298,9 @@ namespace ZEngine::Core::Containers
         {
             size_type new_cap = next_pow2(new_count);
             if (new_cap > capacity())
+            {
                 rehash(new_cap);
+            }
         }
 
         iterator begin()
@@ -320,7 +334,9 @@ namespace ZEngine::Core::Containers
         static size_type           next_pow2(size_type n)
         {
             if (n == 0)
+            {
                 return 1;
+            }
             --n;
             n |= n >> 1;
             n |= n >> 2;
@@ -328,46 +344,66 @@ namespace ZEngine::Core::Containers
             n |= n >> 8;
             n |= n >> 16;
             if constexpr (sizeof(size_type) > 4)
+            {
                 n |= n >> 32;
+            }
             return n + 1;
         }
 
         bool key_equals(const K& a, const K& b) const
         {
             if constexpr (std::is_same_v<K, const char*>)
+            {
                 return Helpers::secure_strcmp(a, b) == 0;
+            }
             else
+            {
                 return a == b;
+            }
         }
 
         bool key_less(const K& a, const K& b) const
         {
             if constexpr (std::is_same_v<K, const char*>)
+            {
                 return Helpers::secure_strcmp(a, b) < 0;
+            }
             else
+            {
                 return a < b;
+            }
         }
 
         size_type hash_of(const K& key) const
         {
             if constexpr (std::is_same_v<K, const char*>)
+            {
                 return rapidhash(key, Helpers::secure_strlen(key));
+            }
             else
+            {
                 return rapidhash(&key, sizeof(K));
+            }
         }
 
         size_type probe_find(const K& key) const
         {
             if (m_entries.empty())
+            {
                 return npos;
+            }
             size_type idx = hash_of(key) & m_capacity_mask;
             for (size_type i = 0; i <= m_capacity_mask; ++i)
             {
                 const Entry& e = m_entries[idx];
                 if (e.state == EntryState::Empty)
+                {
                     return npos;
+                }
                 if (e.state == EntryState::Occupied && key_equals(e.key, key))
+                {
                     return idx;
+                }
                 idx = (idx + 1) & m_capacity_mask;
             }
             return npos;
@@ -382,15 +418,23 @@ namespace ZEngine::Core::Containers
             {
                 Entry& e = m_entries[idx];
                 if (e.state == EntryState::Occupied && key_equals(e.key, key))
+                {
                     return idx;
+                }
                 if (e.state == EntryState::Empty)
+                {
                     return tombstone != npos ? tombstone : idx;
+                }
                 if (e.state == EntryState::Deleted && tombstone == npos)
+                {
                     tombstone = idx;
+                }
                 idx = (idx + 1) & m_capacity_mask;
             }
             if (tombstone != npos)
+            {
                 return tombstone;
+            }
             ZENGINE_VALIDATE_ASSERT(false, "HashMap: table full — pre-size with init(arena, 2*count)")
             return npos;
         }
@@ -398,7 +442,9 @@ namespace ZEngine::Core::Containers
         void guard_load()
         {
             if (m_entries.empty())
+            {
                 return;
+            }
             ZENGINE_VALIDATE_ASSERT(static_cast<float>(m_size + 1) / static_cast<float>(capacity()) <= 0.75f, "HashMap: load > 75% — call reserve() or increase init() capacity")
         }
 
@@ -407,9 +453,13 @@ namespace ZEngine::Core::Containers
             m_entries[idx].prev = m_tail;
             m_entries[idx].next = npos;
             if (m_tail != npos)
+            {
                 m_entries[m_tail].next = idx;
+            }
             else
+            {
                 m_head = idx;
+            }
             m_tail = idx;
         }
 
@@ -417,13 +467,21 @@ namespace ZEngine::Core::Containers
         {
             auto& e = m_entries[idx];
             if (e.prev != npos)
+            {
                 m_entries[e.prev].next = e.next;
+            }
             else
+            {
                 m_head = e.next;
+            }
             if (e.next != npos)
+            {
                 m_entries[e.next].prev = e.prev;
+            }
             else
+            {
                 m_tail = e.prev;
+            }
             e.prev = npos;
             e.next = npos;
         }
@@ -436,7 +494,9 @@ namespace ZEngine::Core::Containers
             m_capacity_mask       = new_cap - 1;
             m_entries.init(m_allocator, new_cap, new_cap);
             for (size_type i = 0; i < new_cap; ++i)
+            {
                 m_entries[i] = Entry{};
+            }
             m_size = 0;
             m_head = npos;
             m_tail = npos;

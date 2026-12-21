@@ -67,7 +67,9 @@ static int RunRuntime(int argc, char* argv[])
     auto* app = ZPushStructCtor<StandaloneRuntimeApplication>(&memory.BootstrapArena);
     app->Configure(package, *scene_id, camera_id.value_or(uuids::uuid{}), exit_after_frame, expected_draws);
     if (audit_source)
+    {
         app->EnableSourceIndependenceAudit();
+    }
     app->Initialize(&memory);
     app->Run();
     const bool frame_recorded = !exit_after_frame || app->FrameRecorded();

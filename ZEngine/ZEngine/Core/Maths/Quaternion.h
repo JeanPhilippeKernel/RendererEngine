@@ -269,9 +269,13 @@ namespace ZEngine::Core::Maths
     inline Quaternion<T> lerp(const Quaternion<T>& a, const Quaternion<T>& b, T t)
     {
         if (t <= 0)
+        {
             return a.normalize();
+        }
         else if (t >= 1)
+        {
             return b.normalize();
+        }
         return lerpUnclamped(a, b, t);
     }
 
@@ -306,9 +310,13 @@ namespace ZEngine::Core::Maths
     inline Quaternion<T> slerp(const Quaternion<T>& a, const Quaternion<T>& b, T t)
     {
         if (t <= 0.0)
+        {
             return a.normalize();
+        }
         else if (t >= 1.0)
+        {
             return b.normalize();
+        }
         return slerpUnclamped(a, b, t);
     }
 

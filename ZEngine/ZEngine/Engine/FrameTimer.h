@@ -18,7 +18,9 @@ namespace ZEngine::Timing
         {
             m_last = std::chrono::high_resolution_clock::now();
             for (int i = 0; i < kSmoothingSamples; ++i)
+            {
                 m_samples[i] = 1.0f / 60.0f;
+            }
         }
 
         // Call at the beginning of each frame iteration.
@@ -41,7 +43,9 @@ namespace ZEngine::Timing
             m_sample_index            = (m_sample_index + 1) % kSmoothingSamples;
             float sum                 = 0.f;
             for (int i = 0; i < kSmoothingSamples; ++i)
+            {
                 sum += m_samples[i];
+            }
             m_smoothed_dt = sum / static_cast<float>(kSmoothingSamples);
 
             return raw_dt;

@@ -7,7 +7,9 @@ namespace ZEngine::Rendering::Scenes
     {
         auto canonical = settings;
         if (!ECS::CanonicalizeSceneGridSettings(canonical))
+        {
             return false;
+        }
         SceneGridRenderSnapshot value = {};
         value.Origin                  = {canonical.Origin.x, canonical.Origin.y, canonical.Origin.z};
         value.Orientation             = canonical.Orientation;
@@ -51,7 +53,9 @@ namespace ZEngine::Rendering::Scenes
             value.VColor[i]     = snapshot.ColorVAxis[i];
         }
         if (!ECS::CanonicalizeSceneGridSettings(value))
+        {
             return false;
+        }
         output = value;
         return true;
     }

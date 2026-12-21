@@ -112,7 +112,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             for (uint32_t i = 0; i < EntriesPerBucket; ++i)
             {
                 if (bucket[i].Occupied && bucket[i].Identity == key)
+                {
                     return &bucket[i].Data;
+                }
             }
             return nullptr;
         }
@@ -123,7 +125,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             for (uint32_t i = 0; i < EntriesPerBucket; ++i)
             {
                 if (bucket[i].Occupied && bucket[i].Identity == key)
+                {
                     return &bucket[i].Data;
+                }
             }
             return nullptr;
         }
@@ -169,7 +173,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 {
                     Entry& entry = m_buckets[bucket_index][entry_index];
                     if (entry.Occupied)
+                    {
                         visitor(context, entry.Data);
+                    }
                 }
             }
         }
@@ -184,7 +190,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 {
                     const Entry& entry = m_buckets[bucket_index][entry_index];
                     if (entry.Occupied)
+                    {
                         visitor(context, entry.Data);
+                    }
                 }
             }
         }
@@ -199,7 +207,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
                 {
                     Entry& entry = m_buckets[bucket_index][entry_index];
                     if (entry.Occupied && predicate(context, entry.Identity, entry.Data))
+                    {
                         entry = {};
+                    }
                 }
             }
         }
@@ -225,7 +235,9 @@ namespace ZEngine::Rendering::Renderers::Pipelines
             for (uint32_t bucket_index = 0; bucket_index < BucketCount; ++bucket_index)
             {
                 for (uint32_t entry_index = 0; entry_index < EntriesPerBucket; ++entry_index)
+                {
                     m_buckets[bucket_index][entry_index] = {};
+                }
             }
         }
 

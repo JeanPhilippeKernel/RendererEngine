@@ -1096,7 +1096,9 @@ namespace Tetragrama
         // Cancel before suspending: rollback must still have an editable owner.
         Cancel();
         if (m_hierarchy_pending)
+        {
             SynchronizeHierarchy();
+        }
         DiscardRequests();
         m_suspended_scene      = m_scene;
         m_suspended_epoch      = m_epoch;

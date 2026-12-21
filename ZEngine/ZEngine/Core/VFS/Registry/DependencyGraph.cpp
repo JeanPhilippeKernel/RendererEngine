@@ -10,25 +10,37 @@ namespace ZEngine::Core::VFS
     bool AdjacencyList::Contains(const uuids::uuid& uuid) const
     {
         for (uint32_t i = 0; i < InlineCount; ++i)
+        {
             if (InlineStorage[i] == uuid)
+            {
                 return true;
+            }
+        }
         for (size_t i = 0; i < Overflow.size(); ++i)
+        {
             if (Overflow[i] == uuid)
+            {
                 return true;
+            }
+        }
         return false;
     }
 
     bool AdjacencyList::Append(const uuids::uuid& uuid, Core::Memory::ArenaAllocator* arena)
     {
         if (Contains(uuid))
+        {
             return false;
+        }
         if (InlineCount < DEP_INLINE_CAPACITY)
         {
             InlineStorage[InlineCount++] = uuid;
             return true;
         }
         if (Overflow.m_allocator == nullptr)
+        {
             Overflow.init(arena, DEP_INLINE_CAPACITY);
+        }
         Overflow.push(uuid);
         return true;
     }
@@ -89,7 +101,9 @@ namespace ZEngine::Core::VFS
             fwd = m_forward.find(dependent);
         }
         if (!fwd->Append(dependency, m_arena))
+        {
             return false;
+        }
 
         AdjacencyList* rev = m_reverse.find(dependency);
         if (!rev)
@@ -109,11 +123,15 @@ namespace ZEngine::Core::VFS
 
         AdjacencyList*   fwd = m_forward.find(dependent);
         if (!fwd || !fwd->Erase(dependency))
+        {
             return false;
+        }
 
         AdjacencyList* rev = m_reverse.find(dependency);
         if (rev)
+        {
             rev->Erase(dependent);
+        }
 
         --m_edges;
         return true;
@@ -132,7 +150,9 @@ namespace ZEngine::Core::VFS
             {
                 AdjacencyList* rev = m_reverse.find((*fwd)[i]);
                 if (rev)
+                {
                     rev->Erase(uuid);
+                }
                 --m_edges;
             }
             m_forward.remove(uuid);
@@ -147,7 +167,9 @@ namespace ZEngine::Core::VFS
             {
                 AdjacencyList* fwd2 = m_forward.find((*rev)[i]);
                 if (fwd2)
+                {
                     fwd2->Erase(uuid);
+                }
                 --m_edges;
             }
             m_reverse.remove(uuid);
@@ -159,9 +181,13 @@ namespace ZEngine::Core::VFS
         std::shared_lock     lock(m_mutex);
         const AdjacencyList* fwd = m_forward.find(uuid);
         if (!fwd)
+        {
             return;
+        }
         for (uint32_t i = 0; i < fwd->Count(); ++i)
+        {
             out.push((*fwd)[i]);
+        }
     }
 
     void DependencyGraph::CopyDependents(const uuids::uuid& uuid, Core::Containers::Array<uuids::uuid>& out) const
@@ -169,9 +195,13 @@ namespace ZEngine::Core::VFS
         std::shared_lock     lock(m_mutex);
         const AdjacencyList* rev = m_reverse.find(uuid);
         if (!rev)
+        {
             return;
+        }
         for (uint32_t i = 0; i < rev->Count(); ++i)
+        {
             out.push((*rev)[i]);
+        }
     }
 
     bool DependencyGraph::HasEdge(const uuids::uuid& dependent, const uuids::uuid& dependency) const
@@ -196,7 +226,9 @@ namespace ZEngine::Core::VFS
             for (uint32_t i = 0; i < visited_cap; ++i)
             {
                 if (visited[i].is_nil())
+                {
                     continue;
+                }
                 uint64_t h = UUIDHasher{}(visited[i]) % new_cap;
                 for (uint32_t p = 0; p < new_cap; ++p)
                 {
@@ -218,16 +250,22 @@ namespace ZEngine::Core::VFS
             {
                 uint64_t slot = (h + p) % visited_cap;
                 if (visited[slot].is_nil())
+                {
                     return false;
+                }
                 if (visited[slot] == id)
+                {
                     return true;
+                }
             }
             return false;
         };
 
         auto visited_insert = [&](const uuids::uuid& id) {
             if (visited_count >= visited_cap * 2 / 3)
+            {
                 visited_rehash();
+            }
             uint64_t h = UUIDHasher{}(id) % visited_cap;
             for (uint32_t p = 0; p < visited_cap; ++p)
             {
@@ -257,7 +295,9 @@ namespace ZEngine::Core::VFS
 
             const AdjacencyList* rev = m_reverse.find(current);
             if (!rev)
+            {
                 continue;
+            }
 
             for (uint32_t i = 0; i < rev->Count(); ++i)
             {

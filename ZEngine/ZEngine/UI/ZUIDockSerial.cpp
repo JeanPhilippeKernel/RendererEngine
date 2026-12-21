@@ -16,9 +16,15 @@ namespace ZEngine::UI
     static bool               ViewIsAssigned(const ZUIPanelManager* manager, const ZUIPanelView* view)
     {
         for (uint32_t pi = 0; pi < manager->PanelCount; ++pi)
+        {
             for (uint32_t vi = 0; vi < manager->Panels[pi].ViewCount; ++vi)
+            {
                 if (manager->Panels[pi].Views[vi] == view)
+                {
                     return true;
+                }
+            }
+        }
         return false;
     }
 
@@ -37,7 +43,9 @@ namespace ZEngine::UI
         int my_id      = (int) (*count)++;
         records[my_id] = {node, parent_id};
         for (ZUIDockNode* c = node->First; c; c = c->Next)
+        {
             CollectNodes(c, my_id, records, count);
+        }
     }
 
     // ZUIDockSave  (v4 format — adds per-view Visible; incompatible with v3)
@@ -75,13 +83,19 @@ namespace ZEngine::UI
                 {
                     float sib_sum = 0.f;
                     for (ZUIDockNode* s = n->Parent->First; s; s = s->Next)
+                    {
                         sib_sum += s->SizePx;
+                    }
                     if (sib_sum > 1e-6f)
+                    {
                         save_pct = n->SizePx / sib_sum;
+                    }
                 }
                 fprintf(f, "node %u %d %d %d %f", i, records[i].ParentId, is_leaf ? 1 : 0, (n->SplitAxis == ZUIAxis::X) ? 0 : 1, (double) save_pct);
                 if (is_leaf)
+                {
                     fprintf(f, " %016llx %d %d", (unsigned long long) n->ContentKey, n->IsCentral ? 1 : 0, n->AutoHideTabBar ? 1 : 0);
+                }
                 fprintf(f, "\n");
             }
         }
@@ -195,7 +209,9 @@ namespace ZEngine::UI
                 {
                     p.key = (uint64_t) k;
                     if (p.view_count > kMaxTabsPerPanel)
+                    {
                         p.view_count = kMaxTabsPerPanel;
+                    }
                     pending_panel  = (int) panel_count;
                     panel_view_idx = 0;
                     ++panel_count;
@@ -217,7 +233,9 @@ namespace ZEngine::UI
                     }
                     // Reject overlong titles rather than silently matching a different view.
                     if (ZEngine::Helpers::secure_strlen(title) < sizeof(panel_views[0][0]))
+                    {
                         ZEngine::Helpers::secure_memcpy(panel_views[pending_panel][panel_view_idx], sizeof(panel_views[pending_panel][panel_view_idx]), title, ZEngine::Helpers::secure_strlen(title) + 1);
+                    }
                     panel_view_vis[pending_panel][panel_view_idx] = vis;
                     ++panel_view_idx;
                 }
@@ -323,7 +341,9 @@ namespace ZEngine::UI
         {
             snapshots[i].Count = manager->Panels[i].ViewCount;
             for (uint32_t v = 0; v < manager->Panels[i].ViewCount; ++v)
+            {
                 snapshots[i].Views[v] = manager->Panels[i].Views[v];
+            }
             manager->Panels[i].ViewCount = 0;
             // Reserve the default panel slots while recreating saved drag slots.
             // AddPanel otherwise reuses hidden empty slots before their records load.
@@ -338,7 +358,9 @@ namespace ZEngine::UI
             // them directly; a shared view (Console/Importer) need not have a
             // default panel whose key is the hash of its title.
             if (!p && lp.view_count)
+            {
                 p = manager->AddPanel(lp.key);
+            }
             if (!p)
             {
                 continue;
@@ -364,7 +386,9 @@ namespace ZEngine::UI
             }
 
             if (p->ActiveTab >= p->ViewCount && p->ViewCount > 0)
+            {
                 p->ActiveTab = p->ViewCount - 1;
+            }
         }
 
         // Preserve registered views omitted by older/partial layouts, including
@@ -380,11 +404,15 @@ namespace ZEngine::UI
                 {
                     p->Views[p->ViewCount++] = view;
                     if (!restored_panels[i])
+                    {
                         p->Hidden = false;
+                    }
                 }
             }
             if (!p->ViewCount)
+            {
                 p->Hidden = true;
+            }
         }
 
         // Collapse orphaned leaves — leaves whose ContentKey has NO registered panel at all.
@@ -398,7 +426,9 @@ namespace ZEngine::UI
             ZUIDockNode* stk[kMaxSerialNodes]         = {};
             uint32_t     stk_top                      = 0;
             if (manager->DockTree->Root)
+            {
                 stk[stk_top++] = manager->DockTree->Root;
+            }
             while (stk_top > 0 && orphan_count < kMaxSerialNodes)
             {
                 ZUIDockNode* n = stk[--stk_top];
@@ -406,18 +436,26 @@ namespace ZEngine::UI
                 {
                     // Leaf — orphaned only when NO panel is registered with this key.
                     if (!manager->FindPanel(n->ContentKey))
+                    {
                         orphan_keys[orphan_count++] = n->ContentKey;
+                    }
                 }
                 for (ZUIDockNode* c = n->First; c; c = c->Next)
+                {
                     if (stk_top < kMaxSerialNodes)
+                    {
                         stk[stk_top++] = c;
+                    }
+                }
             }
 
             for (uint32_t i = 0; i < orphan_count; ++i)
             {
                 ZUIDockNode* leaf = ZUIDockFindLeaf(manager->DockTree, orphan_keys[i]);
                 if (leaf)
+                {
                     ZUIDockCollapseLeaf(manager->DockTree, leaf);
+                }
             }
         }
 
@@ -441,7 +479,9 @@ namespace ZEngine::UI
                 ZUIDockNode* s[kMaxSerialNodes] = {};
                 uint32_t     st                 = 0;
                 if (manager->DockTree->Root)
+                {
                     s[st++] = manager->DockTree->Root;
+                }
                 while (st > 0 && !tgt)
                 {
                     ZUIDockNode* n = s[--st];
@@ -451,8 +491,12 @@ namespace ZEngine::UI
                         break;
                     } // leaf or empty root
                     for (ZUIDockNode* c = n->First; c; c = c->Next)
+                    {
                         if (st < kMaxSerialNodes)
+                        {
                             s[st++] = c;
+                        }
+                    }
                 }
             }
             if (!tgt)
@@ -461,9 +505,13 @@ namespace ZEngine::UI
             } // no tree
 
             if (!manager->FindPanel(tgt->ContentKey))
+            {
                 ZUIDockSetLeafKey(manager->DockTree, tgt, p->DockKey); // claim orphaned leaf
+            }
             else
+            {
                 ZUIDockSplitH(manager->DockTree, tgt, 0.5f, tgt->ContentKey, p->DockKey);
+            }
         }
 
         // If all views of a panel are invisible (restored from .ini), treat as hidden.
@@ -471,16 +519,22 @@ namespace ZEngine::UI
         {
             ZUIPanel* p = &manager->Panels[i];
             if (p->Hidden || p->ViewCount == 0)
+            {
                 continue;
+            }
             bool any_visible = false;
             for (uint32_t vi = 0; vi < p->ViewCount; ++vi)
+            {
                 if (p->Views[vi] && p->Views[vi]->Visible)
                 {
                     any_visible = true;
                     break;
                 }
+            }
             if (!any_visible)
+            {
                 p->Hidden = true;
+            }
         }
 
         // Collapse hidden panels

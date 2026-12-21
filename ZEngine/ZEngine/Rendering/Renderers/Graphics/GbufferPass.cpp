@@ -79,7 +79,9 @@ namespace ZEngine::Rendering::Renderers
     void GbufferPass::Prepare(Hardwares::VulkanDevicePtr const device, Rendering::Scenes::SceneDataPtr const scene, RenderGraphResourceInspectorPtr /*res_inspector*/, RenderPasses::RenderPass* const pass)
     {
         if (!scene || !pass)
+        {
             return;
+        }
 
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         gp->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
@@ -91,11 +93,15 @@ namespace ZEngine::Rendering::Renderers
     {
         CHECK_AND_ESCAPE_NULL(scene)
         if (!framebuffer || framebuffer->Handle == VK_NULL_HANDLE)
+        {
             return;
+        }
 
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (!command_buffer->BeginRenderPass(gp, framebuffer->Handle, false))
+        {
             return;
+        }
         RecordDraw(device, res_inspector, scene, pass, framebuffer, command_buffer);
         command_buffer->EndRenderPass();
     }
@@ -103,7 +109,9 @@ namespace ZEngine::Rendering::Renderers
     bool GbufferPass::RecordDraw(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr const scene, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         if (!scene)
+        {
             return false;
+        }
 
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         if (scene->IndirectCommandCount > 0 && scene->RMMVertexHandle.IsValid())
@@ -113,7 +121,9 @@ namespace ZEngine::Rendering::Renderers
             command_buffer->BindPipeline(gp->Pipeline);
             command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1u);
             if (scene->OpaqueIndirectCommandCount)
+            {
                 command_buffer->DrawIndirect(scene->GetCulledIndirectBuffer(device->SwapchainPtr->CurrentFrame->Index).Handle, 0, scene->OpaqueIndirectCommandCount);
+            }
         }
         return true;
     }

@@ -47,7 +47,9 @@ namespace Tetragrama::Components::Chrome
         char scene_text[160] = {};
         snprintf(scene_text, sizeof(scene_text), "%s%s", (scene_name && *scene_name) ? scene_name : "Untitled", dirty ? "*" : "");
         if (panels)
+        {
             panels->BuildDocumentTabBar(ctx, "Viewport", scene_text, kSceneTabsH);
+        }
         ZUIEndRow(ctx); // row
     }
 
@@ -63,7 +65,9 @@ namespace Tetragrama::Components::Chrome
         bar->CrossAlign                   = ZUIAlign::Center;
 
         if (Clicked(ToolbarButton(ctx, "##tb_save", ZUIIcon::Save, nullptr, false)))
+        {
             result.SaveScene = true;
+        }
         Divider(ctx, "##tb_div0");
         ToolbarButton(ctx, "##tb_mode", ZUIIcon::MousePointer2, "Selection Mode", true);
         if (Clicked(ToolbarButton(ctx, "##tb_add", ZUIIcon::Plus, "Add", true)))
@@ -76,9 +80,13 @@ namespace Tetragrama::Components::Chrome
         if (ZUIBeginPopup(ctx, "##tb_add_menu"))
         {
             if (ZUIMenuItemEx(ctx, "Empty Actor", nullptr, false, true, (int) ZUIIcon::Box))
+            {
                 result.NewActor = true;
+            }
             if (ZUIMenuItemEx(ctx, "Collection", nullptr, false, true, (int) ZUIIcon::Folder))
+            {
                 result.NewCollection = true;
+            }
             ZUIEndPopup(ctx);
         }
         ToolbarButton(ctx, "##tb_scripts", ZUIIcon::Code, "Scripts", true);
@@ -99,7 +107,9 @@ namespace Tetragrama::Components::Chrome
         }
         Spacer(ctx, "##tb_fill");
         if (Clicked(ToolbarButton(ctx, "##tb_settings", ZUIIcon::Settings, "Settings", false)))
+        {
             result.OpenSettings = true;
+        }
 
         // 1 px bottom border of the chrome.
         ZUIBox* line      = ZUIPushBox(ctx, "##chrome_bottom", 15, ZUI_DrawBackground | ZUI_FloatX | ZUI_FloatY);

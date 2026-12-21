@@ -45,9 +45,13 @@ namespace ZEngine::ECS
             {
                 const EntitySlot& slot = m_slots[i];
                 if (slot.Generation == 0)
+                {
                     continue;
+                }
                 if ((slot.Generation & 1) != 0)
+                {
                     continue; // odd generation = free slot
+                }
                 fn(EntityID{i, slot.Generation});
             }
         }

@@ -21,7 +21,9 @@ namespace ZEngine::UI
     static void            InitCircleLUT()
     {
         if (s_CircleLUTInited)
+        {
             return;
+        }
         for (int i = 0; i < kArcFastSize; ++i)
         {
             float a         = (float) i * (2.f * kPI) / (float) kArcFastSize;
@@ -35,7 +37,9 @@ namespace ZEngine::UI
     static int CircleSegments(float radius)
     {
         if (!std::isfinite(radius) || radius <= 0.f)
+        {
             return 4;
+        }
         // Tiny radii can leave acos's domain; enormous radii round its input
         // to one. Clamp before acos and before converting the count to int.
         const double angle = std::acos(std::clamp(1.0 - double(kCircleMaxError) / radius, -1.0, 1.0));
@@ -67,14 +71,20 @@ namespace ZEngine::UI
     static void GrowVtx(ZUIDrawList* dl, ArenaAllocator* arena, uint32_t needed)
     {
         if (dl->VtxCount + needed <= dl->VtxCapacity)
+        {
             return;
+        }
         uint32_t new_cap = dl->VtxCapacity ? dl->VtxCapacity * 2 : 4096;
         while (new_cap < dl->VtxCount + needed)
+        {
             new_cap *= 2;
+        }
         new_cap        = std::min(new_cap, ZUIDrawList::VertexLimit);
         ZUIDrawVtx* nb = AllocateDrawBuffer<ZUIDrawVtx>(arena, new_cap);
         if (dl->Vtx)
+        {
             Helpers::secure_memcpy(nb, new_cap * sizeof(ZUIDrawVtx), dl->Vtx, dl->VtxCount * sizeof(ZUIDrawVtx));
+        }
         dl->Vtx         = nb;
         dl->VtxCapacity = new_cap;
     }
@@ -82,14 +92,20 @@ namespace ZEngine::UI
     static void GrowIdx(ZUIDrawList* dl, ArenaAllocator* arena, uint32_t needed)
     {
         if (dl->IdxCount + needed <= dl->IdxCapacity)
+        {
             return;
+        }
         uint32_t new_cap = dl->IdxCapacity ? dl->IdxCapacity * 2 : 8192;
         while (new_cap < dl->IdxCount + needed)
+        {
             new_cap *= 2;
+        }
         new_cap      = std::min(new_cap, ZUIDrawList::IndexLimit);
         uint16_t* nb = AllocateDrawBuffer<uint16_t>(arena, new_cap);
         if (dl->Idx)
+        {
             Helpers::secure_memcpy(nb, new_cap * sizeof(uint16_t), dl->Idx, dl->IdxCount * sizeof(uint16_t));
+        }
         dl->Idx         = nb;
         dl->IdxCapacity = new_cap;
     }
@@ -97,10 +113,14 @@ namespace ZEngine::UI
     static void GrowPath(ZUIDrawList* dl, ArenaAllocator* arena, uint32_t needed)
     {
         if (dl->PathCount + needed <= dl->PathCap)
+        {
             return;
+        }
         uint32_t new_cap = dl->PathCap ? dl->PathCap * 2 : 256;
         while (new_cap < dl->PathCount + needed)
+        {
             new_cap *= 2;
+        }
         float* nx = AllocateDrawBuffer<float>(arena, new_cap);
         float* ny = AllocateDrawBuffer<float>(arena, new_cap);
         if (dl->PathX)
@@ -178,7 +198,9 @@ namespace ZEngine::UI
         {
             ZUIDrawListCmd& cur = dl->Cmds[dl->CmdCount - 1];
             if (cur.ClipX == nc.ClipX && cur.ClipY == nc.ClipY && cur.ClipW == nc.ClipW && cur.ClipH == nc.ClipH && cur.TexIdx == tex_idx && cur.TextureIdentityKnown == identity_known && (!identity_known || cur.TextureGeneration == generation) && cur.Shadow.HalfSize[0] == shadow.HalfSize[0] && cur.Shadow.HalfSize[1] == shadow.HalfSize[1] && cur.Shadow.Radius == shadow.Radius && cur.Shadow.Sigma == shadow.Sigma && cur.ColorField == color_field)
+            {
                 return;
+            }
             if (cur.ElemCount == 0)
             {
                 cur = nc;
@@ -190,7 +212,9 @@ namespace ZEngine::UI
             const uint32_t capacity = dl->CmdCapacity ? dl->CmdCapacity * 2 : 512;
             auto*          cmds     = AllocateDrawBuffer<ZUIDrawListCmd>(dl->Arena, capacity);
             if (dl->CmdCount > 0)
+            {
                 Helpers::secure_memcpy(cmds, capacity * sizeof(ZUIDrawListCmd), dl->Cmds, dl->CmdCount * sizeof(ZUIDrawListCmd));
+            }
             dl->Cmds        = cmds;
             dl->CmdCapacity = capacity;
         }
@@ -231,13 +255,21 @@ namespace ZEngine::UI
         {
             const float* prev = dl->ClipStack[dl->ClipDepth - 1];
             if (x0 < prev[0])
+            {
                 x0 = prev[0];
+            }
             if (y0 < prev[1])
+            {
                 y0 = prev[1];
+            }
             if (x1 > prev[2])
+            {
                 x1 = prev[2];
+            }
             if (y1 > prev[3])
+            {
                 y1 = prev[3];
+            }
         }
         if (dl->ClipDepth < ZUIDrawList::kMaxClipDepth)
         {
@@ -253,7 +285,9 @@ namespace ZEngine::UI
     void ZUIDrawListPopClipRect(ZUIDrawList* dl)
     {
         if (dl->ClipDepth > 0)
+        {
             --dl->ClipDepth;
+        }
         FlushCmd(dl);
     }
 
@@ -262,7 +296,9 @@ namespace ZEngine::UI
     void ZUIDrawListAddRectFilledNoAA(ZUIDrawList* dl, float x0, float y0, float x1, float y1, uint32_t col)
     {
         if (!CanAppendGeometry(dl, 4, 6))
+        {
             return;
+        }
         FlushCmd(dl);
         GrowVtx(dl, dl->Arena, 4);
         GrowIdx(dl, dl->Arena, 6);
@@ -287,7 +323,9 @@ namespace ZEngine::UI
     void ZUIDrawListAddShadow(ZUIDrawList* dl, float x0, float y0, float x1, float y1, uint32_t col, float rounding, float blur)
     {
         if (!(x1 > x0) || !(y1 > y0) || !(blur > 0.f) || !std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(blur) || !std::isfinite(rounding) || (col >> 24) == 0 || !CanAppendGeometry(dl, 4, 6))
+        {
             return;
+        }
 
         ZUIShadowDrawParams shadow = {};
         shadow.HalfSize[0]         = (x1 - x0) * 0.5f;
@@ -298,12 +336,16 @@ namespace ZEngine::UI
         const float u              = shadow.HalfSize[0] + pad;
         const float v              = shadow.HalfSize[1] + pad;
         if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(x0 - pad) || !std::isfinite(x1 + pad) || !std::isfinite(y0 - pad) || !std::isfinite(y1 + pad))
+        {
             return;
+        }
         float cx0 = 0.f, cy0 = 0.f, cx1 = 0.f, cy1 = 0.f;
         GetCurrentClip(dl, cx0, cy0, cx1, cy1);
         // Avoid a draw and fragment work for fully clipped shadows.
         if (x1 + pad <= cx0 || y1 + pad <= cy0 || x0 - pad >= cx1 || y0 - pad >= cy1)
+        {
             return;
+        }
         EnsureCmd(dl, cx0, cy0, cx1, cy1, dl->AtlasTexIdx, shadow, {}, dl->AtlasGeneration, dl->AtlasIdentityKnown);
         GrowVtx(dl, dl->Arena, 4);
         GrowIdx(dl, dl->Arena, 6);
@@ -329,15 +371,21 @@ namespace ZEngine::UI
     void ZUIDrawListAddColorField(ZUIDrawList* dl, float cx, float cy, float radius, float brightness, float lightness, bool lightness_mode)
     {
         if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(radius) || !(radius > 0.f) || !std::isfinite(brightness) || !std::isfinite(lightness) || !CanAppendGeometry(dl, 4, 6))
+        {
             return;
+        }
         const float extent = radius + 1.f;
         const float uv     = extent / radius;
         if (!std::isfinite(uv) || !std::isfinite(cx - extent) || !std::isfinite(cx + extent) || !std::isfinite(cy - extent) || !std::isfinite(cy + extent))
+        {
             return;
+        }
         float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
         GetCurrentClip(dl, x0, y0, x1, y1);
         if (cx + extent <= x0 || cx - extent >= x1 || cy + extent <= y0 || cy - extent >= y1)
+        {
             return;
+        }
         const ZUIColorFieldDrawParams field = {std::clamp(brightness, 0.f, 1.f), std::clamp(lightness, 0.f, 1.f), lightness_mode ? 1.f : 0.f, 1.f};
         EnsureCmd(dl, x0, y0, x1, y1, dl->AtlasTexIdx, {}, field, dl->AtlasGeneration, dl->AtlasIdentityKnown);
         GrowVtx(dl, dl->Arena, 4);
@@ -357,17 +405,25 @@ namespace ZEngine::UI
     void ZUIDrawListAddColorRect(ZUIDrawList* dl, float x0, float y0, float x1, float y1, const uint32_t* stops, int count, float rounding, bool checker, bool vertical, bool split)
     {
         if (!stops || count < 2 || count > 16 || !std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(rounding) || !(x1 > x0) || !(y1 > y0))
+        {
             return;
+        }
         const float hw = (x1 - x0) * .5f, hh = (y1 - y0) * .5f;
         if (!std::isfinite(hw) || !std::isfinite(hh))
+        {
             return;
+        }
         const int intervals = split ? 2 : count - 1;
         if (!CanAppendGeometry(dl, static_cast<uint32_t>(intervals * 4), static_cast<uint32_t>(intervals * 6)))
+        {
             return;
+        }
         float cx0 = 0.f, cy0 = 0.f, cx1 = 0.f, cy1 = 0.f;
         GetCurrentClip(dl, cx0, cy0, cx1, cy1);
         if (x1 <= cx0 || x0 >= cx1 || y1 <= cy0 || y0 >= cy1)
+        {
             return;
+        }
         const ZUIShadowDrawParams shape = {
             {hw, hh},
             std::clamp(rounding, 0.f, std::min(hw, hh)), 0.f
@@ -399,7 +455,9 @@ namespace ZEngine::UI
     void ZUIDrawListAddRectFilledMultiColor(ZUIDrawList* dl, float x0, float y0, float x1, float y1, uint32_t col_tl, uint32_t col_tr, uint32_t col_bl, uint32_t col_br)
     {
         if (!CanAppendGeometry(dl, 4, 6))
+        {
             return;
+        }
         FlushCmd(dl);
         GrowVtx(dl, dl->Arena, 4);
         GrowIdx(dl, dl->Arena, 6);
@@ -470,7 +528,9 @@ namespace ZEngine::UI
         // clamp radius
         float half = (x1 - x0 < y1 - y0 ? x1 - x0 : y1 - y0) * 0.5f;
         if (r > half)
+        {
             r = half;
+        }
         // 48-step LUT indices matching ImGui's 12-step convention (multiply by 4):
         // TL: 24-36 (180°→270° = left→up),  TR: 36-48 (270°→360° = up→right)
         // BR:  0-12 (  0°→ 90° = right→down), BL: 12-24 ( 90°→180° = down→left)
@@ -479,25 +539,33 @@ namespace ZEngine::UI
             PathArcToFast(dl, x0 + r, y0 + r, r, 24, 36);
         }
         else
+        {
             PathLineTo(dl, x0, y0);
+        }
         if (tr)
         {
             PathArcToFast(dl, x1 - r, y0 + r, r, 36, 48);
         }
         else
+        {
             PathLineTo(dl, x1, y0);
+        }
         if (br)
         {
             PathArcToFast(dl, x1 - r, y1 - r, r, 0, 12);
         }
         else
+        {
             PathLineTo(dl, x1, y1);
+        }
         if (bl)
         {
             PathArcToFast(dl, x0 + r, y1 - r, r, 12, 24);
         }
         else
+        {
             PathLineTo(dl, x0, y1);
+        }
     }
 
     // PathFillConvex — AA filled polygon (ImGui AddConvexPolyFilled)
@@ -555,7 +623,9 @@ namespace ZEngine::UI
             {
                 float inv = 1.f / dot;
                 if (inv > 100.f)
+                {
                     inv = 100.f; // match ImGui IM_FIXNORMAL2F_MAX_INVLEN2
+                }
                 avg_x *= inv;
                 avg_y *= inv;
             }
@@ -632,7 +702,9 @@ namespace ZEngine::UI
             float dy  = dl->PathY[j] - dl->PathY[i];
             float len = sqrtf(dx * dx + dy * dy);
             if (len < 1e-6f)
+            {
                 len = 1.f;
+            }
             snx[i] = dy / len; // left normal
             sny[i] = -dx / len;
         }
@@ -668,7 +740,9 @@ namespace ZEngine::UI
             {
                 float inv = 1.f / d2;
                 if (inv > 100.f)
+                {
                     inv = 100.f;
+                }
                 dm_x *= inv;
                 dm_y *= inv;
             }
@@ -749,9 +823,13 @@ namespace ZEngine::UI
     void ZUIDrawListAddPolylineFilled(ZUIDrawList* dl, const float* xs, const float* ys, int n, uint32_t col)
     {
         if (!xs || !ys || n < 3 || n > static_cast<int>(ZUIDrawList::VertexLimit / 2) || !CanAppendGeometry(dl, static_cast<uint32_t>(n * 2), static_cast<uint32_t>((n - 2) * 3 + n * 6)))
+        {
             return;
+        }
         for (int i = 0; i < n; ++i)
+        {
             PathLineTo(dl, xs[i], ys[i]);
+        }
         PathFillConvex(dl, col);
     }
 
@@ -795,7 +873,9 @@ namespace ZEngine::UI
     {
         PathClear(dl);
         if ((col >> 24) == 0 || !std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x1 - x0) || !std::isfinite(y1 - y0) || !std::isfinite(rounding) || !std::isfinite(thickness) || !(thickness > 0.f) || !(x1 > x0) || !(y1 > y0))
+        {
             return;
+        }
         if (thickness * 2.f >= std::min(x1 - x0, y1 - y0))
         {
             ZUIDrawListAddRect(dl, x0, y0, x1, y1, col, rounding, 0xF, thickness);
@@ -832,19 +912,27 @@ namespace ZEngine::UI
                 const bool  ink  = phase < dash;
                 const float step = std::min(length - offset, (ink ? dash : dash * 2.f) - phase);
                 if (!(step > 0.f))
+                {
                     break;
+                }
                 if (ink)
                 {
                     if (!dl->PathCount)
+                    {
                         PathLineTo(dl, xs[i] + dx * (offset / length), ys[i] + dy * (offset / length));
+                    }
                     PathLineTo(dl, xs[i] + dx * ((offset + step) / length), ys[i] + dy * ((offset + step) / length));
                 }
                 offset += step;
                 phase  += step;
                 if (ink && phase >= dash)
+                {
                     PathStroke(dl, col, false, thickness);
+                }
                 if (phase >= dash * 2.f)
+                {
                     phase = 0.f;
+                }
             }
         }
         PathStroke(dl, col, false, thickness);
@@ -853,26 +941,38 @@ namespace ZEngine::UI
     void ZUIDrawListAddCircleFilled(ZUIDrawList* dl, float cx, float cy, float r, uint32_t col, int num_segments)
     {
         if ((col >> 24) == 0 || !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(r) || r <= 0.f)
+        {
             return;
+        }
         int n = (num_segments > 0) ? num_segments : CircleSegments(r);
         if (n < 3 || n > static_cast<int>(ZUIDrawList::VertexLimit / 2) || !CanAppendGeometry(dl, static_cast<uint32_t>(n * 2), static_cast<uint32_t>((n - 2) * 3 + n * 6)))
+        {
             return;
+        }
         float step = 2.f * kPI / (float) n;
         for (int i = 0; i < n; ++i)
+        {
             PathLineTo(dl, cx + cosf(i * step) * r, cy + sinf(i * step) * r);
+        }
         PathFillConvex(dl, col);
     }
 
     void ZUIDrawListAddCircle(ZUIDrawList* dl, float cx, float cy, float r, uint32_t col, int num_segments, float thickness)
     {
         if ((col >> 24) == 0 || !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(r) || r <= 0.f || !std::isfinite(thickness) || thickness <= 0.f)
+        {
             return;
+        }
         int n = (num_segments > 0) ? num_segments : CircleSegments(r);
         if (n < 3 || n > static_cast<int>(ZUIDrawList::VertexLimit / 4) || !CanAppendGeometry(dl, static_cast<uint32_t>(n * 4), static_cast<uint32_t>(n * 18)))
+        {
             return;
+        }
         float step = 2.f * kPI / (float) n;
         for (int i = 0; i < n; ++i)
+        {
             PathLineTo(dl, cx + cosf(i * step) * (r - 0.5f), cy + sinf(i * step) * (r - 0.5f));
+        }
         PathStroke(dl, col, true, thickness);
     }
 
@@ -887,7 +987,9 @@ namespace ZEngine::UI
     void ZUIDrawListAddImage(ZUIDrawList* dl, uint32_t tex_idx, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t col, uint64_t texture_generation, bool texture_identity_known)
     {
         if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || x1 <= x0 || y1 <= y0)
+        {
             return;
+        }
         float cx0 = 0.f, cy0 = 0.f, cx1 = 0.f, cy1 = 0.f;
         GetCurrentClip(dl, cx0, cy0, cx1, cy1);
         // Glyphs are images too. GPU scissoring cannot recover the fixed vertex
@@ -895,7 +997,9 @@ namespace ZEngine::UI
         // Preserve partial quads/UVs; only fully invisible images retire here,
         // before allocation, texture commands or geometry counters change.
         if (cx1 <= cx0 || cy1 <= cy0 || x1 <= cx0 || y1 <= cy0 || x0 >= cx1 || y0 >= cy1 || !CanAppendGeometry(dl, 4, 6))
+        {
             return;
+        }
         // Switch texture for this draw
         EnsureCmd(dl, cx0, cy0, cx1, cy1, tex_idx, {}, {}, texture_generation, texture_identity_known);
 

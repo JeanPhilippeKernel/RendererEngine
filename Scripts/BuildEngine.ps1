@@ -41,6 +41,12 @@ param (
     [Parameter(HelpMessage = "Whether to check code formatting correctness, default to False")]
     [bool] $VerifyFormatting = $False,
 
+    [Parameter(HelpMessage = "Run clang-tidy on changed C++ lines")]
+    [switch] $RunClangTidy,
+
+    [Parameter(HelpMessage = "Base ref used by clang-tidy")]
+    [string] $ClangTidyBase = 'origin/develop',
+
     [Parameter(HelpMessage = "VS version use to build, default to 2026")]
     [ValidateSet('2022', '2026')]
     [int] $VsVersion = 2026
@@ -49,6 +55,16 @@ param (
 $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot Shared.ps1)
+. (Join-Path $PSScriptRoot ClangTidy.ps1)
+
+if ($RunClangTidy) {
+    if (-not ($IsLinux -or $IsMacOS)) {
+        throw 'Clang-tidy integration currently supports Linux and macOS. See Contributing.md for the Python wrapper.'
+    }
+    if ($IsLinux -and ($Architecture -ne 'x64' -or ($RunBuilds -and $Configurations -notcontains 'Debug'))) {
+        throw 'Clang-tidy requires the Linux x64 Debug build. Include Debug in -Configurations.'
+    }
+}
 
 $cMakeProgram = Find-CMake
 if ($cMakeProgram) {
@@ -193,4 +209,11 @@ if ($LASTEXITCODE -ne 0) {
 # Run Engine Build
 foreach ($config in $Configurations) {
     Build $config $VsVersion $RunBuilds
+}
+
+if ($RunClangTidy) {
+    $platform = if ($IsLinux) { 'Linux' } elseif ($IsMacOS) { 'Darwin' } else { 'Windows' }
+    Invoke-ClangTidyAnalysis -Platform $platform -Root $repositoryRootPath -Architecture $Architecture `
+        -CMake $cMakeProgram -Base $ClangTidyBase -RunBuilds $RunBuilds `
+        -DebugBuilt ($RunBuilds -and $Configurations -contains 'Debug')
 }

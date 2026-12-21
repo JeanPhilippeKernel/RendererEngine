@@ -52,16 +52,24 @@ namespace ZEngine
     static VkDeviceSize     ReadGeometryBudgetOverride(cstring config_file)
     {
         if (!config_file || config_file[0] == '\0')
+        {
             return 0;
+        }
         std::ifstream f(config_file);
         if (!f.is_open())
+        {
             return 0;
+        }
         auto json = nlohmann::json::parse(f, nullptr, /*exceptions=*/false);
         if (json.is_discarded() || !json.contains("memory"))
+        {
             return 0;
+        }
         const auto& mem = json["memory"];
         if (!mem.contains("geometry_streaming_mb"))
+        {
             return 0;
+        }
         return static_cast<VkDeviceSize>(mem["geometry_streaming_mb"].get<uint32_t>()) << 20;
     }
 
@@ -71,25 +79,37 @@ namespace ZEngine
     {
         const auto fallback = Rendering::ResolveEnvironmentLightingQuality(Rendering::EnvironmentLightingQualityTier::Standard);
         if (!config_file || config_file[0] == '\0')
+        {
             return fallback;
+        }
 
         std::ifstream file(config_file);
         if (!file.is_open())
+        {
             return fallback;
+        }
 
         const auto json = nlohmann::json::parse(file, nullptr, /*exceptions=*/false);
         if (json.is_discarded() || !json.contains("rendering") || !json["rendering"].is_object())
+        {
             return fallback;
+        }
 
         const auto& rendering = json["rendering"];
         if (!rendering.contains("environment_lighting_quality") || !rendering["environment_lighting_quality"].is_string())
+        {
             return fallback;
+        }
 
         const std::string quality = rendering["environment_lighting_quality"].get<std::string>();
         if (quality == "low")
+        {
             return Rendering::ResolveEnvironmentLightingQuality(Rendering::EnvironmentLightingQualityTier::Low);
+        }
         if (quality == "high")
+        {
             return Rendering::ResolveEnvironmentLightingQuality(Rendering::EnvironmentLightingQualityTier::High);
+        }
         return fallback;
     }
 
@@ -98,24 +118,34 @@ namespace ZEngine
     static VkDeviceSize ReadEnvironmentLightingMemoryBudget(cstring config_file)
     {
         if (!config_file || config_file[0] == '\0')
+        {
             return Rendering::DefaultEnvironmentLightingMemoryBudget;
+        }
 
         std::ifstream file(config_file);
         if (!file.is_open())
+        {
             return Rendering::DefaultEnvironmentLightingMemoryBudget;
+        }
 
         const auto json = nlohmann::json::parse(file, nullptr, /*exceptions=*/false);
         if (json.is_discarded() || !json.contains("rendering") || !json["rendering"].is_object())
+        {
             return Rendering::DefaultEnvironmentLightingMemoryBudget;
+        }
 
         const auto& rendering = json["rendering"];
         if (!rendering.contains("environment_lighting_budget_mb") || !rendering["environment_lighting_budget_mb"].is_number_unsigned())
+        {
             return Rendering::DefaultEnvironmentLightingMemoryBudget;
+        }
 
         constexpr uint64_t bytes_per_megabyte = 1024ULL * 1024ULL;
         const uint64_t     megabytes          = rendering["environment_lighting_budget_mb"].get<uint64_t>();
         if (megabytes == 0 || megabytes > std::numeric_limits<uint64_t>::max() / bytes_per_megabyte)
+        {
             return Rendering::DefaultEnvironmentLightingMemoryBudget;
+        }
         return megabytes * bytes_per_megabyte;
     }
 
@@ -159,7 +189,9 @@ namespace ZEngine
         vfs_ctx->Initialize(&g_engine_ctx->VFSArena);
         g_engine_ctx->VFS = vfs_ctx;
         if (app->WantsSourceIndependenceAudit())
+        {
             vfs_ctx->EnableEngineOnlyAudit();
+        }
 
         {
             g_engine_ctx->EngineAssetsBackend.Initialize(g_engine_ctx->EngineAssetsNativeRoot, Core::VFS::VFSBackendCaps::Read | Core::VFS::VFSBackendCaps::Write | Core::VFS::VFSBackendCaps::List, &g_engine_ctx->VFSArena);
@@ -178,11 +210,15 @@ namespace ZEngine
                 const std::string           native_cache_dir = cache_directory.string();
                 g_engine_ctx->PipelineCacheBackend.Initialize(native_cache_dir.c_str(), Core::VFS::VFSBackendCaps::Read | Core::VFS::VFSBackendCaps::Write | Core::VFS::VFSBackendCaps::List, &g_engine_ctx->VFSArena);
                 if (vfs_ctx->Mount(&g_engine_ctx->PipelineCacheBackend, cache_mount_path.Value(), 1).Succeeded() && vfs_ctx->CreateDir(cache_mount_path.Value()).Succeeded())
+                {
                     g_engine_ctx->PipelineCachePersistenceEnabled = true;
+                }
             }
 
             if (!g_engine_ctx->PipelineCachePersistenceEnabled)
+            {
                 ZENGINE_CORE_WARN("PSO disk cache is disabled because no writable project VFS cache mount is configured")
+            }
 
             if (g_engine_ctx->PipelineCachePersistenceEnabled && g_engine_ctx->Device->PipelineStateCache)
             {
@@ -194,7 +230,9 @@ namespace ZEngine
         memory->CreateBudgetedArena(memory->Budget.AssetManager, &g_engine_ctx->AssetArena);
         Managers::AssetManager::Initialize(&g_engine_ctx->AssetArena, g_engine_ctx->Device, app->WorkingSpacePath);
         if (app->WantsSourceIndependenceAudit())
+        {
             Managers::AssetManager::Instance()->Registry->EnableLookupDenialAudit();
+        }
 
         memory->CreateBudgetedArena(memory->Budget.Input, &g_engine_ctx->InputArena);
         g_engine_ctx->InputManager = ZPushStructCtor<Input::InputManager>(&arena);
@@ -228,13 +266,19 @@ namespace ZEngine
         memory->CreateBudgetedArena(memory->Budget.ImportPipeline, &g_engine_ctx->ImportPipelineArena);
         memory->CreateBudgetedArena(memory->Budget.UIContext, &g_engine_ctx->UIContextArena);
         if (memory->Budget.EditorSceneLoadA.SizeBytes > 0)
+        {
             memory->CreateBudgetedArena(memory->Budget.EditorSceneLoadA, &g_engine_ctx->EditorSceneLoadArenaA);
+        }
         if (memory->Budget.EditorSceneLoadB.SizeBytes > 0)
+        {
             memory->CreateBudgetedArena(memory->Budget.EditorSceneLoadB, &g_engine_ctx->EditorSceneLoadArenaB);
+        }
         g_engine_ctx->ImportCoordinator = ZPushStructCtor<Importers::ImportCoordinator>(&g_engine_ctx->AssetArena);
         g_engine_ctx->ImportCoordinator->Initialize(&g_engine_ctx->AssetArena, g_engine_ctx->VFS, Managers::AssetManager::Instance()->Registry);
         if (app->WantsSourceIndependenceAudit())
+        {
             g_engine_ctx->ImportCoordinator->EnableImportDenialAudit();
+        }
 
         g_engine_ctx->GltfImporter.Initialize(&g_engine_ctx->ImportPipelineArena);
         g_engine_ctx->FbxImporter.Initialize(&g_engine_ctx->ImportPipelineArena);
@@ -333,14 +377,20 @@ namespace ZEngine
 
         // Step 3 — ECS shutdown: ActorManager before Scene (lifecycle order)
         if (g_engine_ctx->ActorManager)
+        {
             g_engine_ctx->ActorManager->Shutdown();
+        }
         if (g_engine_ctx->Scene)
+        {
             g_engine_ctx->Scene->Shutdown();
+        }
 
         // Step 4 — shut down RRM before pipeline teardown (GPU must still be alive)
         g_engine_ctx->App->RenderPipeline->ReleaseSceneResourceFramesAfterReadersJoined();
         if (g_engine_ctx->RenderResourceManager)
+        {
             g_engine_ctx->RenderResourceManager->Shutdown();
+        }
 
         // Step 4 — destroy framebuffers, render passes, descriptor sets
         g_engine_ctx->App->RenderPipeline->Shutdown();
@@ -397,7 +447,9 @@ namespace ZEngine
     void Engine::RequestApplicationClose()
     {
         if (g_engine_ctx)
+        {
             g_engine_ctx->ApplicationCloseRequested.value.store(true, std::memory_order_release);
+        }
     }
 
     bool Engine::ProcessApplicationCloseRequest(EngineContext& context)
@@ -405,7 +457,9 @@ namespace ZEngine
         // Idle frames only read the intent; do not write an otherwise quiet
         // cross-thread cache line with an unconditional atomic exchange.
         if (!context.CloseRequested.value.load(std::memory_order_acquire) && context.ApplicationCloseRequested.value.load(std::memory_order_acquire) && context.ApplicationCloseRequested.value.exchange(false, std::memory_order_acq_rel) && (!context.App || context.App->OnCloseRequested()))
+        {
             context.CloseRequested.value.store(true, std::memory_order_release);
+        }
         return context.CloseRequested.value.load(std::memory_order_acquire);
     }
 
@@ -517,7 +571,9 @@ namespace ZEngine
         while (!g_engine_ctx->CloseRequested.value.load(std::memory_order_acquire))
         {
             if (!g_engine_ctx || !g_engine_ctx->Window || !g_engine_ctx->Device)
+            {
                 break;
+            }
 
             auto window = g_engine_ctx->Window;
 
@@ -536,7 +592,9 @@ namespace ZEngine
             }
 
             if (ProcessApplicationCloseRequest(*g_engine_ctx))
+            {
                 break;
+            }
 
             // Pump VFS FileWatcher — drains debounce window, fires Modified/Deleted/Renamed callbacks
             {
@@ -553,7 +611,9 @@ namespace ZEngine
                 Core::MainThreadScheduler::Drain();
                 g_engine_ctx->App->Update(0.f);
                 if (g_engine_ctx->CloseRequested.value.load(std::memory_order_acquire))
+                {
                     break;
+                }
                 // Publish a zero-size snapshot so the render thread pauses too;
                 // retaining the last visible extent is not sufficient on Wayland.
                 minimized_state.SceneGeneration = g_engine_ctx->ScenePublication.Generation();
@@ -593,7 +653,9 @@ namespace ZEngine
             g_engine_ctx->App->Update(raw_dt);
 
             if (g_engine_ctx->CloseRequested.value.load(std::memory_order_acquire))
+            {
                 break;
+            }
 
             auto pipeline = g_engine_ctx->App->RenderPipeline;
 
@@ -753,12 +815,16 @@ namespace ZEngine
             // End() is called after EndFrame() so the vsync wait is included in the sample.
             render_timer.End();
             if (g_engine_ctx)
+            {
                 g_engine_ctx->SmoothedDeltaTime = render_timer.SmoothedDelta();
+            }
 
             if (has_next_overlay)
             {
                 if (retained_overlay)
+                {
                     pipeline->EndOverlayRead(retained_overlay_slot);
+                }
                 retained_overlay_slot = next_overlay_slot;
                 retained_overlay      = next_overlay;
             }
@@ -773,22 +839,30 @@ namespace ZEngine
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (retained_overlay)
+        {
             g_engine_ctx->App->RenderPipeline->EndOverlayRead(retained_overlay_slot);
+        }
         g_engine_ctx->App->RenderPipeline->ReleaseFrameState();
     }
 
     void Engine::OnWatchedFileChanged(void* context, const Core::VFS::VFSPath& path, Core::VFS::WatchEventKind kind)
     {
         if (kind != Core::VFS::WatchEventKind::Modified)
+        {
             return;
+        }
 
         const Core::VFS::VFSPathComponent extension = path.Extension();
         if (!extension.Data || extension.Length != 4 || extension.Data[0] != '.' || extension.Data[1] != 's' || extension.Data[2] != 'p' || extension.Data[3] != 'v')
+        {
             return;
+        }
 
         EngineContext* engine_context = static_cast<EngineContext*>(context);
         if (engine_context && engine_context->Device)
+        {
             engine_context->Device->RequestShaderReload(path.CStr());
+        }
     }
 
     void Engine::Run()

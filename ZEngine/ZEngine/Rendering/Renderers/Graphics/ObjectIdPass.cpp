@@ -41,7 +41,9 @@ namespace ZEngine::Rendering::Renderers
     bool ObjectIdPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr commands)
     {
         if (!scene || !scene->IndirectCommandCount || !scene->RMMVertexHandle.IsValid())
+        {
             return true;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         commands->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         commands->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());

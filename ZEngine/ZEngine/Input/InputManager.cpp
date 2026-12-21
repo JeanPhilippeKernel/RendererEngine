@@ -12,7 +12,9 @@ namespace ZEngine::Input
     {
         uint32_t h = 2166136261u;
         while (*str)
+        {
             h = (h ^ (uint8_t) *str++) * 16777619u;
+        }
         return h;
     }
 
@@ -167,7 +169,9 @@ namespace ZEngine::Input
     void InputManager::SetWindowFocused(bool focused)
     {
         if (m_window_focused == focused)
+        {
             return;
+        }
 
         const uint64_t frame_number = m_current.FrameNumber;
         m_window_focused            = focused;
@@ -253,9 +257,13 @@ namespace ZEngine::Input
                 {
                     const auto& binding = action.Bindings[b];
                     if (binding.Source == InputBinding::Device::Keyboard)
+                    {
                         held |= glfwGetKey(window, (int) binding.Code) == GLFW_PRESS;
+                    }
                     else if (binding.Source == InputBinding::Device::MouseButton)
+                    {
                         held |= glfwGetMouseButton(window, (int) binding.Code) == GLFW_PRESS;
+                    }
                 }
 
                 m_current.ButtonStates[i].Held     = held;
@@ -270,17 +278,25 @@ namespace ZEngine::Input
                     const auto& binding = action.Bindings[b];
                     float       v       = 0.0f;
                     if (binding.Source == InputBinding::Device::Keyboard)
+                    {
                         v = (glfwGetKey(window, (int) binding.Code) == GLFW_PRESS) ? 1.0f : 0.0f;
+                    }
                     else if (binding.Source == InputBinding::Device::MouseButton)
+                    {
                         v = (glfwGetMouseButton(window, (int) binding.Code) == GLFW_PRESS) ? 1.0f : 0.0f;
+                    }
                     else if (binding.Source == InputBinding::Device::MouseScroll)
+                    {
                         v = m_scroll_delta;
+                    }
 
                     v *= binding.Scale;
 
                     // For axis: largest absolute value wins.
                     if (std::abs(v) > std::abs(value))
+                    {
                         value = v;
+                    }
                 }
                 m_current.AxisStates[i].Value = value;
             }

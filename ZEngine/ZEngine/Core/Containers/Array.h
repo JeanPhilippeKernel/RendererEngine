@@ -297,7 +297,9 @@ namespace ZEngine::Core::Containers
                 m_data = storage;
             }
             else
+            {
                 m_data = static_cast<pointer>(ZResize(m_allocator, m_data, old_alloc_size, new_alloc_size, ZAlignof<value_type>()));
+            }
 
             m_capacity = new_capacity;
         }

@@ -231,7 +231,9 @@ namespace ZEngine::Windows
         InstallEventCallbacks();
 
         if (cfg.Maximize)
+        {
             glfwMaximizeWindow(m_native_window);
+        }
 #if defined(__APPLE__) && ZENGINE_PROFILING
         if (cfg.WaitForVisibleTestWindow)
         {
@@ -239,7 +241,9 @@ namespace ZEngine::Windows
             // admission, rather than crediting hidden-window frames as visible.
             const double deadline = glfwGetTime() + 15.0;
             while (ZEngineWindowOcclusionVisible(glfwGetCocoaWindow(m_native_window)) != 1 && glfwGetTime() < deadline && !glfwWindowShouldClose(m_native_window))
+            {
                 glfwWaitEventsTimeout(0.05);
+            }
             if (ZEngineWindowOcclusionVisible(glfwGetCocoaWindow(m_native_window)) != 1)
             {
                 ZENGINE_CORE_ERROR("Timed out waiting for the test window to become visible")
@@ -461,7 +465,9 @@ namespace ZEngine::Windows
         // both arrive inside one glfwPollEvents call, before the next app update.
         auto* property = static_cast<WindowProperty*>(glfwGetWindowUserPointer(window));
         if (!property || !property->CallbackFn)
+        {
             return;
+        }
         if (focused == GLFW_TRUE)
         {
             WindowFocusGainedEvent event = {};

@@ -6,7 +6,9 @@ namespace ZEngine::Rendering::Renderers
     bool TransparentPass::Register(Hardwares::VulkanDevicePtr, cstring, const RenderGraphFrameContext&, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr)
     {
         if (!builder || !m_environment_lighting.Valid())
+        {
             return false;
+        }
         builder->ReadBuffer(RendererBufferName::GlobalVertex, "VertexSB");
         builder->ReadBuffer(RendererBufferName::GlobalIndex, "IndexSB");
         builder->ReadBuffer(RendererBufferName::Transform, "TransformSB");
@@ -45,7 +47,9 @@ namespace ZEngine::Rendering::Renderers
     void TransparentPass::Prepare(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr, RenderGraphResourceInspectorPtr, RenderPasses::RenderPass* pass)
     {
         if (!device || !pass)
+        {
             return;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         gp->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
         gp->UseTextureArray("TextureArray");
@@ -59,7 +63,9 @@ namespace ZEngine::Rendering::Renderers
     bool TransparentPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr commands)
     {
         if (!scene || !scene->TransparentIndirectCommandCount || !scene->RMMVertexHandle.IsValid())
+        {
             return true;
+        }
         auto* gp = static_cast<RenderPasses::GraphicPass*>(pass);
         commands->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         commands->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
@@ -67,7 +73,9 @@ namespace ZEngine::Rendering::Renderers
         commands->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1u);
         EnvironmentLightingPushConstants environment = {};
         for (uint32_t index = 0; index < 3; ++index)
+        {
             environment.TintIntensity[index] = m_sky_config.EnvironmentTint[index] * m_sky_config.EnvironmentIntensity;
+        }
         environment.YawRadians        = m_sky_config.EnvironmentYawRadians;
         environment.SpecularMaxLod    = m_environment_lighting.SpecularMipCount ? static_cast<float>(m_environment_lighting.SpecularMipCount - 1) : 0.f;
         environment.DiffuseIntensity  = m_sky_config.SkyDiffuseIntensity;

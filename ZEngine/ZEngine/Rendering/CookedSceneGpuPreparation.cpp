@@ -62,7 +62,9 @@ namespace ZEngine::Rendering
     void CookedSceneGpuPreparation::Cancel() noexcept
     {
         if (m_state == State::Pending)
+        {
             Stop(State::Cancelled);
+        }
     }
 
     CookedSceneGpuPreparation::State CookedSceneGpuPreparation::Step(uint8_t frame_index, uint8_t thread_index)
@@ -71,11 +73,15 @@ namespace ZEngine::Rendering
         {
             const auto mesh = m_meshes.Step(frame_index);
             if (mesh != Meshes::CookedSceneMeshBatch::State::Draining)
+            {
                 m_state = m_after_drain;
+            }
             return m_state;
         }
         if (m_state != State::Pending)
+        {
             return m_state;
+        }
         RenderResourceManager::SceneResourcePreparationResult scene = {};
         if (!m_manager->PollSceneResourcePreparation(m_scene, &scene) || !scene.Cooked || scene.State != RenderResourceManager::SceneResourcePreparationState::Preparing)
         {
@@ -103,14 +109,18 @@ namespace ZEngine::Rendering
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Render.CookedMeshes");
                 const auto mesh = m_meshes.Step(frame_index);
                 if (mesh == MeshState::Failed || mesh == MeshState::Draining || mesh == MeshState::Cancelled)
+                {
                     Stop(State::Failed);
+                }
                 return m_state;
             }
             if (turn == 2 && m_has_environment && m_environment.Status() != EnvironmentState::Ready)
             {
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Render.CookedEnvironment");
                 if (m_environment.Step(frame_index, thread_index) == EnvironmentState::Failed)
+                {
                     Stop(State::Failed);
+                }
                 return m_state;
             }
             if (turn == 3 && m_textures.MaterialStatus() != TextureState::Ready && m_textures.Status() == TextureState::Ready)
@@ -137,11 +147,15 @@ namespace ZEngine::Rendering
     bool CookedSceneGpuPreparation::AbandonAfterDeviceIdle() noexcept
     {
         if (m_state == State::Pending)
+        {
             Cancel();
+        }
         if (m_state == State::Draining)
         {
             if (!m_meshes.AbandonAfterDeviceIdle())
+            {
                 return false;
+            }
             m_state = m_after_drain;
         }
         return m_state != State::Pending && m_state != State::Draining;
@@ -150,7 +164,9 @@ namespace ZEngine::Rendering
     bool CookedSceneGpuPreparation::Reset() noexcept
     {
         if (m_state == State::Pending || m_state == State::Draining || !m_meshes.Reset())
+        {
             return false;
+        }
         m_textures.Reset();
         m_environment.Reset();
         m_manager         = nullptr;
