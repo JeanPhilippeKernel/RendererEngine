@@ -10,6 +10,7 @@
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Importers/AssetCodec.h>
 #include <ZEngine/Managers/AssetManager.h>
+#include <limits>
 #include <random>
 using namespace ZEngine::Core::Containers;
 using namespace ZEngine::ECS::Components;
@@ -175,7 +176,12 @@ namespace Tetragrama
             return;
         }
 
-        auto index = AssetFiles.size();
+        if (AssetFiles.size() >= (std::numeric_limits<uint32_t>::max)())
+        {
+            ZENGINE_CORE_WARN("Asset file index capacity reached")
+            return;
+        }
+        const auto index = static_cast<uint32_t>(AssetFiles.size());
         AssetFiles.push(asset_file);
         HashToAssetFile.insert(asset_file.Hash, index);
 

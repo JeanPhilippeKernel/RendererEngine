@@ -1,4 +1,5 @@
 add_executable(TetragramaTests EditorActions_test.cpp FolderTreeCache_test.cpp AssetImporterPanel_test.cpp HierarchyPanel_test.cpp InspectorPanel_test.cpp UIWidgetMetrics_test.cpp ZUILayerInput_test.cpp ZUISettings_test.cpp SelectionModel_test.cpp EditorHistory_test.cpp EditorSession_test.cpp EditorIntegration_test.cpp EditorSceneIO_test.cpp EditorSceneSettings_test.cpp EditorSceneChange_test.cpp EditorScenePrompt_test.cpp EditorSceneCandidate_test.cpp GizmoDebugFrame_test.cpp GizmoHitTest_test.cpp GizmoState_test.cpp GizmoFrameBuilder_test.cpp GizmoViewport_test.cpp GizmoTranslation_test.cpp GizmoRotation_test.cpp GizmoValuePill_test.cpp EditorMeshDrop_test.cpp)
+target_sources(TetragramaTests PRIVATE SearchPatternAlgorithm_test.cpp)
 target_sources(TetragramaTests PRIVATE GizmoScale_test.cpp)
 target_sources(TetragramaTests PRIVATE GizmoPivot_test.cpp)
 target_sources(TetragramaTests PRIVATE GizmoLight_test.cpp)

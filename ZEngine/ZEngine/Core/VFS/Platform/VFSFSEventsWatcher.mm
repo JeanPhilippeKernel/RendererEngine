@@ -177,9 +177,9 @@ namespace ZEngine::Core::VFS
                                                            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot);
         CFRelease(path_list);
 
-        if (m_stream && m_run_loop)
+        if (m_stream && m_dispatch_queue)
         {
-            FSEventStreamScheduleWithRunLoop(m_stream, m_run_loop, kCFRunLoopDefaultMode);
+            FSEventStreamSetDispatchQueue(m_stream, m_dispatch_queue);
             m_stream_scheduled = true;
             m_stream_started = FSEventStreamStart(m_stream);
         }
@@ -216,14 +216,16 @@ namespace ZEngine::Core::VFS
             // the old and new streams covered the entire transition.
             m_stream_failure_pending.store(true, std::memory_order_release);
         }
-        if (m_run_loop)
+        if (m_dispatch_queue)
         {
-            CFRunLoopRef run_loop = m_run_loop;
-            CFRunLoopPerformBlock(run_loop, kCFRunLoopDefaultMode, ^{
+            dispatch_queue_t queue = m_dispatch_queue;
+            dispatch_async(queue, ^{
                 std::lock_guard<std::mutex> rebuild_lock(m_watch_mutex);
-                RebuildStream();
+                if (m_dispatch_queue == queue && m_running.value.load(std::memory_order_acquire))
+                {
+                    RebuildStream();
+                }
             });
-            CFRunLoopWakeUp(run_loop);
         }
         return handle;
     }
@@ -246,14 +248,16 @@ namespace ZEngine::Core::VFS
         // boundary, even while the old FSEvent stream awaits its rebuild.
         DropEventsOutsideActiveWatchesLocked();
 
-        if (m_run_loop)
+        if (m_dispatch_queue)
         {
-            CFRunLoopRef run_loop = m_run_loop;
-            CFRunLoopPerformBlock(run_loop, kCFRunLoopDefaultMode, ^{
+            dispatch_queue_t queue = m_dispatch_queue;
+            dispatch_async(queue, ^{
                 std::lock_guard<std::mutex> rebuild_lock(m_watch_mutex);
-                RebuildStream();
+                if (m_dispatch_queue == queue && m_running.value.load(std::memory_order_acquire))
+                {
+                    RebuildStream();
+                }
             });
-            CFRunLoopWakeUp(run_loop);
         }
     }
 
@@ -276,65 +280,54 @@ namespace ZEngine::Core::VFS
 
     void VFSFSEventsWatcher::StartThread()
     {
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
         if (!IsValid() || m_running.value.exchange(true, std::memory_order_acq_rel))
         {
             return;
         }
 
+        dispatch_queue_t queue = dispatch_queue_create("org.zengine.vfs.fsevents", DISPATCH_QUEUE_SERIAL);
+        if (!queue)
         {
-            std::lock_guard<std::mutex> lk(m_ready_mutex);
-            m_thread_ready = false;
-        }
-
-        m_thread = std::thread([this] {
-            {
-                std::lock_guard<std::mutex> lock(m_watch_mutex);
-                m_run_loop = CFRunLoopGetCurrent();
-                // The final watch can be removed while the thread is running,
-                // leaving the run loop with no sources. CFRunLoopRun then returns
-                // before StopThread joins us, so keep an owned reference until the
-                // joining thread has finished using it.
-                CFRetain(m_run_loop);
-                RebuildStream();
-            }
-            // Signal that FSEventStreamStart has been called and the run loop
-            // is about to enter — callers of StartThread() can safely write
-            // files and expect events to be captured from this point on.
-            {
-                std::lock_guard<std::mutex> lk(m_ready_mutex);
-                m_thread_ready = true;
-                m_ready_cv.notify_one();
-            }
-            CFRunLoopRun();
-        });
-
-        std::unique_lock<std::mutex> lk(m_ready_mutex);
-        m_ready_cv.wait(lk, [this] { return m_thread_ready; });
-    }
-
-    void VFSFSEventsWatcher::StopThread()
-    {
-        if (!m_running.value.exchange(false, std::memory_order_acq_rel))
-        {
+            m_running.value.store(false, std::memory_order_release);
+            m_stream_failure_pending.store(true, std::memory_order_release);
             return;
         }
         {
             std::lock_guard<std::mutex> lock(m_watch_mutex);
-            if (m_run_loop)
-            {
-                CFRunLoopStop(m_run_loop);
-            }
+            m_dispatch_queue = queue;
         }
-        if (m_thread.joinable())
+        // Starting synchronously preserves the existing readiness guarantee.
+        dispatch_sync(queue, ^{
+            std::lock_guard<std::mutex> lock(m_watch_mutex);
+            RebuildStream();
+        });
+    }
+
+    void VFSFSEventsWatcher::StopThread()
+    {
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        if (!m_running.value.exchange(false, std::memory_order_acq_rel))
         {
-            m_thread.join();
+            return;
         }
-        std::lock_guard<std::mutex> lock(m_watch_mutex);
-        if (m_run_loop)
+
+        dispatch_queue_t queue = nullptr;
         {
-            CFRelease(m_run_loop);
+            std::lock_guard<std::mutex> lock(m_watch_mutex);
+            queue = m_dispatch_queue;
+            m_dispatch_queue = nullptr;
         }
-        m_run_loop = nullptr;
+        if (queue)
+        {
+            // Stream updates and callbacks use the same serial queue. This
+            // drains in-flight callbacks before the watcher can be destroyed.
+            dispatch_sync(queue, ^{
+                std::lock_guard<std::mutex> lock(m_watch_mutex);
+                TeardownStream();
+            });
+            dispatch_release(queue);
+        }
     }
 
     size_t VFSFSEventsWatcher::WatchCount() const

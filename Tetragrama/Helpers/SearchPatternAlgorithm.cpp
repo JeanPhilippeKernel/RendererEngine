@@ -1,5 +1,6 @@
 #include <Tetragrama/Helpers/SearchPatternAlgorithm.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <cctype>
 
 using namespace ZEngine::Core::Memory;
 using namespace ZEngine::Core::Containers;
@@ -7,68 +8,73 @@ using namespace ZEngine::Helpers;
 
 namespace Tetragrama::Helpers
 {
-    void KMPbuildTable(const char* pattern, ArrayView<int> lps)
+    static int Lowercase(char value)
     {
-        int m  = secure_strlen(pattern);
-        int j  = 0; // length of previous longest prefix suffix
+        return std::tolower(static_cast<unsigned char>(value));
+    }
 
-        lps[0] = 0; // lps[0] is always 0
-        for (int i = 1; i < m; ++i)
+    void KMPbuildTable(const char* pattern, ArrayView<size_t> lps)
+    {
+        const size_t length = secure_strlen(pattern);
+        if (length == 0 || lps.size() < length)
         {
-            while (j > 0 && std::tolower(pattern[i]) != std::tolower(pattern[j]))
+            return;
+        }
+
+        size_t prefix = 0;
+        lps[0]        = 0;
+        for (size_t i = 1; i < length; ++i)
+        {
+            while (prefix > 0 && Lowercase(pattern[i]) != Lowercase(pattern[prefix]))
             {
-                j = lps[j - 1];
+                prefix = lps[prefix - 1];
             }
-            if (std::tolower(pattern[i]) == std::tolower(pattern[j]))
+            if (Lowercase(pattern[i]) == Lowercase(pattern[prefix]))
             {
-                ++j;
+                ++prefix;
             }
-            lps[i] = j;
+            lps[i] = prefix;
         }
     }
 
     bool KMPSearch(ArenaAllocator* arena, const char* text, const char* pattern)
     {
-        int n = secure_strlen(text);
-        int m = secure_strlen(pattern);
-
-        // Edge case: empty pattern
-        if (m == 0)
+        const size_t text_length    = secure_strlen(text);
+        const size_t pattern_length = secure_strlen(pattern);
+        if (pattern_length == 0)
         {
             return true;
         }
 
-        Array<int> lps{};
-        lps.init(arena, m, m); // longest prefix suffix table
+        Array<size_t> lps = {};
+        lps.init(arena, pattern_length, pattern_length);
         KMPbuildTable(pattern, lps);
 
-        int i = 0; // index for text[]
-        int j = 0; // index for pattern[]
-
-        while (i < n)
+        size_t text_index    = 0;
+        size_t pattern_index = 0;
+        while (text_index < text_length)
         {
-            if (std::tolower(text[i]) == std::tolower(pattern[j]))
+            if (Lowercase(text[text_index]) == Lowercase(pattern[pattern_index]))
             {
-                ++i;
-                ++j;
+                ++text_index;
+                ++pattern_index;
             }
-
-            if (j == m)
-            { // found a match
+            if (pattern_index == pattern_length)
+            {
                 return true;
             }
-            else if (i < n && std::tolower(text[i]) != std::tolower(pattern[j]))
+            if (text_index < text_length && Lowercase(text[text_index]) != Lowercase(pattern[pattern_index]))
             {
-                if (j != 0)
+                if (pattern_index != 0)
                 {
-                    j = lps[j - 1];
+                    pattern_index = lps[pattern_index - 1];
                 }
                 else
                 {
-                    ++i;
+                    ++text_index;
                 }
             }
         }
-        return false; // no match found
+        return false;
     }
 } // namespace Tetragrama::Helpers

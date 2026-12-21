@@ -4,6 +4,7 @@
 #include <ZEngine/Core/VFS/Platform/VFSFSEventsWatcher.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <gtest/gtest.h>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -394,6 +395,72 @@ TEST_F(VFSFSEventsWatcherTest, AddWatchBeforeInitializeFails)
     VFSFSEventsWatcher watcher;
     EXPECT_FALSE(watcher.IsValid());
     EXPECT_EQ(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+}
+
+TEST_F(VFSFSEventsWatcherTest, RestartAfterStopContinuesWatching)
+{
+    VFSFSEventsWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+    watcher.StopThread();
+    EXPECT_FALSE(watcher.IsOperational());
+
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+    const auto file = m_root / "after-restart.glb";
+    WriteFile(file, "asset");
+    Drain(watcher);
+    watcher.StopThread();
+    EXPECT_TRUE(ContainsPath(file.c_str()));
+}
+
+TEST_F(VFSFSEventsWatcherTest, ConcurrentWatchChangesAndStopAllowRestart)
+{
+    VFSFSEventsWatcher watcher = {};
+    Init(watcher);
+    ASSERT_NE(watcher.AddWatch(m_root.c_str(), true), INVALID_WATCH_HANDLE);
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+
+    constexpr int     WatchChanges = 64;
+    std::atomic<bool> started      = false;
+    std::atomic<bool> add_failed   = false;
+    std::thread       changes([&] {
+        for (int i = 0; i < WatchChanges; ++i)
+        {
+            const auto handle = watcher.AddWatch(m_root.c_str(), true);
+            started.store(true, std::memory_order_release);
+            if (handle == INVALID_WATCH_HANDLE)
+            {
+                add_failed.store(true, std::memory_order_relaxed);
+                break;
+            }
+            watcher.RemoveWatch(handle);
+        }
+    });
+    while (!started.load(std::memory_order_acquire))
+    {
+        std::this_thread::yield();
+    }
+    watcher.StopThread();
+    changes.join();
+    EXPECT_FALSE(add_failed.load(std::memory_order_relaxed));
+    EXPECT_FALSE(watcher.IsOperational());
+    EXPECT_EQ(watcher.WatchCount(), 1u);
+
+    watcher.StartThread();
+    ASSERT_TRUE(watcher.IsOperational());
+    const auto file = m_root / "after-concurrent-stop.glb";
+    WriteFile(file, "asset");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!ContainsPath(file.c_str()) && std::chrono::steady_clock::now() < deadline)
+    {
+        Drain(watcher, 100);
+    }
+    watcher.StopThread();
+    EXPECT_TRUE(ContainsPath(file.c_str()));
 }
 
 TEST_F(VFSFSEventsWatcherTest, StopThreadIsSafeWithoutStart)

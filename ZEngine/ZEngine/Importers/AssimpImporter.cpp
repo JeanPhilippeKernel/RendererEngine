@@ -10,6 +10,7 @@
 #include <fmt/format.h>
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 using namespace ZEngine::Helpers;
@@ -79,7 +80,11 @@ namespace ZEngine::Importers
 
         ExtractMaterials(&scratch, scene, gen, materials, hierarchies);
         ExtractTextures(&scratch, scene, gen, materials, textures);
-        CreateHierachy(&scratch, scene, gen, hierarchies, mesh, materials);
+        if (!CreateHierarchy(&scratch, scene, gen, hierarchies, mesh, materials))
+        {
+            Arena.Clear();
+            return Core::VFS::VFSResult<void>::Fail(Core::VFS::VFSError::Corrupted);
+        }
 
         importer.FreeScene();
 
@@ -225,7 +230,7 @@ namespace ZEngine::Importers
                 // as an update — every re-cook would otherwise mint a fresh random
                 // UUID. Keyed by the same (stable, name-derived) destination path
                 // SerializeMaterialAssetFile uses, so this stays in sync automatically.
-                // Runs before CreateHierachy below, which reads MaterialUUID by
+                // Runs before CreateHierarchy below, which reads MaterialUUID by
                 // reference off this same materials array for each SubMesh.
                 for (size_t m = 0; m < materials.size(); ++m)
                 {
@@ -277,7 +282,15 @@ namespace ZEngine::Importers
                     }
                 }
             }
-            CreateHierachy(arena, scene, gen, hierarchies, mesh, materials);
+            if (!CreateHierarchy(arena, scene, gen, hierarchies, mesh, materials))
+            {
+                if (on_error)
+                {
+                    on_error(context, "Invalid or oversized asset hierarchy");
+                }
+                Arena.Clear();
+                return;
+            }
             if (on_progress)
             {
                 on_progress(context, 0.7f);
@@ -595,11 +608,11 @@ namespace ZEngine::Importers
         }
     }
 
-    void AssimpImporter::CreateHierachy(Core::Memory::ArenaAllocator* arena, const aiScene* scene, uuids::uuid_random_generator& generator, AssetNodeHierarchy& AssetNode, AssetMesh& asset_mesh, Core::Containers::Array<AssetMaterial>& materials)
+    bool AssimpImporter::CreateHierarchy(Core::Memory::ArenaAllocator* arena, const aiScene* scene, uuids::uuid_random_generator& generator, AssetNodeHierarchy& AssetNode, AssetMesh& asset_mesh, Core::Containers::Array<AssetMaterial>& materials)
     {
-        if (!scene || !(scene->mRootNode))
+        if (!scene || !scene->mRootNode)
         {
-            return;
+            return false;
         }
 
         AssetNode.NodeHierarchyUUID = generator();
@@ -613,13 +626,21 @@ namespace ZEngine::Importers
         AssetNode.NodeMeshes.init(arena, 3000);
         AssetNode.NodeMaterials.init(arena, 3000);
 
-        TraverseNode(arena, scene, scene->mRootNode, AssetNode, asset_mesh, materials, -1, 0);
+        return TraverseNode(arena, scene, scene->mRootNode, AssetNode, asset_mesh, materials, -1, 0);
     }
 
-    void AssimpImporter::TraverseNode(Core::Memory::ArenaAllocator* arena, const aiScene* ai_scene, const aiNode* node, AssetNodeHierarchy& hierarchy, AssetMesh& asset_mesh, Core::Containers::Array<AssetMaterial>& materials, int parent_node_id, int depth_level)
+    bool AssimpImporter::TraverseNode(Core::Memory::ArenaAllocator* arena, const aiScene* ai_scene, const aiNode* node, AssetNodeHierarchy& hierarchy, AssetMesh& asset_mesh, Core::Containers::Array<AssetMaterial>& materials, int parent_node_id, int depth_level)
     {
-        auto node_id                 = AddNode(hierarchy, parent_node_id, depth_level);
-        hierarchy.NodeNames[node_id] = hierarchy.Names.size();
+        if (!node || hierarchy.Names.size() >= (std::numeric_limits<uint32_t>::max)() || (depth_level == (std::numeric_limits<int>::max)() && (node->mNumMeshes || node->mNumChildren)))
+        {
+            return false;
+        }
+        const auto node_id = AddNode(hierarchy, parent_node_id, depth_level);
+        if (node_id < 0)
+        {
+            return false;
+        }
+        hierarchy.NodeNames[node_id] = static_cast<uint32_t>(hierarchy.Names.size());
         auto& name                   = hierarchy.Names.push_use({});
         name.init(arena, node->mName.C_Str() ? node->mName.C_Str() : "<unamed node>");
 
@@ -628,11 +649,19 @@ namespace ZEngine::Importers
 
         for (uint32_t i = 0; i < node->mNumMeshes; ++i)
         {
-            auto     sub_node_id             = AddNode(hierarchy, node_id, depth_level + 1);
+            if (hierarchy.Names.size() >= (std::numeric_limits<uint32_t>::max)())
+            {
+                return false;
+            }
+            const auto sub_node_id = AddNode(hierarchy, node_id, depth_level + 1);
+            if (sub_node_id < 0)
+            {
+                return false;
+            }
             uint32_t mesh                    = node->mMeshes[i];
             uint32_t material_id             = ai_scene->mMeshes[mesh]->mMaterialIndex;
 
-            hierarchy.NodeNames[sub_node_id] = hierarchy.Names.size();
+            hierarchy.NodeNames[sub_node_id] = static_cast<uint32_t>(hierarchy.Names.size());
             auto&    n                       = hierarchy.Names.push_use({});
             aiString mesh_name               = ai_scene->mMeshes[mesh]->mName;
             n.init(arena, mesh_name.C_Str() ? mesh_name.C_Str() : "<unamed node>");
@@ -655,8 +684,12 @@ namespace ZEngine::Importers
 
         for (uint32_t child = 0; child < node->mNumChildren; ++child)
         {
-            TraverseNode(arena, ai_scene, node->mChildren[child], hierarchy, asset_mesh, materials, node_id, (depth_level + 1));
+            if (!TraverseNode(arena, ai_scene, node->mChildren[child], hierarchy, asset_mesh, materials, node_id, depth_level + 1))
+            {
+                return false;
+            }
         }
+        return true;
     }
 
     Mat4f AssimpImporter::ConvertToMat4(const aiMatrix4x4& m)

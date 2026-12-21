@@ -124,7 +124,7 @@ FetchContent_Declare(
   libyaml
   GIT_REPOSITORY https://github.com/yaml/libyaml.git
   GIT_SHALLOW TRUE
-  GIT_TAG 0.2.5
+  GIT_TAG 0.2.7
   )
 function(zengine_make_libyaml_available)
   # The upstream release uses generic options. Scope them to this dependency so
@@ -135,7 +135,7 @@ function(zengine_make_libyaml_available)
   set(BUILD_SHARED_LIBS OFF)
   FetchContent_MakeAvailable(libyaml)
   # Upstream has no allocator hooks. Wrap just api.c, the single allocation
-  # boundary in pinned 0.2.5, without editing fetched sources or renaming libc
+  # boundary in pinned 0.2.7, without editing fetched sources or renaming libc
   # declarations. The bridge lives in yaml itself so standalone consumers work.
   get_target_property(yaml_sources yaml SOURCES)
   if(NOT "src/api.c" IN_LIST yaml_sources)
