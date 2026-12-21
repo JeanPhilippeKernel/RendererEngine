@@ -312,8 +312,17 @@ if(ZENGINE_TRACY)
     set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
 endif()
 
+# CMake 4 deprecates policy versions older than 3.10. Set the minimum only
+# while configuring these third-party projects; engine policies are unchanged.
+function(zengine_make_legacy_dependencies_available)
+  if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM OR CMAKE_POLICY_VERSION_MINIMUM VERSION_LESS 3.10)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  endif()
+  FetchContent_MakeAvailable(freetype spirv_cross_core miniz)
+endfunction()
+zengine_make_legacy_dependencies_available()
+
 FetchContent_MakeAvailable(
-  freetype
   fmt
   Vulkan-Headers
   Vulkan-Loader
@@ -324,18 +333,24 @@ FetchContent_MakeAvailable(
   stduuid
   VulkanMemoryAllocator
   SPIRV-Headers
-  spirv_cross_core
   nlohmann_json
   CLI11
   rapidhash
   SPIRV-Tools
   glslang
   GTest
-  miniz
-  TracyClient
   simdjson
   fastgltf
   )
+
+if(ZENGINE_TRACY)
+  FetchContent_MakeAvailable(TracyClient)
+endif()
+
+# VMA's implementation is supplied by an external header. Mark it as a system
+# include so its own compiler diagnostics do not mask diagnostics in our code.
+target_include_directories(VulkanMemoryAllocator SYSTEM INTERFACE
+  "$<BUILD_INTERFACE:${vulkanmemoryallocator_SOURCE_DIR}/include>")
 
 # This upstream target uses [[fallthrough]], which MSVC recognizes in C++17.
 if(MSVC AND TARGET spirv-cross-msl)
@@ -422,7 +437,6 @@ add_library(External_libs INTERFACE)
 target_include_directories(External_libs
     INTERFACE
                                 ${CMAKE_CURRENT_SOURCE_DIR}
-                                ${FETCHCONTENT_BASE_DIR}
                                 ${FETCHCONTENT_BASE_DIR}/rapidhash
                                 ${FETCHCONTENT_BASE_DIR}/stb
                                 ${FETCHCONTENT_BASE_DIR}/CLI11
@@ -430,7 +444,9 @@ target_include_directories(External_libs
                                 ${ufbx_SOURCE_DIR}
                                 ${meshoptimizer_SOURCE_DIR}/src
                        )
-
+# Some third-party headers are included with a dependency-directory prefix,
+# for example <stb/stb_image_write.h>.
+target_include_directories(External_libs SYSTEM INTERFACE ${FETCHCONTENT_BASE_DIR})
 
 if(${CMAKE_SYSTEM_NAME} STREQUAL "Windows")
     target_link_libraries(External_libs INTERFACE SPIRV-Tools-static)
