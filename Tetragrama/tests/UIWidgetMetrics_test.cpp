@@ -4,8 +4,32 @@
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <gtest/gtest.h>
+#include <filesystem>
 
 using namespace ZEngine::UI;
+
+TEST(ConsolePanelTest, ReceivesLogsBeforeItsTabIsDrawn)
+{
+    ZEngine::Core::Memory::MemoryManager memory = {};
+    memory.Initialize(ZMega(4), {});
+    ZEngine::Core::Memory::ArenaAllocator arena = {};
+    memory.MainArena.CreateSubArena(ZMega(2), &arena);
+    ZEngine::Logging::LoggerConfiguration config = {};
+    config.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    config.RingBufferSize                        = 16;
+    ZEngine::Logging::Logger::Initialize(&arena, config);
+    ZEngine::Logging::Logger::SetMinLevel(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO);
+    {
+        Tetragrama::Panels::ConsolePanel panel = {};
+        panel.Subscribe();
+        ZEngine::Logging::Logger::Log(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO, "script message");
+        EXPECT_EQ(panel.m_count, 1);
+        EXPECT_STREQ(panel.m_ring[0].Text, "script message");
+    }
+    ZEngine::Logging::Logger::Dispose();
+    arena.Shutdown();
+    memory.Shutdown();
+}
 
 class UIWidgetMetricsTest : public testing::Test
 {
@@ -56,9 +80,8 @@ protected:
 
 TEST_F(UIWidgetMetricsTest, ConsoleToolbarAccommodatesControlHeight)
 {
-    Tetragrama::Panels::ConsolePanel panel = {};
-    panel.m_initialized                    = true; // Rendering test: no logger subscription required.
-    float rect[4]                          = {0.f, 0.f, 800.f, 600.f};
+    Tetragrama::Panels::ConsolePanel panel   = {};
+    float                            rect[4] = {0.f, 0.f, 800.f, 600.f};
     panel.BuildContent(&ctx, rect);
     ZUIEndFrame(&ctx);
     ExpectButtonFitsRow("Clear##con", "##con_tb");

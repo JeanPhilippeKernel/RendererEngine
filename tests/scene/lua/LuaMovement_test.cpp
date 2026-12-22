@@ -14,6 +14,25 @@ using ZEngine::Gameplay::LuaGoalStatus;
 using ZEngine::Gameplay::LuaMovementInput;
 using ZEngine::Gameplay::LuaPosition;
 
+TEST(GameplayLuaFixture, SharedHeapKeepsLiveVmUsableAfterCandidateFailure)
+{
+    ZEngine::Gameplay::LuaBehaviorHeap heap = {};
+    ASSERT_TRUE(heap.Initialize(ZEngine::Gameplay::LuaBehaviorLimits{}.HeapBytes));
+    LuaFixedBehavior live{{}, &heap};
+    ASSERT_TRUE(live.Prepare("local count = 0 return function() count = count + 1 return count end"));
+    ASSERT_TRUE(live.Start());
+    ASSERT_TRUE(live.Evaluate(0.f));
+    const auto before = live.MemoryUsage().SlabAllocatedBytes;
+    {
+        LuaFixedBehavior candidate{{}, &heap};
+        EXPECT_FALSE(candidate.Prepare("not valid lua !!!"));
+    }
+    EXPECT_EQ(live.MemoryUsage().SlabAllocatedBytes, before);
+    const auto result = live.Evaluate(0.f);
+    ASSERT_TRUE(result);
+    EXPECT_FLOAT_EQ(result->Displacement, 2.f);
+}
+
 TEST(GameplayLuaFixture, RejectsInvalidEntityDescriptorsAndResults)
 {
     LuaFixedBehavior bad_descriptor{};

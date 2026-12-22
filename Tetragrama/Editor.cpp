@@ -19,6 +19,7 @@
 #include <ZEngine/Engine.h>
 #include <ZEngine/Gameplay/LuaWorldBindings.h>
 #if defined(ZENGINE_EDITOR_LUA)
+#include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Gameplay/LuaWorldBehavior.h>
 #endif
 #include <ZEngine/Helpers/Filesystem.h>
@@ -1796,12 +1797,12 @@ namespace Tetragrama
             Configuration->ActiveSceneName.init(&EditorArena, active_scene);
         }
         WorkingSpacePath = Configuration->WorkingSpacePath.c_str();
-        if (Configuration->EnableLuaGameplay && m_lua_authoring_path.empty())
+        if (Configuration->EnableLuaGameplay && !m_lua_authoring_manifest.IsValid())
         {
 #if defined(ZENGINE_EDITOR_LUA)
             if (WorkingSpacePath && WorkingSpacePath[0])
             {
-                m_lua_authoring_path                = ZEngine::Helpers::PathFromUTF8(WorkingSpacePath) / "Assets" / "Gameplay" / "gameplay.zegameplay";
+                m_lua_authoring_manifest            = Core::VFS::VFSPath::Parse(Gameplay::DefaultLuaManifestPath).Value();
                 const ECS::RuntimeWorldBehavior lua = {
                     .Prepare = +[](void* context, ECS::Scene& world, ECS::RuntimeBehaviorResources resources) noexcept -> void* {
                         const auto&                               editor = *static_cast<const Editor*>(context);
@@ -1810,7 +1811,13 @@ namespace Tetragrama
                         {
                             return nullptr;
                         }
-                        auto* state = Gameplay::PrepareLuaWorld(world, cooked, editor.m_lua_authoring_path);
+                        auto* engine = Engine::GetContext();
+                        if (!engine || !engine->VFS || !editor.m_lua_authoring_manifest.IsValid())
+                        {
+                            return nullptr;
+                        }
+                        const Gameplay::LuaProjectVFS project = {engine->VFS, editor.m_lua_authoring_manifest};
+                        auto*                         state   = Gameplay::PrepareLuaWorld(world, cooked, &project, !editor.m_cooked_startup);
                         if (state)
                         {
                             state->Keyboard = &editor.m_lua_keyboard;
@@ -1825,12 +1832,19 @@ namespace Tetragrama
                     .Release    = +[](void* opaque) noexcept { delete static_cast<Gameplay::LuaWorldState*>(opaque); },
                     .StatusText = +[](const void* opaque) noexcept -> std::string_view { return static_cast<const Gameplay::LuaWorldState*>(opaque)->Text.data(); },
                     .Context    = this,
+                    .Maintain =
+                        +[](void* opaque, ECS::Scene& world, void* request) noexcept {
+                            if (request)
+                            {
+                                Gameplay::MaintainLuaWorld(*static_cast<Gameplay::LuaWorldState*>(opaque), world, *static_cast<const Gameplay::LuaLiveReloadPoll*>(request));
+                            }
+                        },
                 };
                 m_project_lua_installed = ConfigureGameplay({}, 0, lua, ECS::RegisterLuaBehaviorSceneSchema) == Gameplay::ScheduleInstallResult::Installed;
             }
             if (!m_project_lua_installed)
             {
-                m_lua_authoring_path.clear();
+                m_lua_authoring_manifest = {};
                 ZENGINE_CORE_ERROR("[Editor] Could not configure Lua gameplay for this project")
             }
 #else
@@ -1911,13 +1925,13 @@ namespace Tetragrama
         WindowCfg.Title.init(&EditorArena, title.c_str());
     }
 
-    bool Editor::ConfigureLuaAuthoring(std::filesystem::path manifest)
+    bool Editor::ConfigureLuaAuthoring(const Core::VFS::VFSPath& manifest)
     {
-        if (Memory || manifest.empty() || manifest.extension() != ".zegameplay")
+        if (Memory || !manifest.IsValid() || !manifest.Extension().Equals(".zegameplay"))
         {
             return false;
         }
-        m_lua_authoring_path = std::move(manifest);
+        m_lua_authoring_manifest = manifest;
         return true;
     }
 
@@ -1933,9 +1947,9 @@ namespace Tetragrama
             auto* engine = Engine::GetContext();
             if (m_project_lua_installed && engine && engine->VFS && WorkingSpacePath && Session.Editable())
             {
-                m_script_sync_error = ApplyLuaAuthoringEdit(*engine->VFS, ZEngine::Helpers::PathFromUTF8(WorkingSpacePath), {.Operation = LuaAuthoringOperation::SyncScripts});
+                m_script_sync_error = ApplyLuaAuthoringEdit(*engine->VFS, {.Operation = LuaAuthoringOperation::SyncScripts});
             }
-            m_lua_authoring_catalog = Gameplay::ReadLuaProjectSources(m_lua_authoring_path).Catalog;
+            m_lua_authoring_catalog = engine && engine->VFS ? Gameplay::ReadLuaProjectSources(*engine->VFS, m_lua_authoring_manifest).Catalog : Gameplay::LuaProjectCatalog{};
         }
     }
 
@@ -1946,8 +1960,7 @@ namespace Tetragrama
         {
             return "Gameplay assets can only be edited in an opted-in project while Play is stopped.";
         }
-        const auto workspace = std::string_view(WorkingSpacePath);
-        if (const auto* error = ApplyLuaAuthoringEdit(*engine->VFS, ZEngine::Helpers::PathFromUTF8(workspace), edit))
+        if (const auto* error = ApplyLuaAuthoringEdit(*engine->VFS, edit))
         {
             return error;
         }
@@ -2055,7 +2068,7 @@ namespace Tetragrama
         {
             ZENGINE_CORE_ERROR("[Editor] Could not reserve input actions for Lua gameplay")
         }
-        m_lua_authoring_enabled = engine && engine->RuntimeSystems.Behavior().Prepare && engine->SceneSchemas && engine->SceneSchemas->FindByKey("LuaBehaviorComponent") && !m_lua_authoring_path.empty();
+        m_lua_authoring_enabled = engine && engine->RuntimeSystems.Behavior().Prepare && engine->SceneSchemas && engine->SceneSchemas->FindByKey("LuaBehaviorComponent") && m_lua_authoring_manifest.IsValid();
         RefreshLuaAuthoringCatalog();
         if (!engine || !MeshDrop.Initialize(engine->ImportPipelineArena))
         {
@@ -2677,6 +2690,34 @@ namespace Tetragrama
             const bool                     pending_changes = was_runtime && m_play_capture.ExternalChangesPending();
             const bool                     lost_changes    = was_runtime && m_play_capture.ExternalChangesLost();
             PumpPlayCapture(view, &diagnostics);
+#if defined(ZENGINE_EDITOR_LUA)
+            if (m_lua_authoring_enabled && !m_cooked_startup && m_play_capture.Status() == EditorPlayCaptureHost::State::Playing)
+            {
+                uint64_t                    revision = 0;
+                const bool                  covered  = m_play_capture.ExternalWatchHasCoverage() && m_play_capture.ExternalChangesRevision(&revision);
+                Gameplay::LuaLiveReloadPoll poll     = {};
+                auto*                       engine   = Engine::GetContext();
+                if (engine && engine->VFS && m_lua_authoring_manifest.IsValid())
+                {
+                    poll.Project = {engine->VFS, m_lua_authoring_manifest};
+                }
+                poll.Context       = this;
+                poll.WatchRevision = revision;
+                poll.WatchCovered  = covered;
+                poll.IsCurrent     = +[](void* opaque, uint64_t expected) noexcept {
+                    auto& editor = *static_cast<Editor*>(opaque);
+                    auto* engine = Engine::GetContext();
+                    if (editor.m_closing || !engine || !engine->VFS || !editor.m_play_capture.RuntimeHealthy())
+                    {
+                        return false;
+                    }
+                    static_cast<Core::VFS::VFSContext*>(engine->VFS)->Tick();
+                    uint64_t current = 0;
+                    return editor.m_play_capture.ExternalWatchHasCoverage() && editor.m_play_capture.ExternalChangesRevision(&current) && current == expected;
+                };
+                (void) m_play_capture.MaintainBehavior(&poll);
+            }
+#endif
             if (m_play_capture.Status() == EditorPlayCaptureHost::State::Playing && !m_play_capture.RuntimeHealthy() && !m_play_service_failure_reported)
             {
                 m_play_service_failure_reported = true;
@@ -2692,7 +2733,7 @@ namespace Tetragrama
             else if ((pending_changes || (m_play_capture.RuntimeActive() && m_play_capture.ExternalChangesPending())) && !m_play_external_conflict_reported)
             {
                 m_play_external_conflict_reported = true;
-                SetPlayError(diagnostics, "Project files changed during Play; their updates will be applied after Stop.");
+                SetPlayError(diagnostics, "Project changes remain pending for Edit mode until Stop.");
             }
             if (m_play_requested)
             {

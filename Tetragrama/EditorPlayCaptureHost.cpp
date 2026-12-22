@@ -1173,6 +1173,12 @@ namespace Tetragrama
         return m_state == State::Playing || m_state == State::Returning || m_state == State::ReturnError;
     }
 
+    bool EditorPlayCaptureHost::MaintainBehavior(void* request) noexcept
+    {
+        const auto mode = m_preparation.Mode();
+        return m_state == State::Playing && m_services_prepared && m_engine && m_session && m_session->OnOwnerThread() && (mode == EditorPlayCoordinator::Mode::Play || mode == EditorPlayCoordinator::Mode::Paused) && m_services.Maintain(*m_engine, request);
+    }
+
     bool EditorPlayCaptureHost::CanCloseCleanAuthoring() const
     {
         return RuntimeActive() && m_session && m_session->OnOwnerThread() && m_session->SuspendedAuthoringIntact() && m_authoring && m_authoring->Session == m_session && !m_authoring->IsDirty();

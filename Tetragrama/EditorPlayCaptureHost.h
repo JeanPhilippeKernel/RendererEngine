@@ -68,6 +68,8 @@ namespace Tetragrama
         [[nodiscard]] bool                        ShouldSimulate() const noexcept;
         [[nodiscard]] bool                        ShouldStepSimulation() const noexcept;
         [[nodiscard]] bool                        RuntimeActive() const noexcept;
+        /// Run active behavior maintenance at a safe owner-thread boundary.
+        [[nodiscard]] bool                        MaintainBehavior(void* request) noexcept;
         /// Clean retained authoring can close directly; shutdown joins readers
         /// before detaching the runtime world and releasing its owners.
         [[nodiscard]] bool                        CanCloseCleanAuthoring() const;
@@ -87,6 +89,16 @@ namespace Tetragrama
         [[nodiscard]] bool ExternalChangesLost() const noexcept
         {
             return static_cast<bool>(m_watch_deferral) && m_watch_deferral.Overflowed();
+        }
+        /// Observe the retained Play watch revision without draining deferred events.
+        [[nodiscard]] bool ExternalChangesRevision(uint64_t* revision) const noexcept
+        {
+            return m_state == State::Playing && m_watch_deferral.Revision(revision);
+        }
+        /// Check that Play still has a frozen source and reliable watcher coverage.
+        [[nodiscard]] bool ExternalWatchHasCoverage() const noexcept
+        {
+            return m_state == State::Playing && m_assets && m_source_freeze.StillHeldFor(*m_assets) && !m_source_freeze.Changed() && m_watch_deferral.HasCoverage();
         }
         void                                                                                OnSingleSimulationStepCompleted();
         [[nodiscard]] ZEngine::Rendering::RenderResourceManager::SceneResourcePreparationId ActiveSceneResources() const noexcept;

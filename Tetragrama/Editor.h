@@ -130,7 +130,7 @@ namespace Tetragrama
             return m_play_capture.Status();
         }
         /// Opt-in authoring host configuration; set before Initialize with the Lua gameplay backend.
-        [[nodiscard]] bool                                        ConfigureLuaAuthoring(std::filesystem::path manifest);
+        [[nodiscard]] bool                                        ConfigureLuaAuthoring(const ZEngine::Core::VFS::VFSPath& manifest);
         [[nodiscard]] const ZEngine::Gameplay::LuaProjectCatalog* LuaAuthoringCatalog() const noexcept;
         void                                                      RefreshLuaAuthoringCatalog();
         [[nodiscard]] cstring                                     ScriptAuthoringError() const noexcept
@@ -348,7 +348,7 @@ namespace Tetragrama
 
     private:
         [[nodiscard]] bool                                                                 ValidateLuaAuthoringForPlay(ZEngine::ECS::Scene&, ZEngine::ECS::SceneDiagnostics*);
-        std::filesystem::path                                                              m_lua_authoring_path     = {};
+        ZEngine::Core::VFS::VFSPath                                                        m_lua_authoring_manifest = {};
         ZEngine::Gameplay::LuaProjectCatalog                                               m_lua_authoring_catalog  = {};
         cstring                                                                            m_script_sync_error      = nullptr;
         bool                                                                               m_script_refresh_pending = false;

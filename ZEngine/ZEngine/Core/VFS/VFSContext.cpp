@@ -12,6 +12,8 @@
 
 #if defined(__APPLE__)
 #include <ZEngine/Core/VFS/Platform/VFSFSEventsWatcher.h>
+#include <limits.h>
+#include <cstdlib>
 #elif defined(__linux__)
 #include <ZEngine/Core/VFS/Platform/VFSInotifyWatcher.h>
 #elif defined(_WIN32)
@@ -179,6 +181,7 @@ namespace ZEngine::Core::VFS
             m_deferred_watch_events = events;
         }
         m_watch_deferral_changed       = false;
+        m_deferred_watch_revision      = 1;
         m_observing_recovery           = recovery;
         m_recovery_observation_lost    = false;
         m_observed_recovery_generation = m_watch_recovery_generation;
@@ -197,6 +200,21 @@ namespace ZEngine::Core::VFS
     bool VFSContext::WatchDeferralOverflowed(uint64_t id) const noexcept
     {
         return !id || id != m_watch_deferral_id || m_deferred_watch_overflow || WatchRecoveryRequired();
+    }
+
+    bool VFSContext::WatchDeferralRevision(uint64_t id, uint64_t* output) const noexcept
+    {
+        if (!output || !id || id != m_watch_deferral_id || m_observing_recovery || m_deferred_watch_overflow || WatchRecoveryRequired())
+        {
+            return false;
+        }
+        *output = m_deferred_watch_revision;
+        return true;
+    }
+
+    bool VFSContext::WatchDeferralHasCoverage(uint64_t id) const noexcept
+    {
+        return id && id == m_watch_deferral_id && !m_observing_recovery && m_platform_watcher && m_file_watcher && m_project_root_native[0] && !m_file_watcher->HasPendingEvents() && !m_deferred_watch_overflow && !WatchRecoveryRequired();
     }
 
     bool VFSContext::WatchRecoveryObservationChanged(uint64_t id) const noexcept
@@ -245,7 +263,20 @@ namespace ZEngine::Core::VFS
             fail_initialization();
             return;
         }
-        const size_t length = Helpers::secure_strlen(project_root_native);
+        const char* watcher_root = project_root_native;
+#if defined(__APPLE__)
+        // FSEvents reports resolved native paths, including for a project
+        // opened through a symbolic link such as /var -> /private/var.
+        char resolved_root[PATH_MAX] = {};
+        if (!realpath(project_root_native, resolved_root))
+        {
+            ZENGINE_LOG_VFS_ERR("InitWatcher: could not resolve project root '{}'.", project_root_native);
+            fail_initialization();
+            return;
+        }
+        watcher_root = resolved_root;
+#endif
+        const size_t length = Helpers::secure_strlen(watcher_root);
         if (length >= MAX_FILE_PATH_COUNT)
         {
             ZENGINE_LOG_VFS_ERR("InitWatcher: project root exceeds the native watcher path limit");
@@ -270,7 +301,7 @@ namespace ZEngine::Core::VFS
         m_file_change_listener = file_change_listener;
         m_file_change_context  = file_change_context;
 
-        Helpers::secure_strncpy(m_project_root_native, sizeof(m_project_root_native), project_root_native, length);
+        Helpers::secure_strncpy(m_project_root_native, sizeof(m_project_root_native), watcher_root, length);
 
 #if defined(_WIN32)
         // Match the native backslash-separated paths emitted by VFSRDCWatcher.
@@ -610,6 +641,16 @@ namespace ZEngine::Core::VFS
             }
         }
         m_watch_deferral_changed |= m_watch_deferral_id != 0;
+        if (m_watch_deferral_id)
+        {
+            if (m_deferred_watch_revision == UINT64_MAX)
+            {
+                m_deferred_watch_overflow = true;
+                RequireWatchRecovery();
+                return;
+            }
+            ++m_deferred_watch_revision;
+        }
         if (event.Kind == WatchEventKind::Overflow || m_deferred_watch_count == MAX_DEFERRED_WATCH_EVENTS)
         {
             m_deferred_watch_overflow = true;

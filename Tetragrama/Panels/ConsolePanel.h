@@ -53,6 +53,9 @@ namespace Tetragrama::Panels
         /// @returns True when the entry should be visible.
         bool                         PassesFilter(const LogEntry& e) const;
 
+        /// Subscribe while the panel manager is initialized, even if the tab is hidden.
+        void                         Subscribe();
+
         /// @brief Builds the console toolbar and scrollable log list for this frame.
         /// @param ctx ZUI context for the current frame.
         /// @param rect Panel bounding rect [x0, y0, x1, y1].

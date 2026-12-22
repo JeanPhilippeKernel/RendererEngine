@@ -87,6 +87,18 @@ namespace ZEngine::ECS
         return m_owner == std::this_thread::get_id() && m_instance && m_engine == &engine && m_input_owner && engine.InputManager == m_input_owner && m_input_owner->Revision() == m_input_revision && m_input_owner->CanRouteRuntimeActions() && !m_failed;
     }
 
+    bool RuntimeWorldServices::Maintain(const EngineContext& engine, void* request) noexcept
+    {
+        if (m_in_step || engine.SimulationInProgress || !IsActive(engine) || !m_behavior_state || !m_behavior.Maintain || !m_instance->Commands().IsEmpty())
+        {
+            return false;
+        }
+        m_in_step = true;
+        m_behavior.Maintain(m_behavior_state, m_instance->World(), request);
+        m_in_step = false;
+        return IsActive(engine) && m_instance->Commands().IsEmpty();
+    }
+
     void RuntimeWorldServices::RevokeInput() noexcept
     {
         if (m_owner != std::this_thread::get_id())

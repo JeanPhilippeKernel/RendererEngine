@@ -71,15 +71,15 @@ loading Lua. The runner also cooks a script whose top-level code would fail if
 executed, and checks that invalid bindings fail without publishing. Standalone
 runs after the authoring tree is deleted and rejects missing or digest-mismatched
 manifest and script objects. Neither host applies a partial transform update
-when a behavior faults during the step. This remains an opt-in prototype; it
-does not implement live reload.
-The world owns the VM: it compiles before publication, starts on the first
+when a behavior faults during the step. This remains an opt-in prototype; the
+parity runner does not validate the regular editor's live reload.
+The world owns the VMs: they compile before publication, start on the first
 admitted step, and closes on Stop or teardown. Fixture limits include 16 declarations,
-16 bound instances, 64 KiB per script, 256 KiB of Lua allocator bytes per VM,
+16 bound instances, 64 KiB per script, 256 KiB of shared Lua allocator bytes per world,
 and 10,000 Lua instructions per protected call;
 these are prototype limits, not shipping budgets.
-The 256 KiB limit counts Lua-requested live bytes. Each VM uses an engine-owned
-slab sized at four times that limit plus 64 KiB for allocation metadata,
+The 256 KiB limit counts Lua-requested live bytes across the world's VMs and
+reload candidates. They share an engine-owned slab sized at four times that limit plus 64 KiB for allocation metadata,
 fragmentation and reallocation overlap (1,088 KiB with the default limit).
 Arena page tracking and the separately owned world state add overhead; this
 slab capacity is not a measurement of process RSS.
@@ -89,6 +89,11 @@ the VM's live, peak, committed and reserved values for profiling integration.
 The regular editor supports opt-in Lua authoring and Play. The stock standalone
 runtime and `PlayLifecycleProcess` do not link Lua. Run
 `ctest -R '^GameplayLuaFixtureTests$'` for the Lua boundary checks.
+
+In a profiling-enabled build without Tracy, set `ZENGINE_LUA_RELOAD_PROFILE`
+to a CSV path when running `LuaLiveReloadTest.RepeatedReplacementRetiresOldInstancesAndPreservesOthers`
+to capture the reload source-read, validation, preparation, publication and
+retirement scopes. The fixture timings do not measure a rendered frame.
 
 To play the same sample from source and from a cooked package, create an empty
 output directory and run:

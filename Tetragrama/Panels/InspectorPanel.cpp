@@ -1365,7 +1365,7 @@ namespace Tetragrama::Panels
                 m_script_open = true;
             }
         };
-        const auto discover_scripts = [&]() { return app->WorkingSpacePath ? DiscoverLuaComponents(ZEngine::Helpers::PathFromUTF8(app->WorkingSpacePath)) : LuaComponentSources{}; };
+        const auto discover_scripts = [&]() { return eng->VFS ? DiscoverLuaComponents(*eng->VFS) : LuaComponentSources{}; };
 
         // Native and script components share the same picker.
         {

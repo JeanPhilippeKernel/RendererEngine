@@ -408,6 +408,40 @@ TEST_F(ApplicationSimulationTest, RejectedWorldBehaviorDoesNotBindTheCandidate)
     EXPECT_FALSE(Services.Release());
 }
 
+TEST_F(ApplicationSimulationTest, BehaviorMaintenanceRunsOnlyBetweenSteps)
+{
+    struct Probe
+    {
+        RuntimeWorldServices* Services        = nullptr;
+        uint32_t              Calls           = 0;
+        bool                  ReleaseRejected = false;
+    } probe{.Services = &Services};
+    const RuntimeWorldBehavior behavior{
+        .Prepare = +[](void* context, Scene&, RuntimeBehaviorResources) noexcept -> void* { return context; },
+        .Update  = +[](void*, Scene&, float, WorldCommands&) noexcept { return true; },
+        .Release = +[](void*) noexcept {},
+        .Context = &probe,
+        .Maintain =
+            +[](void* state, Scene&, void*) noexcept {
+                auto& value = *static_cast<Probe*>(state);
+                ++value.Calls;
+                value.ReleaseRejected = !value.Services->Release();
+            },
+    };
+    ASSERT_TRUE(CreateRuntime());
+    ASSERT_TRUE(Context->RuntimeSystems.Seal({}, 0, behavior));
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, {}, 0));
+    EXPECT_FALSE(Services.Maintain(*Context, nullptr));
+    ASSERT_TRUE(ActivateRuntime());
+    Context->SimulationInProgress = true;
+    EXPECT_FALSE(Services.Maintain(*Context, nullptr));
+    Context->SimulationInProgress = false;
+    EXPECT_TRUE(Services.Maintain(*Context, nullptr));
+    EXPECT_EQ(probe.Calls, 1u);
+    EXPECT_TRUE(probe.ReleaseRejected);
+    EXPECT_EQ(App.CompletedSteps, 0u);
+}
+
 TEST_F(ApplicationSimulationTest, RuntimeServiceRejectsInvalidPreparationWithoutRunningCallbacks)
 {
     ASSERT_TRUE(CreateRuntime());

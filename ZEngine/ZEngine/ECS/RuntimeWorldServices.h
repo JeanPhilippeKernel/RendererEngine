@@ -54,6 +54,9 @@ namespace ZEngine::ECS
         /// A prepared service matches only the exact sealed application list.
         [[nodiscard]] bool MatchesCatalog(const RuntimeSystemCatalog&) const noexcept;
         [[nodiscard]] bool InputReady(const EngineContext&) const noexcept;
+        /// Runs an optional behavior operation only on the owner thread between
+        /// steps, with the same active-world and empty-command invariants.
+        [[nodiscard]] bool Maintain(const EngineContext&, void* request) noexcept;
         /// Route one polled action frame to this active world. Revoking input
         /// discards pending edges; held actions must return to neutral before
         /// they can reach a newly granted world.

@@ -5,9 +5,11 @@
 UUID and name, played in the editor, and loaded from cooked assets in a standalone
 sample. Two example games (reach a goal, collect three pickups) use the same
 opt-in host and exporter. Lua owns the game rules, retry, and status text.
-The API below is still design work; live reload is not implemented.
-**Depends on:** a stable scripting/plugin lifecycle, VFS asset policy, ECS/scene schema,
-and a decision to support embedded scripting.
+The broader API below is still design work. Source-only editor live reload is
+experimental and still requires platform and performance qualification.
+**Depends on:** a stable scripting lifecycle, VFS asset policy, and ECS/scene schema.
+Lua 5.4.9 is currently embedded for the opt-in prototype; this does not establish
+a stable public scripting or plugin API. See the [script host and reload proposal](../gameplay-script-host-and-reload.md).
 
 ## Direction
 
@@ -29,15 +31,15 @@ component reflection, cross-entity mutation, or a UI scripting API.
 
 ## Required design
 
-- Select the Lua version, distribution/licensing policy, allocator/GC limits, error
-  reporting, debugger tooling, and main-thread ownership model.
+- Qualify the pinned Lua build and licensing, allocator/GC limits, error reporting,
+  debugger tooling, and owner-thread rules for each supported configuration.
 - Expose capability-oriented bindings with validated opaque entity/component values.
   Scripts never retain raw ECS addresses, mutable pointers, or process-local IDs across
   callbacks or scene replacement.
 - Define script asset identity, module imports, sandbox permissions, deterministic/replay
   policy, coroutine lifetime, cancellation, and errors at every engine boundary.
-- Define authored script-component codecs using stable asset UUIDs and field schemas;
-  runtime VM references/coroutines are rebuilt, never serialized.
+- Extend the existing Lua attachment codec and field schemas without losing stable
+  asset identities; runtime VM references/coroutines are rebuilt, never serialized.
 - Specify reload only at a safe point that invalidates callbacks/tasks and preserves or
   explicitly resets state according to a documented migration policy.
 

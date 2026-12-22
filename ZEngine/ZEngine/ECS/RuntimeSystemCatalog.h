@@ -19,11 +19,13 @@ namespace ZEngine::ECS
         bool (*Update)(void*, Scene&, float, WorldCommands&) noexcept                        = nullptr;
         void (*Release)(void*) noexcept                                                      = nullptr;
         std::string_view (*StatusText)(const void*) noexcept                                 = nullptr;
-        void*              Context                                                           = nullptr;
+        void* Context                                                                        = nullptr;
+        /// Optional owner-thread work between fixed steps, including while paused.
+        void (*Maintain)(void*, Scene&, void* request) noexcept                              = nullptr;
 
         [[nodiscard]] bool Valid() const noexcept
         {
-            return (!Prepare && !Update && !Release && !StatusText && !Context) || (Prepare && Update && Release);
+            return (!Prepare && !Update && !Release && !StatusText && !Context && !Maintain) || (Prepare && Update && Release);
         }
 
         bool operator==(const RuntimeWorldBehavior&) const noexcept = default;

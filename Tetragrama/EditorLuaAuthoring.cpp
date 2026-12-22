@@ -2,7 +2,6 @@
 #include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
 #include <ZEngine/Core/VFS/VFSFileIO.h>
 #include <ZEngine/Gameplay/LuaSource.h>
-#include <ZEngine/Helpers/Filesystem.h>
 #include <ZEngine/Logging/LoggerDefinition.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -20,7 +19,7 @@ namespace Tetragrama
     static constexpr char                                      InvalidScriptFilenameCharacters[] = "/\\:\0";
 
     static constexpr cstring                                   GameplayFolder                    = "/Assets/Gameplay";
-    static constexpr cstring                                   ManifestPath                      = "/Assets/Gameplay/gameplay.zegameplay";
+    static constexpr cstring                                   ManifestPath                      = Gameplay::DefaultLuaManifestPath;
     static constexpr std::string_view                          ComponentTag                      = "--[[zengine-component\n";
     static constexpr std::string_view                          StarterScript                     = R"lua(-- Edit this function to define the behavior of the attached entity.
 -- Return x, y, z to change its local position; return nothing to leave it unchanged.
@@ -54,26 +53,14 @@ return { update }
         return uuids::to_string(uuid());
     }
 
-    static bool DirectoryOrMissing(const std::filesystem::path& path)
-    {
-        const auto status = std::filesystem::symlink_status(path);
-        return !std::filesystem::exists(status) || std::filesystem::is_directory(status);
-    }
-
-    static std::string ReadBounded(const std::filesystem::path& file, size_t limit)
+    static std::string ReadBounded(VFS::IVFSContext& vfs, const VFS::VFSPath& file, size_t limit)
     {
         std::string text = {};
-        if (!Gameplay::ReadBoundedLuaProjectFile(file, limit, text))
+        if (!Gameplay::ReadBoundedLuaProjectFile(vfs, file, limit, text))
         {
             return {};
         }
         return text;
-    }
-
-    static std::string ReadScript(const std::filesystem::path& file)
-    {
-        auto text = ReadBounded(file, Gameplay::MaxLuaSourceBytes);
-        return Gameplay::IsLuaSourceText(text) ? std::move(text) : std::string{};
     }
 
     // Read data from a leading Lua comment, never by running the script.
@@ -104,54 +91,68 @@ return { update }
         return Gameplay::IsBehaviorName(name) && fields.size() == static_cast<size_t>(fields.contains("entity_refs")) + static_cast<size_t>(fields.contains("number_params"));
     }
 
-    LuaComponentSources DiscoverLuaComponents(const std::filesystem::path& workspace) noexcept
+    struct LuaComponentDiscovery
     {
-        try
+        VFS::IVFSContext*           Vfs     = nullptr;
+        VFS::VFSPath                Folder  = {};
+        LuaComponentSources*        Scripts = nullptr;
+
+        static VFS::VFSResult<void> Visit(void* opaque, const VFS::VFSRootEntry& file)
         {
-            const auto assets = workspace / "Assets";
-            const auto folder = assets / "Gameplay";
-            if (!std::filesystem::is_directory(std::filesystem::symlink_status(assets)) || !std::filesystem::is_directory(std::filesystem::symlink_status(folder)))
+            auto&                  discovery = *static_cast<LuaComponentDiscovery*>(opaque);
+            const std::string_view filename{file.Path.CStr(), file.Path.Length()};
+            if (file.Stat.IsDirectory || !filename.ends_with(".lua"))
             {
-                return {};
+                return VFS::VFSResult<void>::Ok();
             }
-            LuaComponentSources scripts = {};
-            size_t              count   = 0;
-            for (const auto& file : std::filesystem::directory_iterator(folder))
+            try
             {
-                if (++count > Gameplay::MaxLuaProjectEntries)
+                const auto path = discovery.Folder.Append(file.Path.CStr());
+                if (path.Failed())
                 {
-                    return {};
-                }
-                if (file.path().extension() != ".lua")
-                {
-                    continue;
+                    return VFS::VFSResult<void>::Fail(path.Error());
                 }
                 LuaComponentSource entry = {};
                 nlohmann::json     fields;
-                try
+                std::string        name = {};
+                const auto         text = ReadBounded(*discovery.Vfs, path.Value(), Gameplay::MaxLuaSourceBytes);
+                if (Gameplay::IsLuaSourceText(text) && ReadComponentHeader(text, name, fields))
                 {
-                    std::string name = {};
-                    if (ReadComponentHeader(ReadScript(file.path()), name, fields))
+                    if (ZEngine::Helpers::secure_memcpy(entry.Name.data(), entry.Name.size(), name.data(), name.size()) != ZEngine::Helpers::MEMORY_OP_SUCCESS)
                     {
-                        const auto filename = file.path().filename().u8string();
-                        const auto path     = std::string(GameplayFolder) + '/' + std::string(filename.begin(), filename.end());
-                        const auto parsed   = VFS::VFSPath::Parse(path.c_str());
-                        if (parsed.Failed() || ZEngine::Helpers::secure_memcpy(entry.Name.data(), entry.Name.size(), name.data(), name.size()) != ZEngine::Helpers::MEMORY_OP_SUCCESS)
-                        {
-                            continue;
-                        }
-                        entry.Path = parsed.Value();
-                        if (!scripts.Add(std::move(entry)))
-                        {
-                            return {};
-                        }
-                        continue;
+                        return VFS::VFSResult<void>::Fail(VFS::VFSError::SizeLimitExceeded);
+                    }
+                    entry.Path = path.Value();
+                    if (!discovery.Scripts->Add(std::move(entry)))
+                    {
+                        return VFS::VFSResult<void>::Fail(VFS::VFSError::SizeLimitExceeded);
                     }
                 }
-                catch (const nlohmann::json::exception&)
-                {
-                    // An incomplete edit in one script must not hide the rest.
-                }
+            }
+            catch (const nlohmann::json::exception&)
+            {
+                // An incomplete edit in one script must not hide the rest.
+            }
+            return VFS::VFSResult<void>::Ok();
+        }
+    };
+
+    LuaComponentSources DiscoverLuaComponents(VFS::IVFSContext& vfs) noexcept
+    {
+        try
+        {
+            const auto            folder = VFS::VFSPath::Parse(GameplayFolder);
+            VFS::VFSReadRootLease root   = {};
+            if (folder.Failed() || vfs.AcquireReadRoot(folder.Value(), &root).Failed())
+            {
+                return {};
+            }
+            LuaComponentSources   scripts          = {};
+            LuaComponentDiscovery discovery        = {&vfs, folder.Value(), &scripts};
+            uint8_t               buffer[ZKilo(4)] = {};
+            if (root.VisitRoot(Gameplay::MaxLuaProjectEntries, {buffer, sizeof(buffer)}, LuaComponentDiscovery::Visit, &discovery).Failed())
+            {
+                return {};
             }
             std::sort(scripts.begin(), scripts.end(), [](const auto& a, const auto& b) { return a.Path < b.Path; });
             return scripts;
@@ -240,7 +241,7 @@ return { update }
         return nullptr;
     }
 
-    static cstring RegisterLuaScript(nlohmann::json& document, const std::filesystem::path& folder, const LuaAuthoringEdit& edit, LuaAssetEdit& asset)
+    static cstring RegisterLuaScript(VFS::IVFSContext& vfs, nlohmann::json& document, const LuaAuthoringEdit& edit, LuaAssetEdit& asset)
     {
         const std::string prefix = std::string(GameplayFolder) + '/';
         const auto        path   = edit.ScriptPath;
@@ -264,31 +265,42 @@ return { update }
         {
             return "The script asset path is too long for its UUID sidecar.";
         }
-        asset.Metadata             = metadata_path.Value();
-        const auto native_script   = folder / ZEngine::Helpers::PathFromUTF8(filename);
-        auto       native_sidecar  = native_script;
-        native_sidecar            += ".meta";
+        asset.Metadata                     = metadata_path.Value();
+        VFS::VFSReadRootLease root         = {};
+        const auto            folder       = VFS::VFSPath::Parse(GameplayFolder);
+        const auto            sidecar_name = asset.Metadata.Filename();
+        const auto            sidecar      = VFS::VFSRelativePath::Parse(sidecar_name.Data, sidecar_name.Length);
+        if (folder.Failed() || sidecar.Failed() || vfs.AcquireReadRoot(folder.Value(), &root).Failed())
+        {
+            return "Could not inspect the gameplay folder.";
+        }
         std::string    name;
         nlohmann::json fields;
-        if (!ReadComponentHeader(ReadScript(native_script), name, fields) || (!edit.Behavior.empty() && edit.Behavior != name))
+        const auto     script = ReadBounded(vfs, asset.Script, Gameplay::MaxLuaSourceBytes);
+        if (!Gameplay::IsLuaSourceText(script) || !ReadComponentHeader(script, name, fields) || (!edit.Behavior.empty() && edit.Behavior != name))
         {
             return "The script needs a valid zengine-component header.";
         }
-        auto& behaviors = document["behaviors"];
-        if (std::filesystem::exists(std::filesystem::symlink_status(native_sidecar)))
+        auto&      behaviors    = document["behaviors"];
+        const auto sidecar_stat = root.Stat(sidecar.Value());
+        if (sidecar_stat.Succeeded())
         {
             VFS::StrictMetaFileData data     = {};
-            const auto              metadata = ReadBounded(native_sidecar, VFS::MetaFileIO::MaxFileSize);
+            const auto              metadata = ReadBounded(vfs, asset.Metadata, VFS::MetaFileIO::MaxFileSize);
             if (VFS::MetaFileIO::ParseStrict(Bytes(metadata), &data).Failed() || std::string_view(data.Data.ImporterName) != Gameplay::LuaScriptImporter || data.Data.SettingsCount)
             {
                 return "The script has an invalid UUID sidecar.";
             }
             fields["script"] = uuids::to_string(data.Data.AssetUUID);
         }
-        else
+        else if (sidecar_stat.Error() == VFS::VFSError::NotFound)
         {
             asset.Identity   = NewLuaAssetIdentity();
             fields["script"] = asset.Identity;
+        }
+        else
+        {
+            return "The script UUID sidecar could not be inspected.";
         }
         for (const auto& [key, value] : behaviors.items())
         {
@@ -301,9 +313,9 @@ return { update }
         return nullptr;
     }
 
-    static cstring SynchronizeLuaScripts(nlohmann::json& document, const std::filesystem::path& manifest)
+    static cstring SynchronizeLuaScripts(VFS::IVFSContext& vfs, nlohmann::json& document, const VFS::VFSPath& manifest)
     {
-        const auto sources = Gameplay::ReadLuaProjectSources(manifest);
+        const auto sources = Gameplay::ReadLuaProjectSources(vfs, manifest);
         for (size_t i = 0; i < sources.Catalog.Manifest.Count; ++i)
         {
             const auto name = std::string_view(sources.Catalog.Manifest.Behaviors[i].Name.data());
@@ -327,25 +339,24 @@ return { update }
 
     struct LuaPublication
     {
-        VFS::VFSPath          Manifest             = {};
-        VFS::VFSPath          ManifestMeta         = {};
-        VFS::VFSPath          Script               = {};
-        VFS::VFSPath          ScriptMeta           = {};
-        std::filesystem::path NativeManifest       = {};
-        std::string_view      Original             = {};
-        std::string_view      Candidate            = {};
-        std::string_view      ScriptText           = {};
-        std::string_view      ScriptMetadata       = {};
-        std::string_view      ManifestMetadata     = {};
-        bool                  Existing             = false;
-        bool                  CreateScript         = false;
-        bool                  CreateScriptMetadata = false;
+        VFS::VFSPath     Manifest             = {};
+        VFS::VFSPath     ManifestMeta         = {};
+        VFS::VFSPath     Script               = {};
+        VFS::VFSPath     ScriptMeta           = {};
+        std::string_view Original             = {};
+        std::string_view Candidate            = {};
+        std::string_view ScriptText           = {};
+        std::string_view ScriptMetadata       = {};
+        std::string_view ManifestMetadata     = {};
+        bool             Existing             = false;
+        bool             CreateScript         = false;
+        bool             CreateScriptMetadata = false;
     };
 
     static cstring PublishLuaEdit(VFS::IVFSContext& vfs, const LuaPublication& edit)
     {
         // The catalog is committed last; rollback only files this edit created.
-        if (edit.Existing && ReadBounded(edit.NativeManifest, Gameplay::MaxLuaManifestBytes) != edit.Original)
+        if (edit.Existing && ReadBounded(vfs, edit.Manifest, Gameplay::MaxLuaManifestBytes) != edit.Original)
         {
             return "The gameplay catalog changed on disk. Refresh and try again.";
         }
@@ -392,40 +403,51 @@ return { update }
         return nullptr;
     }
 
-    cstring ApplyLuaAuthoringEdit(VFS::IVFSContext& vfs, const std::filesystem::path& workspace, const LuaAuthoringEdit& edit) noexcept
+    cstring ApplyLuaAuthoringEdit(VFS::IVFSContext& vfs, const LuaAuthoringEdit& edit) noexcept
     {
         try
         {
             const bool create = edit.Operation == LuaAuthoringOperation::CreateBehavior;
             const bool attach = edit.Operation == LuaAuthoringOperation::RegisterScript;
             const bool sync   = edit.Operation == LuaAuthoringOperation::SyncScripts;
-            if (workspace.empty() || (create && !Gameplay::IsBehaviorName(edit.Behavior)))
+            if (create && !Gameplay::IsBehaviorName(edit.Behavior))
             {
                 return "Enter a lowercase behavior name, such as collect.pickup.";
             }
-            const auto assets = workspace / "Assets";
-            const auto folder = assets / "Gameplay";
-            if (!DirectoryOrMissing(assets) || !DirectoryOrMissing(folder))
+            const auto            folder        = VFS::VFSPath::Parse(GameplayFolder).Value();
+            VFS::VFSReadRootLease folder_root   = {};
+            const auto            folder_result = vfs.AcquireReadRoot(folder, &folder_root);
+            if (folder_result.Failed() && folder_result.Error() != VFS::VFSError::NotFound)
             {
                 return "Assets/Gameplay must be a project directory, not a link or file.";
             }
-
-            const auto manifest        = VFS::VFSPath::Parse(ManifestPath).Value();
-            const auto manifest_meta   = VFS::MetaFileIO::MetaPathFor(manifest).Value();
-            const auto native_manifest = folder / "gameplay.zegameplay";
-            const auto native_meta     = folder / "gameplay.zegameplay.meta";
-            const bool existing        = std::filesystem::exists(std::filesystem::symlink_status(native_manifest));
-            const bool has_metadata    = std::filesystem::exists(std::filesystem::symlink_status(native_meta));
+            const auto manifest      = VFS::VFSPath::Parse(ManifestPath).Value();
+            const auto manifest_meta = VFS::MetaFileIO::MetaPathFor(manifest).Value();
+            bool       existing      = false;
+            bool       has_metadata  = false;
+            if (folder_result.Succeeded())
+            {
+                const auto manifest_name = VFS::VFSRelativePath::Parse("gameplay.zegameplay").Value();
+                const auto meta_name     = VFS::VFSRelativePath::Parse("gameplay.zegameplay.meta").Value();
+                const auto manifest_stat = folder_root.Stat(manifest_name);
+                const auto meta_stat     = folder_root.Stat(meta_name);
+                if ((manifest_stat.Failed() && manifest_stat.Error() != VFS::VFSError::NotFound) || (meta_stat.Failed() && meta_stat.Error() != VFS::VFSError::NotFound))
+                {
+                    return "The gameplay catalog or its UUID sidecar could not be inspected.";
+                }
+                existing     = manifest_stat.Succeeded();
+                has_metadata = meta_stat.Succeeded();
+            }
             if (existing != has_metadata)
             {
                 return "The manifest and its .meta must both exist or both be absent.";
             }
             nlohmann::json document;
             std::string    original;
-            const auto     read_manifest = [&]() -> std::string { return ReadBounded(native_manifest, Gameplay::MaxLuaManifestBytes); };
+            const auto     read_manifest = [&]() -> std::string { return ReadBounded(vfs, manifest, Gameplay::MaxLuaManifestBytes); };
             if (existing)
             {
-                const auto catalog = Gameplay::ReadLuaProjectSources(native_manifest).Catalog;
+                const auto catalog = Gameplay::ReadLuaProjectSources(vfs, manifest).Catalog;
                 if (const auto* error = catalog.CatalogError())
                 {
                     return error;
@@ -471,11 +493,11 @@ return { update }
             }
             else if (attach)
             {
-                edit_error = RegisterLuaScript(document, folder, edit, asset);
+                edit_error = RegisterLuaScript(vfs, document, edit, asset);
             }
             else if (sync)
             {
-                edit_error = SynchronizeLuaScripts(document, native_manifest);
+                edit_error = SynchronizeLuaScripts(vfs, document, manifest);
             }
             else
             {
@@ -486,16 +508,13 @@ return { update }
                 return edit_error;
             }
 
-            if ((create || attach) && std::filesystem::exists(folder))
+            if ((create || attach) && folder_result.Succeeded())
             {
-                size_t entries = (existing ? 0u : NewCatalogFileCount) + (create ? 1u : 0u) + (asset.Identity.empty() ? 0u : 1u);
-                for (const auto& entry : std::filesystem::directory_iterator(folder))
+                const size_t additions        = (existing ? 0u : NewCatalogFileCount) + (create ? 1u : 0u) + (asset.Identity.empty() ? 0u : 1u);
+                uint8_t      buffer[ZKilo(4)] = {};
+                if (additions > Gameplay::MaxLuaProjectEntries || folder_root.VisitRoot(Gameplay::MaxLuaProjectEntries - additions, {buffer, sizeof(buffer)}, +[](void*, const VFS::VFSRootEntry&) { return VFS::VFSResult<void>::Ok(); }, nullptr).Failed())
                 {
-                    (void) entry;
-                    if (++entries > Gameplay::MaxLuaProjectEntries)
-                    {
-                        return "The gameplay directory has reached its asset limit.";
-                    }
+                    return "The gameplay directory could not be inspected or has reached its asset limit.";
                 }
             }
 
@@ -510,7 +529,7 @@ return { update }
                 return "The edit exceeds a gameplay catalog limit or has an invalid declaration.";
             }
 
-            if (vfs.CreateDir(VFS::VFSPath::Parse(GameplayFolder).Value()).Failed())
+            if (vfs.CreateDir(folder).Failed())
             {
                 return "Could not create or open Assets/Gameplay for writing.";
             }
@@ -524,7 +543,7 @@ return { update }
                 manifest_metadata = NewSidecar(NewLuaAssetIdentity(), Gameplay::LuaManifestImporter);
             }
 
-            return PublishLuaEdit(vfs, {.Manifest = manifest, .ManifestMeta = manifest_meta, .Script = asset.Script, .ScriptMeta = asset.Metadata, .NativeManifest = native_manifest, .Original = original, .Candidate = candidate, .ScriptText = asset.Text, .ScriptMetadata = script_metadata, .ManifestMetadata = manifest_metadata, .Existing = existing, .CreateScript = create, .CreateScriptMetadata = !asset.Identity.empty()});
+            return PublishLuaEdit(vfs, {.Manifest = manifest, .ManifestMeta = manifest_meta, .Script = asset.Script, .ScriptMeta = asset.Metadata, .Original = original, .Candidate = candidate, .ScriptText = asset.Text, .ScriptMetadata = script_metadata, .ManifestMetadata = manifest_metadata, .Existing = existing, .CreateScript = create, .CreateScriptMetadata = !asset.Identity.empty()});
         }
         catch (...)
         {

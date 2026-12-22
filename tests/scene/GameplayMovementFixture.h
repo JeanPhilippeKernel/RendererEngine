@@ -4,8 +4,8 @@
 #include <ZEngine/ECS/Components/UUIDComponent.h>
 #include <cstdio>
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+#include <ZEngine/Engine.h>
 #include <ZEngine/Gameplay/LuaWorldBehavior.h>
-#include <filesystem>
 #include <utility>
 #endif
 
@@ -17,7 +17,7 @@ namespace ZEngine::Tests::GameplayMovementFixture
     inline constexpr float       DriftStartX           = 4.f;
     inline constexpr float       DriftDelta            = 2.f;
     inline const auto            DriftEntity           = uuids::uuid::from_string("ffffffff-ffff-ffff-ffff-fffffffffff0").value();
-    inline std::filesystem::path AuthoringManifestPath = {}; // Set only by the editor test executable.
+    inline Core::VFS::VFSPath    AuthoringManifestPath = {}; // Set only by the editor test executable.
     static_assert(Gameplay::MaxLuaInstances == Gameplay::LuaFixedBehavior::MaxInstances);
 
     // Process-wide counters are observation only; the VM belongs to each world.
@@ -51,7 +51,9 @@ namespace ZEngine::Tests::GameplayMovementFixture
                 return nullptr;
             }
         }
-        auto* state = Gameplay::PrepareLuaWorld(world, cooked_sources, AuthoringManifestPath);
+        auto* engine = Engine::GetContext();
+        const Gameplay::LuaProjectVFS project = {engine ? engine->VFS : nullptr, AuthoringManifestPath};
+        auto* state = Gameplay::PrepareLuaWorld(world, cooked_sources, &project);
         if (state && state->Count)
         {
             ++Observations.Prepared;
