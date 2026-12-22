@@ -61,7 +61,7 @@ static ZE_ScriptWorldDesc MakeWorld()
         ZE_ScriptInstanceDesc value = {};
         value.struct_size           = sizeof(value);
         value.instance              = 7;
-        value.entity                = 9;
+        value.actor                 = 9;
         value.asset.bytes[15]       = 1;
         value.behavior              = {"move", 4};
         value.code_format           = {"fixture", 7};
@@ -246,6 +246,27 @@ TEST(ScriptBackendHostTest, RejectsInvalidWorldAndStepDescriptions)
     step.delta_seconds = std::numeric_limits<float>::quiet_NaN();
     EXPECT_EQ(backend.Update(step), ZE_SCRIPT_INVALID_ARGUMENT);
     EXPECT_EQ(FakeBackendUpdated(), 0u);
+}
+
+TEST(ScriptBackendHostTest, RetiredOrUnknownInstancesNeverReachBackendUpdates)
+{
+    FakeBackendReset(FAKE_BACKEND_VALID);
+    ScriptBackendServiceObservation      observation = {.Token = 11};
+    ZEngine::Gameplay::ScriptBackendHost backend     = {};
+    ASSERT_EQ(backend.Admit(FakeBackendQuery), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Prepare(MakeHost(&observation), MakeWorld()), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
+    auto step     = MakeStep(observation.Token);
+    step.instance = 8;
+    EXPECT_EQ(backend.Update(step), ZE_SCRIPT_INVALID_STATE);
+    EXPECT_EQ(backend.Frame(step), ZE_SCRIPT_INVALID_STATE);
+    step.instance = 7;
+    ASSERT_EQ(backend.Frame(step), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Stop(step), ZE_SCRIPT_OK);
+    EXPECT_EQ(backend.Update(step), ZE_SCRIPT_INVALID_STATE);
+    EXPECT_EQ(backend.Frame(step), ZE_SCRIPT_INVALID_STATE);
+    EXPECT_EQ(backend.Stop(step), ZE_SCRIPT_INVALID_STATE);
+    EXPECT_EQ(FakeBackendUpdated(), 1u);
 }
 
 static bool AcceptReload(void*, const ZE_ScriptReloadRequest&) noexcept

@@ -38,7 +38,7 @@ runtime integration, bindings, editor schema, debugger/build support and
 packaging. A C# adapter may need a native/managed bridge behind this boundary,
 but its gameplay operations must use the same engine service semantics.
 The currently implemented services cover only a small part of the intended
-gameplay API; broader entity, component, physics, audio and UI capabilities
+gameplay API; broader Actor, component, physics, audio and UI capabilities
 need their own lifetime, threading and permission contracts.
 
 V1 is intended to be a **supported, versioned engine interface**. Before its
@@ -72,8 +72,9 @@ REGISTER BACKEND
 CREATE PLAY WORLD
   validate catalog / fields → backend prepares private world state
               │
-FIRST FIXED UPDATE
-  activate once → run ordered behavior updates → publish admitted results
+FIRST ACTIVE UPDATE
+  activate once → initialize each Actor on its first callback
+  → run ordered fixed or frame updates → publish admitted results
               │
 SOURCE EDIT DURING PLAY
   plan affected set → prepare candidate → safe-point publish or discard
@@ -87,14 +88,16 @@ fail; it is called in the existing admitted update phase, not inside a guarded
 world-publication commit. A successful world creation transfers exactly one
 backend-owned world object to the host. Release accepts a prepared but never
 activated world as well as an active or failed world. No callback may reach a
-world after its release returns. Pause schedules no fixed update; Step admits
-exactly one. A reload can publish while paused at a quiescent boundary.
+world after its release returns. Pause schedules neither frame nor fixed
+updates; Step admits exactly one fixed update. A reload can publish while
+paused at a quiescent boundary.
 
 One backend world can own multiple script instances, as the current Lua world
 does. The host owns scene entities, attachment identities, per-instance field
 values, execution order, script assets and their source snapshots. The current
-ABI invokes `fixed_update` once per host-selected instance and stages all writes
-until the full world step succeeds. Backend worlds own runtime objects,
+ABI invokes `fixed_update` and `frame_update` once per host-selected instance
+for their respective schedules and stages position writes until the entire
+callback wave succeeds. Backend worlds own runtime objects,
 closures and candidate generations. Multiple backends in one world and their
 ordering require explicit host admission; the first Lua integration does not
 enable mixed-language projects.
@@ -137,6 +140,10 @@ typedef struct ZE_ScriptBackendAPI {
         const ZE_ScriptWorldDesc*, ZE_ScriptBackendWorld**, ZE_ScriptDiagnostic*);
     ZE_ScriptStatus (ZE_SCRIPT_CALL *activate)(ZE_ScriptBackendWorld*, ZE_ScriptDiagnostic*);
     ZE_ScriptStatus (ZE_SCRIPT_CALL *fixed_update)(ZE_ScriptBackendWorld*,
+        const ZE_ScriptStepDesc*, ZE_ScriptDiagnostic*);
+    ZE_ScriptStatus (ZE_SCRIPT_CALL *frame_update)(ZE_ScriptBackendWorld*,
+        const ZE_ScriptStepDesc*, ZE_ScriptDiagnostic*);
+    ZE_ScriptStatus (ZE_SCRIPT_CALL *stop_instance)(ZE_ScriptBackendWorld*,
         const ZE_ScriptStepDesc*, ZE_ScriptDiagnostic*);
     void (ZE_SCRIPT_CALL *destroy_world)(ZE_ScriptBackendWorld*);
 
@@ -194,7 +201,7 @@ to status and diagnostics at its own language boundary.
 | Backend API table and function code | Backend; valid while its binary remains loaded. Host keeps it loaded until all worlds, plans, candidates and callbacks are retired. |
 | Host service table and context | Host; backend may retain the table only for the admitted backend lifetime. The opaque context is passed back, never dereferenced by the backend. |
 | World, plan and candidate objects | Backend; opaque to host, destroyed through backend functions. A successful publish consumes its candidate; discard consumes an unpublished candidate. Each plan is released once after its candidate is prepared or abandoned. |
-| Scene/entity/instance IDs and call tokens | Host; opaque fixed-width values with world/generation validation. Invalid or stale values return an error. Zero is invalid. Values are never raw pointers or durable scene identities. |
+| World/Actor/instance IDs and call tokens | Host; opaque fixed-width values with world/generation validation. Invalid or stale values return an error. Zero is invalid. Values are never raw pointers or durable scene identities. |
 | Asset IDs, field keys and source snapshots | Host; stable asset/schema identities have explicit byte representation and version. Views are borrowed only for the documented call. The backend copies data it needs to retain using admitted storage. |
 | Diagnostics and output arrays | Caller; backend writes no more than capacity and does not retain pointers. A too-small array reports the required count without publishing a partial result. |
 
@@ -226,19 +233,19 @@ accounting. Capacity and OOM failures must leave the active world usable.
 
 ## 5. Host services and gameplay data
 
-`ZE_ScriptHostAPI` is also a versioned, size-prefixed C function table. Initial
-services should be capability-oriented and match the working Lua sample:
+`ZE_ScriptHostAPI` is also a versioned, size-prefixed C function table. Current
+services include:
 
 - Read bounded named input actions, time step, host-owned number fields,
-  validated entity references and position values.
-- Stage the admitted position/status results for the current fixed update.
-- Emit bounded diagnostic text and query explicitly admitted limits.
+  validated Actor references, Transform and RigidBody values.
+- Stage the current Actor's position and status, and request its deferred destruction.
+- Emit bounded diagnostic text through the game log.
 
 For example, the service table could expose the following typed calls:
 
 ```c
 /* Illustrative signatures; records, status codes and layout still need review. */
-typedef uint64_t ZE_ScriptEntityHandle;
+typedef uint64_t ZE_ScriptActorHandle;
 typedef struct ZE_ScriptText { const char* data; uint64_t size; } ZE_ScriptText;
 typedef struct ZE_ScriptVec3 { float x, y, z; } ZE_ScriptVec3;
 
@@ -248,15 +255,15 @@ typedef struct ZE_ScriptHostAPI {
     ZE_ScriptStatus (ZE_SCRIPT_CALL *read_number)(void*, ZE_ScriptCallToken,
         ZE_ScriptInstanceId, ZE_ScriptText field, double* output);
     ZE_ScriptStatus (ZE_SCRIPT_CALL *read_position)(void*, ZE_ScriptCallToken,
-        ZE_ScriptEntityHandle, ZE_ScriptVec3* output);
+        ZE_ScriptActorHandle, ZE_ScriptVec3* output);
     ZE_ScriptStatus (ZE_SCRIPT_CALL *stage_position)(void*, ZE_ScriptCallToken,
-        ZE_ScriptEntityHandle, const ZE_ScriptVec3* value);
+        ZE_ScriptActorHandle, const ZE_ScriptVec3* value);
 } ZE_ScriptHostAPI;
 ```
 
-Reads in this example use the host's fixed-step snapshot, so one script's
-staged write does not change another script's view during that step. The host
-checks field type, entity generation, finite coordinates and write permission;
+Reads use the snapshot for the current fixed or frame callback wave, so one
+script's staged write does not change another script's view during that wave.
+The host checks field type, Actor lifetime, finite coordinates and write permission;
 the adapter translates failures into its language's error model. Real APIs
 need documented limits and explicit status codes, not just these signatures.
 
@@ -272,13 +279,13 @@ The host snapshots relevant input and validates/reserves the complete staged
 write set before applying it. An unsuccessful update discards uncommitted
 results; it must preserve the current Lua sample's pre-write observation and
 whole-step result behavior. Existing `WorldCommands` is not assumed to provide
-a general atomic multi-write transaction. Spawn/destroy, arbitrary component
-reflection, audio, UI and plugin services require separate capability and
+a general atomic multi-write transaction. Deferred self-destruction is available;
+spawning, arbitrary component reflection, audio, UI and plugin services require separate capability and
 lifetime contracts. Diagnostic logging is observable and is not rolled back.
 
 ABI 1.1 adds an optional, call-scoped `log` host service. Lua scripts can use
 `log.info("message")`, `log.warn("message")` and `log.error("message")`
-inside their initialization and fixed update. Messages are limited to 1024 bytes and go to the
+inside initialization and Actor callbacks. Messages are limited to 1024 bytes and go to the
 engine's GAME channel, including the script instance identity; the editor
 Console receives the same events. The service validates the active call and
 instance, and logging is not undone if the update fails. Candidate initialization
@@ -286,38 +293,42 @@ logs are bounded and held privately until the replacement is published; failed
 or discarded candidates emit none. Lua errors include their
 source line in the backend diagnostic and are also sent to that channel.
 
-ABI 1.2 adds optional typed Transform and RigidBody reads. The Lua adapter
-exposes them on the attached entity and declared entity references:
+The Lua adapter exposes typed Transform and RigidBody reads on the attached
+Actor and declared Actor references:
 
 ```lua
-return { function(_, self, _, tracked)
-    local transform = self:get_component("Transform")
-    local target_body = tracked.target:get_component("RigidBody")
-    if target_body then
-        transform:set_position(transform.position.x + 1, transform.position.y, transform.position.z)
+return {
+    on_fixed_update = function(self, dt)
+        local transform = self:get_component("Transform")
+        local target = self.references.target
+        local target_body = target and target:get_component("RigidBody")
+        if target_body then
+            local p = transform.position
+            transform:set_position(p.x + dt, p.y, p.z)
+        end
     end
-end }
+}
 ```
 
 An absent component returns `nil`; an unknown type is an error. Transform
 position, rotation (radians), and scale and RigidBody motion type, mass,
 friction, and restitution are copied snapshots. Changing a copied table does
 not change the world. `set_position` stages a finite local-space position on
-the attached entity; other entity writes are rejected, and a failed fixed step
-discards staged positions. As with existing bindings, reads see the pre-write
-world throughout the step. Entity methods and component setters expire at the
+the attached Actor; other Actor writes are rejected, and a failed callback wave
+discards staged positions. Reads see the pre-write world throughout the wave.
+Actor methods and component setters expire at the
 end of their callback and must be reacquired on the next update. RigidBody is
 currently a descriptor; these reads do not add physics simulation or forces.
 
 `ZE_ScriptWorldDesc`, `ZE_ScriptStepDesc` and their nested records must specify stable
 script/behavior identities, instance ordering, schema/version, typed fields,
 source snapshots, current handles, limits and input snapshot lifetime. Start
-with explicitly typed fixed-width number, boolean, entity-reference and byte
+with explicitly typed fixed-width number, boolean, Actor-reference and byte
 view operations; define representations and validation before adding strings,
 vectors, collections or opaque blobs. Unknown fields/types and missing
 required values produce a diagnostic; they are never silently reinterpreted.
-The existing Lua codec and scenes remain supported until a separately reviewed
-neutral schema migration is implemented.
+The existing Lua codec remains in use; no compatibility commitment applies
+before the engine reaches stability.
 
 ## 6. Reload contract
 
@@ -337,7 +348,7 @@ initializes a replacement without mutating the active generation. All candidate
 instances must be ready, resources reserved and publication reduced to a
 no-allocation, no-callback pointer/handle exchange before the host admits it.
 The host rechecks world, instance, schema, source and request generations at a
-quiescent fixed-step boundary. It then calls `publish_reload` once; ownership of
+quiescent boundary between callbacks. It then calls `publish_reload` once; ownership of
 the candidate transfers to the backend's active world. It calls
 `discard_reload` on every rejected or superseded candidate instead. After a
 successful exchange, `collect_retired` releases the old generation and emits

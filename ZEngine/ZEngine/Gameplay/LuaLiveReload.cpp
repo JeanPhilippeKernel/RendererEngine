@@ -170,6 +170,10 @@ namespace ZEngine::Gameplay
         }
         for (size_t i = 0; i < state.Count; ++i)
         {
+            if (state.Retired[i])
+            {
+                continue;
+            }
             const auto  entity  = state.Targets[i];
             const auto* binding = world.IsAlive(entity) ? world.GetComponent<ECS::Components::LuaBehaviorComponent>(entity) : nullptr;
             if (!binding || binding->ManifestUUID != state.Reload.Catalog.ManifestUUID || binding->Behavior != state.BehaviorNames[i] || world.ComponentLifetime<ECS::Components::LuaBehaviorComponent>(entity) != state.BehaviorLifetimes[i] || world.ComponentLifetime<ECS::Components::TransformComponent>(entity) != state.TransformLifetimes[i])
@@ -179,15 +183,7 @@ namespace ZEngine::Gameplay
             for (size_t j = 0; j < state.ReferenceSchemas[i].Count; ++j)
             {
                 const auto target = state.Tracked[i][j];
-                if (!world.IsAlive(target) || world.ComponentLifetime<ECS::Components::TransformComponent>(target) != state.ReferenceTransformLifetimes[i][j])
-                {
-                    return false;
-                }
-            }
-            for (size_t j = 0; j < state.Embedded[i].size(); ++j)
-            {
-                const auto target = state.Embedded[i][j];
-                if (target.IsValid() && (!world.IsAlive(target) || world.ComponentLifetime<ECS::Components::TransformComponent>(target) != state.EmbeddedTransformLifetimes[i][j]))
+                if (world.IsAlive(target) && world.ComponentLifetime<ECS::Components::TransformComponent>(target) != state.ReferenceTransformLifetimes[i][j])
                 {
                     return false;
                 }
@@ -253,7 +249,7 @@ namespace ZEngine::Gameplay
         ZENGINE_PROFILE_SCOPE("Gameplay.LuaReload.Maintain");
         if (!LiveWorldIntact(state, world))
         {
-            ReportLuaReload(snapshot, poll.WatchRevision, Logging::LogLevel::WARN, "A script entity or component changed; stop and restart Play.");
+            ReportLuaReload(snapshot, poll.WatchRevision, Logging::LogLevel::WARN, "A scripted Actor or component changed; stop and restart Play.");
             snapshot.SeenRevision = poll.WatchRevision;
             return;
         }
@@ -280,6 +276,10 @@ namespace ZEngine::Gameplay
         bool                                                       restart_required = false;
         for (size_t i = 0; i < state.Count; ++i)
         {
+            if (state.Retired[i])
+            {
+                continue;
+            }
             const auto* declaration = snapshot.Catalog.Manifest.Find(state.BehaviorNames[i].data());
             if (!declaration)
             {

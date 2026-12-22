@@ -42,6 +42,18 @@ namespace ZEngine::Gameplay
         Reset();
     }
 
+    size_t ScriptBackendHost::FindActiveInstance(ZE_ScriptInstanceId instance) const noexcept
+    {
+        for (size_t i = 0; i < m_instance_count; ++i)
+        {
+            if (m_instances[i].Id == instance && m_instances[i].Active)
+            {
+                return i;
+            }
+        }
+        return m_instance_count;
+    }
+
     ZE_ScriptStatus ScriptBackendHost::Admit(ZE_ScriptBackendQuery query) noexcept
     {
         if (!query)
@@ -59,14 +71,14 @@ namespace ZEngine::Gameplay
             return ZE_SCRIPT_INVALID_STATE;
         }
         constexpr size_t required = offsetof(ZE_ScriptBackendAPI, destroy_world) + sizeof(ZE_ScriptBackendAPI::destroy_world);
-        if (!api || api->struct_size < required || api->abi_major != ZE_SCRIPT_ABI_MAJOR || api->abi_minor > ZE_SCRIPT_ABI_MINOR || api->reserved || !api->create_world || !api->activate || !api->fixed_update || !api->destroy_world)
+        if (!api || api->struct_size < required || api->abi_major != ZE_SCRIPT_ABI_MAJOR || api->abi_minor != ZE_SCRIPT_ABI_MINOR || api->reserved || !api->create_world || !api->activate || !api->fixed_update || !api->frame_update || !api->stop_instance || !api->destroy_world)
         {
             return ZE_SCRIPT_INCOMPATIBLE_ABI;
         }
         if (api->capabilities & ZE_SCRIPT_CAP_CODE_RELOAD)
         {
             constexpr size_t reload_required = offsetof(ZE_ScriptBackendAPI, collect_retired) + sizeof(ZE_ScriptBackendAPI::collect_retired);
-            if (api->abi_minor < 3 || api->struct_size < reload_required || !api->plan_reload || !api->read_affected || !api->prepare_reload || !api->publish_reload || !api->discard_reload || !api->release_plan || !api->collect_retired)
+            if (api->struct_size < reload_required || !api->plan_reload || !api->read_affected || !api->prepare_reload || !api->publish_reload || !api->discard_reload || !api->release_plan || !api->collect_retired)
             {
                 return ZE_SCRIPT_INCOMPATIBLE_ABI;
             }
@@ -85,6 +97,8 @@ namespace ZEngine::Gameplay
         m_api.create_world  = api->create_world;
         m_api.activate      = api->activate;
         m_api.fixed_update  = api->fixed_update;
+        m_api.frame_update  = api->frame_update;
+        m_api.stop_instance = api->stop_instance;
         m_api.destroy_world = api->destroy_world;
         m_admitted          = true;
         return ZE_SCRIPT_OK;
@@ -96,8 +110,8 @@ namespace ZEngine::Gameplay
         {
             return ZE_SCRIPT_INVALID_STATE;
         }
-        constexpr size_t required = offsetof(ZE_ScriptHostAPI, log);
-        if (host.struct_size < required || host.abi_major != ZE_SCRIPT_ABI_MAJOR || host.abi_minor > ZE_SCRIPT_ABI_MINOR || host.reserved || desc.struct_size < sizeof(ZE_ScriptWorldDesc) || desc.reserved || !desc.world || desc.instance_count > MaxInstances || (desc.instance_count && !desc.instances) || (desc.action_count && !desc.actions))
+        constexpr size_t required = sizeof(ZE_ScriptHostAPI);
+        if (host.struct_size < required || host.abi_major != ZE_SCRIPT_ABI_MAJOR || host.abi_minor != ZE_SCRIPT_ABI_MINOR || host.reserved || desc.struct_size < sizeof(ZE_ScriptWorldDesc) || desc.reserved || !desc.world || desc.instance_count > MaxInstances || (desc.instance_count && !desc.instances) || (desc.action_count && !desc.actions))
         {
             return ZE_SCRIPT_INVALID_ARGUMENT;
         }
@@ -116,29 +130,7 @@ namespace ZEngine::Gameplay
             }
         }
         ScriptHostCallLease lease{m_busy, m_reset_pending, *this};
-        m_host                = {};
-        m_host.abi_major      = host.abi_major;
-        m_host.abi_minor      = host.abi_minor;
-        m_host.context        = host.context;
-        m_host.read_number    = host.read_number;
-        m_host.read_reference = host.read_reference;
-        m_host.read_action    = host.read_action;
-        m_host.resolve_entity = host.resolve_entity;
-        m_host.read_position  = host.read_position;
-        m_host.stage_position = host.stage_position;
-        m_host.stage_status   = host.stage_status;
-        if (host.abi_minor >= 1 && host.struct_size >= offsetof(ZE_ScriptHostAPI, read_transform))
-        {
-            m_host.log = host.log;
-        }
-        if (host.abi_minor >= 2 && host.struct_size >= offsetof(ZE_ScriptHostAPI, read_transform) + sizeof(ZE_ScriptHostAPI::read_transform))
-        {
-            m_host.read_transform = host.read_transform;
-        }
-        if (host.abi_minor >= 2 && host.struct_size >= offsetof(ZE_ScriptHostAPI, read_rigid_body) + sizeof(ZE_ScriptHostAPI::read_rigid_body))
-        {
-            m_host.read_rigid_body = host.read_rigid_body;
-        }
+        m_host                           = host;
         m_host.struct_size               = sizeof(m_host);
         ZE_ScriptBackendWorld* candidate = nullptr;
         const auto             status    = m_api.create_world(&m_host, &desc, &candidate, diagnostic);
@@ -156,7 +148,7 @@ namespace ZEngine::Gameplay
         m_instance_count = static_cast<size_t>(desc.instance_count);
         for (size_t i = 0; i < m_instance_count; ++i)
         {
-            m_instances[i] = {desc.instances[i].instance, desc.instances[i].asset};
+            m_instances[i] = {desc.instances[i].instance, desc.instances[i].asset, true};
         }
         return ZE_SCRIPT_OK;
     }
@@ -194,8 +186,60 @@ namespace ZEngine::Gameplay
         {
             return ZE_SCRIPT_INVALID_ARGUMENT;
         }
+        if (FindActiveInstance(step.instance) == m_instance_count)
+        {
+            return ZE_SCRIPT_INVALID_STATE;
+        }
         ScriptHostCallLease lease{m_busy, m_reset_pending, *this};
         const auto          status = m_api.fixed_update(m_world, &step, diagnostic);
+        if (m_reset_pending)
+        {
+            return ZE_SCRIPT_INVALID_STATE;
+        }
+        if (status != ZE_SCRIPT_OK)
+        {
+            m_failed = true;
+        }
+        return status;
+    }
+
+    ZE_ScriptStatus ScriptBackendHost::Stop(const ZE_ScriptStepDesc& step, ZE_ScriptDiagnostic* diagnostic) noexcept
+    {
+        if (!m_world || !m_activated || m_busy)
+        {
+            return ZE_SCRIPT_INVALID_STATE;
+        }
+        if (step.struct_size < sizeof(ZE_ScriptStepDesc) || step.reserved || !step.token || !step.instance)
+        {
+            return ZE_SCRIPT_INVALID_ARGUMENT;
+        }
+        const auto index = FindActiveInstance(step.instance);
+        if (index == m_instance_count)
+        {
+            return ZE_SCRIPT_INVALID_STATE;
+        }
+        ScriptHostCallLease lease{m_busy, m_reset_pending, *this};
+        const auto          status = m_api.stop_instance(m_world, &step, diagnostic);
+        m_instances[index].Active  = false;
+        return m_reset_pending ? ZE_SCRIPT_INVALID_STATE : status;
+    }
+
+    ZE_ScriptStatus ScriptBackendHost::Frame(const ZE_ScriptStepDesc& step, ZE_ScriptDiagnostic* diagnostic) noexcept
+    {
+        if (!m_world || !m_activated || m_failed || m_busy)
+        {
+            return ZE_SCRIPT_INVALID_STATE;
+        }
+        if (step.struct_size < sizeof(ZE_ScriptStepDesc) || step.reserved || !step.token || !step.instance || !std::isfinite(step.delta_seconds) || step.delta_seconds < 0.f)
+        {
+            return ZE_SCRIPT_INVALID_ARGUMENT;
+        }
+        if (FindActiveInstance(step.instance) == m_instance_count)
+        {
+            return ZE_SCRIPT_INVALID_STATE;
+        }
+        ScriptHostCallLease lease{m_busy, m_reset_pending, *this};
+        const auto          status = m_api.frame_update(m_world, &step, diagnostic);
         if (m_reset_pending)
         {
             return ZE_SCRIPT_INVALID_STATE;
@@ -225,7 +269,7 @@ namespace ZEngine::Gameplay
         size_t expected = 0;
         for (size_t i = 0; i < m_instance_count; ++i)
         {
-            if (EqualAsset(m_instances[i].Asset, request.asset))
+            if (m_instances[i].Active && EqualAsset(m_instances[i].Asset, request.asset))
             {
                 ++expected;
             }
@@ -274,7 +318,7 @@ namespace ZEngine::Gameplay
             {
                 ++found;
             }
-            if (found == m_instance_count)
+            if (found == m_instance_count || !m_instances[found].Active)
             {
                 status = ZE_SCRIPT_BACKEND_ERROR;
                 break;

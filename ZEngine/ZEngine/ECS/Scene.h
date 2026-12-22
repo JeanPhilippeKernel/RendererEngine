@@ -11,6 +11,8 @@
 
 namespace ZEngine::ECS
 {
+    class ActorManager;
+
     class Scene
     {
     public:
@@ -159,10 +161,13 @@ namespace ZEngine::ECS
         const void* GetComponentRaw(EntityID id, ComponentTypeID type_id) const;
 
     private:
+        friend class ActorManager;
+
         EntityRegistry                                                          m_registry;
         Core::Containers::UnorderedHashMap<ComponentTypeID, IComponentStorage*> m_storages;
         Core::Containers::Array<IComponentStorage*>                             m_storages_list; // for iteration in DestroyEntity
         Core::Memory::ArenaAllocator*                                           m_arena               = nullptr;
+        ActorManager*                                                           m_actor_managers      = nullptr;
         uint64_t                                                                m_structural_revision = 0;
         SceneHierarchy                                                          m_hierarchy           = {};
 

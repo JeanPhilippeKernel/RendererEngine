@@ -122,7 +122,7 @@ player and all pickups. The prototype moves a collected pickup under the
 floor; it does not need a native visibility or collision API.
 
 The goal and pickup samples use version 3 manifests. A declaration such as
-`"collect.pickup": {"script": "<pickup.lua asset UUID>", "entity_refs": ["player"]}`
+`"collect.pickup": {"script": "<pickup.lua asset UUID>", "actor_refs": ["player"]}`
 exposes a required `player` field on each pickup attachment. Its script returns
 `{ update }` and reads `tracked.player`; it never embeds the Player's scene UUID.
 Each behavior may declare up to four references to entities with Transforms in

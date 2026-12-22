@@ -140,9 +140,9 @@ def main():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["version"] = 3
         manifest["behaviors"] = {name: {"script": uuid} for name, uuid in manifest["behaviors"].items()}
-        manifest["behaviors"]["sample.move"]["entity_refs"] = ["player"]
+        manifest["behaviors"]["sample.move"]["actor_refs"] = ["player"]
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        rejected_cook(args.cooker, unassigned, env, args.timeout, "sample.move.player: assign an entity from the Outliner")
+        rejected_cook(args.cooker, unassigned, env, args.timeout, "sample.move.player: assign an Actor from the Outliner")
         missing = root / "missing-source"
         missing_source = install_gameplay(missing / "assets")
         (missing_source / "drift.lua").unlink()

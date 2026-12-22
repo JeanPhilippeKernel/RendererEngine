@@ -57,6 +57,8 @@ namespace ZEngine::ECS
         /// Runs an optional behavior operation only on the owner thread between
         /// steps, with the same active-world and empty-command invariants.
         [[nodiscard]] bool Maintain(const EngineContext&, void* request) noexcept;
+        /// Run the variable-rate gameplay phase once while continuous Play is active.
+        [[nodiscard]] bool Frame(EngineContext&, float dt) noexcept;
         /// Route one polled action frame to this active world. Revoking input
         /// discards pending edges; held actions must return to neutral before
         /// they can reach a newly granted world.
@@ -92,9 +94,11 @@ namespace ZEngine::ECS
         uint64_t                                               m_generation     = 0;
         uint32_t                                               m_count          = 0;
         uint32_t                                               m_max_commands   = 0;
+        uint32_t                                               m_actor_count    = 0;
         bool                                                   m_in_step        = false;
         bool                                                   m_failed         = false;
         Input::InputFrame                                      m_input          = {};
+        Input::InputFrame                                      m_frame_input    = {};
         Core::Containers::FixedArray<bool, Input::kMaxActions> m_input_blocked  = {};
         bool                                                   m_input_granted  = false;
     };

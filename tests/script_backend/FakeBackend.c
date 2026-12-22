@@ -36,7 +36,7 @@ static ZE_ScriptStatus ZE_SCRIPT_CALL CreateWorld(const ZE_ScriptHostAPI* host, 
         return ZE_SCRIPT_INVALID_ARGUMENT;
     }
     const ZE_ScriptInstanceDesc* instance = &desc->instances[0];
-    if (g_mode < FAKE_BACKEND_RELOAD_VALID && (instance->struct_size < sizeof(*instance) || instance->instance != 7 || instance->entity != 9 || instance->code.size != 2 || !instance->code.data || instance->code.data[0] != 'g' || instance->code.data[1] != 'o' || instance->field_count != 1 || !instance->fields || instance->fields[0].type != ZE_SCRIPT_FIELD_NUMBER))
+    if (g_mode < FAKE_BACKEND_RELOAD_VALID && (instance->struct_size < sizeof(*instance) || instance->instance != 7 || instance->actor != 9 || instance->code.size != 2 || !instance->code.data || instance->code.data[0] != 'g' || instance->code.data[1] != 'o' || instance->field_count != 1 || !instance->fields || instance->fields[0].type != ZE_SCRIPT_FIELD_NUMBER))
     {
         return ZE_SCRIPT_INVALID_ARGUMENT;
     }
@@ -95,6 +95,12 @@ static void ZE_SCRIPT_CALL Destroy(ZE_ScriptBackendWorld* world)
         ++g_destroyed;
         g_live = 0;
     }
+}
+
+static ZE_ScriptStatus ZE_SCRIPT_CALL Stop(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic)
+{
+    (void) diagnostic;
+    return world == (ZE_ScriptBackendWorld*) (void*) &g_world && g_live && step ? ZE_SCRIPT_OK : ZE_SCRIPT_INVALID_ARGUMENT;
 }
 
 static ZE_ScriptStatus ZE_SCRIPT_CALL PlanReload(ZE_ScriptBackendWorld* world, const ZE_ScriptReloadRequest* request, ZE_ScriptReloadPlan** output, ZE_ScriptDiagnostic* diagnostic)
@@ -266,6 +272,8 @@ const ZE_ScriptBackendAPI* ZE_SCRIPT_CALL FakeBackendQuery(uint32_t host_major, 
         .create_world  = CreateWorld,
         .activate      = Activate,
         .fixed_update  = Update,
+        .frame_update  = Update,
+        .stop_instance = Stop,
         .destroy_world = Destroy,
     };
     (void) host_max_minor;

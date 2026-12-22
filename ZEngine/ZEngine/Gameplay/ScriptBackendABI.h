@@ -44,7 +44,8 @@ extern "C"
     typedef uint64_t                        ZE_ScriptWorldId;
     typedef uint64_t                        ZE_ScriptInstanceId;
     typedef uint64_t                        ZE_ScriptCallToken;
-    typedef uint64_t                        ZE_ScriptEntityHandle;
+    /** Opaque world-scoped Actor identity; never a native pointer or ECS ID. */
+    typedef uint64_t                        ZE_ScriptActorHandle;
 
     /** Backend-owned opaque world; release it with destroy_world. */
     typedef struct ZE_ScriptBackendWorld    ZE_ScriptBackendWorld;
@@ -75,7 +76,7 @@ extern "C"
     typedef ZE_ScriptUUID ZE_ScriptAssetId;
 
 #define ZE_SCRIPT_FIELD_NUMBER UINT32_C(1)
-#define ZE_SCRIPT_FIELD_ENTITY UINT32_C(2)
+#define ZE_SCRIPT_FIELD_ACTOR  UINT32_C(2)
 
     /** Name and type of a host-owned field exposed to an instance. */
     typedef struct ZE_ScriptFieldDesc
@@ -101,7 +102,7 @@ extern "C"
         uint32_t                  struct_size;
         uint32_t                  reserved;
         ZE_ScriptInstanceId       instance;
-        ZE_ScriptEntityHandle     entity;
+        ZE_ScriptActorHandle      actor;
         ZE_ScriptAssetId          asset;
         ZE_ScriptText             behavior;
         ZE_ScriptText             code_format;
@@ -167,27 +168,29 @@ extern "C"
 
         /** Read a named number field owned by the host. */
         ZE_ScriptStatus(ZE_SCRIPT_CALL* read_number)(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, ZE_ScriptText field, double* output);
-        /** Resolve a declared entity-reference field to a world-scoped handle. */
-        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_reference)(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, ZE_ScriptText field, ZE_ScriptEntityHandle* output);
+        /** Resolve a declared Actor-reference field; NOT_FOUND means it was destroyed. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_reference)(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, ZE_ScriptText field, ZE_ScriptActorHandle* output);
         /** Read a named input action from the current step snapshot. */
         ZE_ScriptStatus(ZE_SCRIPT_CALL* read_action)(void* context, ZE_ScriptCallToken token, ZE_ScriptText action, ZE_ScriptActionValue* output);
-        /** Resolve an admitted entity UUID to a world-scoped handle. */
-        ZE_ScriptStatus(ZE_SCRIPT_CALL* resolve_entity)(void* context, ZE_ScriptCallToken token, const ZE_ScriptUUID* uuid, ZE_ScriptEntityHandle* output);
-        /** Read an entity's position from the current step snapshot. */
-        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_position)(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity, ZE_ScriptVec3* output);
+        /** Resolve an admitted Actor UUID to a world-scoped handle. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* resolve_actor)(void* context, ZE_ScriptCallToken token, const ZE_ScriptUUID* uuid, ZE_ScriptActorHandle* output);
+        /** Read an Actor's position from the current step snapshot. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_position)(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle actor, ZE_ScriptVec3* output);
         /** Stage an admitted position write for publication after the step. */
-        ZE_ScriptStatus(ZE_SCRIPT_CALL* stage_position)(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity, const ZE_ScriptVec3* value);
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* stage_position)(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle actor, const ZE_ScriptVec3* value);
         /** Stage an instance's status text for publication after the step. */
         ZE_ScriptStatus(ZE_SCRIPT_CALL* stage_status)(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, ZE_ScriptText text);
-        /** Optional since ABI 1.1. Messages are borrowed and observable even if
+        /** Messages are borrowed and observable even if
          * an update later fails. Token zero identifies admitted initialization
          * or committed reload diagnostics, outside an update. */
         ZE_ScriptStatus(ZE_SCRIPT_CALL* log)(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, uint32_t level, ZE_ScriptText text);
-        /** Optional since 1.2; NOT_FOUND means the live entity has no such
+        /** NOT_FOUND means the live Actor has no such
          * component. Values are snapshots; no ECS address escapes the host. */
-        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_transform)(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity, ZE_ScriptTransform* output);
-        /** Read a copied rigid body descriptor; optional since ABI 1.2. */
-        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_rigid_body)(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity, ZE_ScriptRigidBody* output);
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_transform)(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle actor, ZE_ScriptTransform* output);
+        /** Read a copied rigid body descriptor. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* read_rigid_body)(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle actor, ZE_ScriptRigidBody* output);
+        /** Queue destruction of the current Actor at the next safe boundary. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* destroy_actor)(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle actor);
     } ZE_ScriptHostAPI;
 
     /** Descriptors and code are borrowed for create_world only. The backend must
@@ -242,6 +245,10 @@ extern "C"
         ZE_ScriptStatus(ZE_SCRIPT_CALL* activate)(ZE_ScriptBackendWorld* world, ZE_ScriptDiagnostic* diagnostic);
         /** Run one instance under the host-provided call token. */
         ZE_ScriptStatus(ZE_SCRIPT_CALL* fixed_update)(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic);
+        /** Run one Actor's variable-rate callback once per active game frame. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* frame_update)(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic);
+        /** Retire one Actor's script before its entity and components are destroyed. */
+        ZE_ScriptStatus(ZE_SCRIPT_CALL* stop_instance)(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic);
         /** Release a world and its backend-owned resources. */
         void(ZE_SCRIPT_CALL* destroy_world)(ZE_ScriptBackendWorld* world);
 
@@ -257,7 +264,7 @@ extern "C"
         void(ZE_SCRIPT_CALL* discard_reload)(ZE_ScriptBackendWorld* world, ZE_ScriptReloadCandidate* candidate);
         /** Release a plan and end the request's borrowed source lifetime. */
         void(ZE_SCRIPT_CALL* release_plan)(ZE_ScriptBackendWorld* world, ZE_ScriptReloadPlan* plan);
-        /** Since 1.3, publication transfers the candidate to the world but
+        /** Publication transfers the candidate to the world but
          * does not destroy retired VMs. The host collects after publication. */
         void(ZE_SCRIPT_CALL* collect_retired)(ZE_ScriptBackendWorld* world);
     } ZE_ScriptBackendAPI;

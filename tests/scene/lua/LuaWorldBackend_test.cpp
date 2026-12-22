@@ -22,6 +22,7 @@ class LuaWorldBackendTest : public testing::Test
 protected:
     ZEngine::Core::Memory::MemoryManager Memory       = {};
     ZEngine::ECS::Scene                  World        = {};
+    ZEngine::ECS::ActorManager           Actors       = {};
     const uuids::uuid                    Manifest     = uuids::uuid::from_string("00000000-0000-0000-0000-000000000010").value();
     const uuids::uuid                    FirstId      = uuids::uuid::from_string("00000000-0000-0000-0000-000000000001").value();
     const uuids::uuid                    SecondId     = uuids::uuid::from_string("00000000-0000-0000-0000-000000000002").value();
@@ -32,10 +33,12 @@ protected:
     {
         Memory.Initialize(ZMega(64), {});
         World.Initialize(&Memory.MainArena);
+        Actors.Initialize(&Memory.MainArena, World);
     }
 
     void TearDown() override
     {
+        Actors.Shutdown();
         World.Shutdown();
         Memory.Shutdown();
     }
@@ -81,7 +84,7 @@ TEST_F(LuaWorldBackendTest, AbiPreservesFieldsReferencesAndWholeStepSnapshots)
     ZEngine::Gameplay::LuaWorldSource sources[2] = {};
     sources[0].Target                            = first;
     sources[0].Script                            = FirstScript;
-    sources[0].Source                            = "return {function(dt, self, _, _, _, settings) return self.x + settings.speed * dt, self.y, self.z, 'first' end}";
+    sources[0].Source                            = "return {on_fixed_update = function(self, dt) local t = self:get_component('Transform'); local p = t.position; t:set_position(p.x + self.fields.speed * dt, p.y, p.z); self:set_status('first') end}";
     sources[0].Numbers.Count                     = 1;
     auto& number                                 = sources[0].Numbers.Entries[0];
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(number.Name.data(), number.Name.size(), "speed"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
@@ -90,11 +93,11 @@ TEST_F(LuaWorldBackendTest, AbiPreservesFieldsReferencesAndWholeStepSnapshots)
     number.Max                  = 3.f;
     sources[1].Target           = second;
     sources[1].Script           = SecondScript;
-    sources[1].Source           = "return {function(_, self, _, tracked) return self.x + tracked.player.x, self.y, self.z, 'second' end}";
+    sources[1].Source           = "return {on_fixed_update = function(self) local t = self:get_component('Transform'); local p = t.position; local r = self.references.player:get_component('Transform').position; t:set_position(p.x + r.x, p.y, p.z); self:set_status('second') end}";
     sources[1].References.Count = 1;
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(sources[1].References.Names[0].data(), sources[1].References.Names[0].size(), "player"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
 
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, sources)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, sources)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -104,6 +107,137 @@ TEST_F(LuaWorldBackendTest, AbiPreservesFieldsReferencesAndWholeStepSnapshots)
     EXPECT_STREQ(state->Text.data(), "first");
 }
 
+TEST_F(LuaWorldBackendTest, ActorCallbacksUseIndependentFieldsAndComponents)
+{
+    const auto first          = Entity(FirstId, 1.f, "first");
+    const auto second         = Entity(SecondId, 10.f, "second");
+    auto*      first_binding  = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
+    auto*      second_binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(second);
+    ASSERT_NE(first_binding, nullptr);
+    ASSERT_NE(second_binding, nullptr);
+    ASSERT_EQ(ZEngine::Helpers::secure_strcpy(first_binding->Numbers[0].Name.data(), first_binding->Numbers[0].Name.size(), "speed"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+    ASSERT_EQ(ZEngine::Helpers::secure_strcpy(second_binding->Numbers[0].Name.data(), second_binding->Numbers[0].Name.size(), "speed"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+    first_binding->Numbers[0].Value              = 2.f;
+    second_binding->Numbers[0].Value             = 4.f;
+
+    static constexpr std::string_view source     = R"lua(
+        return {
+            on_create = function(self) self.state.created = self.fields.speed end,
+            on_update = function(self, dt)
+                if self.state.created ~= self.fields.speed then local fail = nil + 1 end
+                local transform = self:get_component("Transform")
+                local p = transform.position
+                transform:set_position(p.x, p.y + dt, p.z)
+            end,
+            on_fixed_update = function(self, dt)
+                if self.state.created ~= self.fields.speed then local fail = nil + 1 end
+                local transform = self:get_component("Transform")
+                local p = transform.position
+                transform:set_position(p.x + self.fields.speed * dt, p.y, p.z)
+            end
+        }
+    )lua";
+    ZEngine::Gameplay::LuaWorldSource sources[2] = {};
+    for (size_t i = 0; i < 2; ++i)
+    {
+        sources[i].Target        = i == 0 ? first : second;
+        sources[i].Script        = FirstScript;
+        sources[i].Source        = source;
+        sources[i].Numbers.Count = 1;
+        auto& number             = sources[i].Numbers.Entries[0];
+        ASSERT_EQ(ZEngine::Helpers::secure_strcpy(number.Name.data(), number.Name.size(), "speed"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+        number.Min = 0.f;
+        number.Max = 10.f;
+    }
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, sources)};
+    ASSERT_NE(state, nullptr);
+    EXPECT_EQ(Actors.Count(), 2u);
+    ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+    const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+    ASSERT_TRUE(ZEngine::Gameplay::FrameLuaWorld(*state, World, 0.25f, read));
+    EXPECT_FLOAT_EQ(World.GetComponent<ZEngine::ECS::Components::TransformComponent>(first)->Position.y, 0.25f);
+    EXPECT_FLOAT_EQ(World.GetComponent<ZEngine::ECS::Components::TransformComponent>(second)->Position.y, 0.25f);
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(first), 2.f);
+    EXPECT_FLOAT_EQ(Position(second), 12.f);
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(first), 3.f);
+    EXPECT_FLOAT_EQ(Position(second), 14.f);
+}
+
+TEST_F(LuaWorldBackendTest, ActorDestructionRunsCallbackBeforeEntityRetirement)
+{
+    ZEngine::Core::Memory::ArenaAllocator arena = {};
+    Memory.MainArena.CreateSubArena(ZMega(2), &arena);
+    ZEngine::Logging::LoggerConfiguration configuration = {};
+    configuration.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    configuration.RingBufferSize                        = 16;
+    ZEngine::Logging::Logger::Initialize(&arena, configuration);
+    ZEngine::Logging::Logger::SetMinLevel(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO);
+    size_t callbacks = 0;
+    const auto cookie = ZEngine::Logging::Logger::AddEventHandler({[](void* opaque, const ZEngine::Logging::LogMessage& message) {
+        if (message.Channel == ZEngine::Logging::LogChannel::GAME && std::string_view(message.Message).find("Actor retired with Transform") != std::string_view::npos)
+        {
+            ++*static_cast<size_t*>(opaque);
+        }
+    }, &callbacks});
+    const auto                        entity = Entity(FirstId, 3.f, "first");
+    ZEngine::Gameplay::LuaWorldSource source = {};
+    source.Target                            = entity;
+    source.Script                            = FirstScript;
+    source.Source                            = R"lua(return {
+        on_create = function(self) end,
+        on_destroy = function(self)
+            local transform = self:get_component("Transform")
+            if transform and transform.position.x == 3 then
+                log.info("Actor retired with Transform")
+            end
+        end
+    })lua";
+    {
+        ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
+        ASSERT_NE(state, nullptr);
+        ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+        const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+        ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+        World.DestroyEntity(entity);
+        EXPECT_FALSE(World.IsAlive(entity));
+        EXPECT_EQ(Actors.Count(), 0u);
+        ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    }
+    ZEngine::Logging::Logger::RemoveEventHandler(cookie);
+    ZEngine::Logging::Logger::Dispose();
+    arena.Shutdown();
+    EXPECT_EQ(callbacks, 1u);
+}
+
+TEST_F(LuaWorldBackendTest, ActorCanRequestDeferredDestruction)
+{
+    const auto                        entity = Entity(FirstId, 3.f, "first");
+    ZEngine::Gameplay::LuaWorldSource source = {};
+    source.Target                            = entity;
+    source.Script                            = FirstScript;
+    source.Source                            = R"lua(return {
+        on_fixed_update = function(self, dt)
+            self:destroy()
+        end
+    })lua";
+    ZEngine::ECS::WorldCommands commands     = {};
+    commands.Initialize(&Memory.MainArena);
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
+    ASSERT_NE(state, nullptr);
+    ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+    const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read, &commands));
+    EXPECT_TRUE(World.IsAlive(entity));
+    EXPECT_EQ(Actors.Count(), 1u);
+    commands.Flush(World);
+    EXPECT_FALSE(World.IsAlive(entity));
+    EXPECT_EQ(Actors.Count(), 0u);
+    EXPECT_TRUE(state->Retired[0]);
+    EXPECT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read, &commands));
+}
+
 TEST_F(LuaWorldBackendTest, FailedLaterInstanceDiscardsEarlierStagedWrites)
 {
     const auto                        first      = Entity(FirstId, 1.f, "first");
@@ -111,11 +245,11 @@ TEST_F(LuaWorldBackendTest, FailedLaterInstanceDiscardsEarlierStagedWrites)
     ZEngine::Gameplay::LuaWorldSource sources[2] = {};
     sources[0].Target                            = first;
     sources[0].Script                            = FirstScript;
-    sources[0].Source                            = "return {function(_, self) return self.x + 1, self.y, self.z end}";
+    sources[0].Source                            = "return {on_fixed_update = function(self) local t = self:get_component('Transform'); local p = t.position; t:set_position(p.x + 1, p.y, p.z) end}";
     sources[1].Target                            = second;
     sources[1].Script                            = SecondScript;
-    sources[1].Source                            = "return {function(dt, self) if dt < 0 then while true do end end return self.x, self.y, self.z end}";
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, sources)};
+    sources[1].Source                            = "return {on_fixed_update = function(self, dt) if dt < 0 then while true do end end end}";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, sources)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read  = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -126,15 +260,25 @@ TEST_F(LuaWorldBackendTest, FailedLaterInstanceDiscardsEarlierStagedWrites)
     EXPECT_EQ(state->ActiveStep, nullptr);
 }
 
-TEST_F(LuaWorldBackendTest, EmbeddedEntityReferencesRemainUsableAcrossSteps)
+TEST_F(LuaWorldBackendTest, ActorReferencesRemainUsableAcrossSteps)
 {
     const auto first = Entity(FirstId, 1.f, "first");
     Entity(SecondId, 2.f);
+    auto* binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
+    ASSERT_NE(binding, nullptr);
+    ASSERT_EQ(ZEngine::Helpers::secure_strcpy(binding->References[0].Name.data(), binding->References[0].Name.size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+    binding->References[0].Target            = SecondId;
     ZEngine::Gameplay::LuaWorldSource source = {};
     source.Target                            = first;
     source.Script                            = FirstScript;
-    source.Source                            = "return {function(_, self, _, tracked) return self.x + tracked[1].x, self.y, self.z end, '00000000-0000-0000-0000-000000000002'}";
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
+    source.References.Count                  = 1;
+    ASSERT_EQ(ZEngine::Helpers::secure_strcpy(source.References.Names[0].data(), source.References.Names[0].size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+    source.Source = R"lua(return { on_fixed_update = function(self, dt)
+        local t = self:get_component("Transform")
+        local other = self.references.target:get_component("Transform")
+        t:set_position(t.position.x + other.position.x, t.position.y, t.position.z)
+    end })lua";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -144,21 +288,56 @@ TEST_F(LuaWorldBackendTest, EmbeddedEntityReferencesRemainUsableAcrossSteps)
     EXPECT_FLOAT_EQ(Position(first), 5.f);
 }
 
+TEST_F(LuaWorldBackendTest, DestroyedActorReferenceBecomesNil)
+{
+    const auto first   = Entity(FirstId, 1.f, "first");
+    const auto second  = Entity(SecondId, 2.f);
+    auto*      binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
+    ASSERT_NE(binding, nullptr);
+    ASSERT_EQ(ZEngine::Helpers::secure_strcpy(binding->References[0].Name.data(), binding->References[0].Name.size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+    binding->References[0].Target            = SecondId;
+    ZEngine::Gameplay::LuaWorldSource source = {};
+    source.Target                            = first;
+    source.Script                            = FirstScript;
+    source.References.Count                  = 1;
+    ASSERT_EQ(ZEngine::Helpers::secure_strcpy(source.References.Names[0].data(), source.References.Names[0].size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
+    source.Source = R"lua(return { on_fixed_update = function(self, dt)
+        local t = self:get_component("Transform")
+        if self.references.target then
+            t:set_position(2, t.position.y, t.position.z)
+        else
+            t:set_position(3, t.position.y, t.position.z)
+        end
+    end })lua";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
+    ASSERT_NE(state, nullptr);
+    ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+    const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(first), 2.f);
+    World.DestroyEntity(second);
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(first), 3.f);
+}
+
 TEST_F(LuaWorldBackendTest, SeparateWorldLifetimesReceiveDistinctOpaqueHandles)
 {
     const auto                        first  = Entity(FirstId, 1.f, "first");
     ZEngine::Gameplay::LuaWorldSource source = {};
     source.Target                            = first;
     source.Script                            = FirstScript;
-    source.Source                            = "return {function(_, self) return self.x, self.y, self.z end}";
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> one{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> two{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
+    source.Source                            = "return {on_fixed_update = function(self) end}";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> one{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(one, nullptr);
+    ASSERT_EQ(one->ActorIdentityCount, 1u);
+    const auto first_instance = one->InstanceIds[0];
+    const auto first_handle   = one->ActorIdentityHandles[0].Handle;
+    one.reset();
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> two{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(two, nullptr);
-    ASSERT_EQ(one->EntityHandleCount, 1u);
-    ASSERT_EQ(two->EntityHandleCount, 1u);
-    EXPECT_NE(one->InstanceIds[0], two->InstanceIds[0]);
-    EXPECT_NE(one->EntityHandles[0].Handle, two->EntityHandles[0].Handle);
+    ASSERT_EQ(two->ActorIdentityCount, 1u);
+    EXPECT_NE(first_instance, two->InstanceIds[0]);
+    EXPECT_NE(first_handle, two->ActorIdentityHandles[0].Handle);
 }
 
 TEST_F(LuaWorldBackendTest, ScriptMessagesAndErrorsReachLoggerEvents)
@@ -188,9 +367,9 @@ TEST_F(LuaWorldBackendTest, ScriptMessagesAndErrorsReachLoggerEvents)
     ZEngine::Gameplay::LuaWorldSource source = {};
     source.Target = entity;
     source.Script = FirstScript;
-    source.Source = "log.info('initialized'); return {function() log.warn('hello'); local x = nil + 1 end}";
+    source.Source                            = "log.info('initialized'); return {on_fixed_update = function(self) log.warn('hello'); local x = nil + 1 end}";
     {
-        ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
+        ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
         ASSERT_NE(state, nullptr);
         ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
         const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -221,8 +400,8 @@ TEST_F(LuaWorldBackendTest, ReadsComponentsAndStagesSelfPosition)
     source.Script = FirstScript;
     source.References.Count = 1;
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(source.References.Names[0].data(), source.References.Names[0].size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
-    source.Source = "return {function(_, self, _, tracked) local t = self:get_component('Transform'); local b = tracked.target:get_component('RigidBody'); if self:get_component('RigidBody') == nil then t:set_position(t.position.x + b.mass, t.rotation.y, t.scale.z) end end}";
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
+    source.Source = "return {on_fixed_update = function(self) local t = self:get_component('Transform'); local b = self.references.target:get_component('RigidBody'); if self:get_component('RigidBody') == nil then t:set_position(t.position.x + b.mass, t.rotation.y, t.scale.z) end end}";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -240,8 +419,8 @@ TEST_F(LuaWorldBackendTest, RetainedComponentHandlesExpireAtEndOfCallback)
     ZEngine::Gameplay::LuaWorldSource source = {};
     source.Target = first;
     source.Script = FirstScript;
-    source.Source = "local saved; return {function(_, self) saved = saved or self:get_component('Transform'); saved:set_position(7, 0, 0) end}";
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
+    source.Source                            = "local saved; return {on_fixed_update = function(self) saved = saved or self:get_component('Transform'); saved:set_position(7, 0, 0) end}";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -263,8 +442,8 @@ TEST_F(LuaWorldBackendTest, RejectsWritesToReferencedEntities)
     source.Script = FirstScript;
     source.References.Count = 1;
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(source.References.Names[0].data(), source.References.Names[0].size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
-    source.Source = "return {function(_, self, _, tracked) self:get_component('Transform'):set_position(7, 0, 0); tracked.target:get_component('Transform'):set_position(9, 0, 0) end}";
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {&source, 1})};
+    source.Source = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(7, 0, 0); self.references.target:get_component('Transform'):set_position(9, 0, 0) end}";
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
@@ -287,17 +466,17 @@ TEST_F(LuaWorldBackendTest, ReloadReadsFromMountedMemoryVFS)
     ASSERT_TRUE(write("/gameplay.zegameplay", R"({"version":1,"behaviors":{"first":"00000000-0000-0000-0000-000000000011"}})"));
     ASSERT_TRUE(write("/gameplay.zegameplay.meta", R"({"uuid":"00000000-0000-0000-0000-000000000010","importer":"LuaGameplayManifestImporter","settings":[]})"));
     ASSERT_TRUE(write("/first.lua.meta", R"({"uuid":"00000000-0000-0000-0000-000000000011","importer":"LuaScriptImporter","settings":[]})"));
-    ASSERT_TRUE(write("/first.lua", "return {function() return 1, 0, 0 end}"));
+    ASSERT_TRUE(write("/first.lua", "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(1, 0, 0) end}"));
     const auto entity = Entity(FirstId, 0.f, "first");
     const ZEngine::Gameplay::LuaProjectVFS project = {&files, VFS::VFSPath::Parse("/gameplay.zegameplay").Value()};
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(entity), 1.f);
-    ASSERT_TRUE(write("/first.lua", "return {function() return 2, 0, 0 end}"));
+    ASSERT_TRUE(write("/first.lua", "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(2, 0, 0) end}"));
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = project, .IsCurrent = +[](void*, uint64_t revision) noexcept { return revision == 2; }, .WatchRevision = 2, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
@@ -358,7 +537,7 @@ protected:
         std::ofstream(Root / "gameplay.zegameplay.meta") << R"({"uuid":"00000000-0000-0000-0000-000000000010","importer":"LuaGameplayManifestImporter","settings":[]})";
         std::ofstream(Root / "first.lua.meta") << R"({"uuid":"00000000-0000-0000-0000-000000000011","importer":"LuaScriptImporter","settings":[]})";
         std::ofstream(Root / "second.lua.meta") << R"({"uuid":"00000000-0000-0000-0000-000000000012","importer":"LuaScriptImporter","settings":[]})";
-        const char* code = "local count = 0 return {function() count = count + 1 return count, 0, 0 end}";
+        const char* code = "local count = 0 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
         std::ofstream(FirstPath) << code;
         std::ofstream(Root / "second.lua") << code;
     }
@@ -372,20 +551,56 @@ protected:
     }
 };
 
+TEST_F(LuaLiveReloadTest, ActorReloadCallsReloadWithoutRecreatingActor)
+{
+    std::ofstream(FirstPath, std::ios::trunc) << R"lua(return {
+        on_create = function(self) self.state.amount = 1 end,
+        on_fixed_update = function(self, dt)
+            local t = self:get_component("Transform")
+            local p = t.position
+            t:set_position(p.x + self.state.amount, p.y, p.z)
+        end
+    })lua";
+    const auto                                                first = Entity(FirstId, 0.f, "first");
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
+    ASSERT_NE(state, nullptr);
+    ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+    const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(first), 1.f);
+    const auto actor = Actors.Find(first);
+
+    std::ofstream(FirstPath, std::ios::trunc) << R"lua(return {
+        on_create = function(self) self.state.amount = 100 end,
+        on_reload = function(self) self.state.amount = 7 end,
+        on_fixed_update = function(self, dt)
+            local t = self:get_component("Transform")
+            local p = t.position
+            t:set_position(p.x + self.state.amount, p.y, p.z)
+        end
+    })lua";
+    LuaLiveReloadWatch                   watch = {.Revision = 2};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
+    ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(first), 8.f);
+    EXPECT_EQ(Actors.Find(first), actor);
+}
+
 TEST_F(LuaLiveReloadTest, ReconcilesSourceAndPreservesUnaffectedState)
 {
     const auto first = Entity(FirstId, 0.f, "first");
     const auto second = Entity(SecondId, 0.f, "second");
     const auto third_id = uuids::uuid::from_string("00000000-0000-0000-0000-000000000003").value();
     const auto third = Entity(third_id, 0.f, "first");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
-    std::ofstream(FirstPath, std::ios::trunc) << "local count = 100 return {function() count = count + 1 return count, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "local count = 100 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
     LuaLiveReloadWatch watch = {.Revision = 2};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
@@ -422,7 +637,7 @@ TEST_F(LuaLiveReloadTest, RepeatedReplacementRetiresOldInstancesAndPreservesOthe
     const auto second = Entity(SecondId, 0.f, "second");
     const auto third_id = uuids::uuid::from_string("00000000-0000-0000-0000-000000000003").value();
     const auto third = Entity(third_id, 0.f, "first");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
@@ -432,9 +647,7 @@ TEST_F(LuaLiveReloadTest, RepeatedReplacementRetiresOldInstancesAndPreservesOthe
     for (uint64_t generation = 1; generation <= 100; ++generation)
     {
         const bool alternate = generation % 2 == 0;
-        std::ofstream(FirstPath, std::ios::trunc) << (alternate
-            ? "local count = 10 return {function() count = count + 1 return count, 0, 0 end}"
-            : "local count = 20 return {function() count = count + 1 return count, 0, 0 end}");
+        std::ofstream(FirstPath, std::ios::trunc) << (alternate ? "local count = 10 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}" : "local count = 20 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}");
         ++watch.Revision;
         poll.WatchRevision = watch.Revision;
         state->Reload.RetryAfter = {};
@@ -460,13 +673,13 @@ TEST_F(LuaLiveReloadTest, SupersededCandidateLeavesRunningInstancesUntouched)
 {
     const auto first = Entity(FirstId, 0.f, "first");
     Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
-    std::ofstream(FirstPath, std::ios::trunc) << "return {function() return 99, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(99, 0, 0) end}";
     LuaLiveReloadWatch watch = {.Revision = 2, .ChangeOnCall = 5};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
@@ -485,14 +698,14 @@ TEST_F(LuaLiveReloadTest, ChangedSourceBeforePublicationRejectsCandidateWithoutW
 {
     const auto first = Entity(FirstId, 0.f, "first");
     const auto second = Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
-    std::ofstream(FirstPath, std::ios::trunc) << "return {function() return 99, 0, 0 end}";
-    LuaLiveReloadWatch watch = {.ReplacePath = &FirstPath, .Replacement = "return {function() return 42, 0, 0 end}", .Revision = 2, .ReplaceOnCall = 5};
+    std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(99, 0, 0) end}";
+    LuaLiveReloadWatch                   watch = {.ReplacePath = &FirstPath, .Replacement = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(42, 0, 0) end}", .Revision = 2, .ReplaceOnCall = 5};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_GE(watch.Calls, 5u);
@@ -513,7 +726,7 @@ TEST_F(LuaLiveReloadTest, InvalidEditKeepsOldCodeAndLaterSaveRecovers)
 {
     const auto first = Entity(FirstId, 0.f, "first");
     Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
@@ -526,7 +739,7 @@ TEST_F(LuaLiveReloadTest, InvalidEditKeepsOldCodeAndLaterSaveRecovers)
     EXPECT_EQ(state->Reload.SeenRevision, 1u);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 2.f);
-    std::ofstream(FirstPath, std::ios::trunc) << "return {function() return 9, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     state->Reload.RetryAfter = {};
     watch.Revision = 3;
     poll.WatchRevision = watch.Revision;
@@ -539,13 +752,13 @@ TEST_F(LuaLiveReloadTest, ManifestChangesRequireRestart)
 {
     const auto first = Entity(FirstId, 0.f, "first");
     Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
-    std::ofstream(FirstPath, std::ios::trunc) << "return {function() return 9, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     std::ofstream(ManifestPath, std::ios::trunc) << R"({"version":2,"actions":{"jump":"A"},"behaviors":{"first":"00000000-0000-0000-0000-000000000011","second":"00000000-0000-0000-0000-000000000012"}})";
     LuaLiveReloadWatch watch = {.Revision = 2};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
@@ -559,13 +772,13 @@ TEST_F(LuaLiveReloadTest, UnverifiedWatcherDoesNotPublishChanges)
 {
     const auto first = Entity(FirstId, 0.f, "first");
     Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
-    std::ofstream(FirstPath, std::ios::trunc) << "return {function() return 9, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     LuaLiveReloadWatch watch = {.Revision = 2};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = false};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
@@ -582,7 +795,7 @@ TEST_F(LuaLiveReloadTest, ReplacedComponentRequiresRestart)
 {
     const auto first = Entity(FirstId, 0.f, "first");
     Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
@@ -590,7 +803,7 @@ TEST_F(LuaLiveReloadTest, ReplacedComponentRequiresRestart)
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     World.RemoveComponent<ZEngine::ECS::Components::TransformComponent>(first);
     World.AddComponent<ZEngine::ECS::Components::TransformComponent>(first, {});
-    std::ofstream(FirstPath, std::ios::trunc) << "return {function() return 9, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     LuaLiveReloadWatch watch = {.Revision = 2};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
@@ -601,14 +814,14 @@ TEST_F(LuaLiveReloadTest, ReplacedComponentRequiresRestart)
 
 TEST_F(LuaLiveReloadTest, ComponentDeclarationChangesRequireRestart)
 {
-    std::ofstream(FirstPath, std::ios::trunc) << "--[[zengine-component\n{\"name\":\"first\"}\n]]\nreturn {function() return 1, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "--[[zengine-component\n{\"name\":\"first\"}\n]]\nreturn {on_fixed_update = function(self) self:get_component('Transform'):set_position(1, 0, 0) end}";
     const auto first = Entity(FirstId, 0.f, "first");
     Entity(SecondId, 0.f, "second");
-    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, {}, &Project, true)};
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
-    std::ofstream(FirstPath, std::ios::trunc) << "--[[zengine-component\n{\"name\":\"renamed\"}\n]]\nreturn {function() return 9, 0, 0 end}";
+    std::ofstream(FirstPath, std::ios::trunc) << "--[[zengine-component\n{\"name\":\"renamed\"}\n]]\nreturn {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     LuaLiveReloadWatch watch = {.Revision = 2};
     ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);

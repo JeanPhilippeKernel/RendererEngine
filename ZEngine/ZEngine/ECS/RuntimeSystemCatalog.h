@@ -9,23 +9,27 @@
 
 namespace ZEngine::ECS
 {
+    class ActorManager;
+
     /// Optional owner-thread behavior phase, after the native fixed systems and
     /// before the command flush. Prepare builds private state without running
     /// gameplay. Each successful Prepare transfers one state to the world;
     /// Release must accept both unactivated and previously active state.
     struct RuntimeWorldBehavior
     {
-        void* (*Prepare)(void* context, Scene&, RuntimeBehaviorResources resources) noexcept = nullptr;
+        void* (*Prepare)(void* context, Scene&, ActorManager&, RuntimeBehaviorResources resources) noexcept = nullptr;
         bool (*Update)(void*, Scene&, float, WorldCommands&) noexcept                        = nullptr;
         void (*Release)(void*) noexcept                                                      = nullptr;
         std::string_view (*StatusText)(const void*) noexcept                                 = nullptr;
         void* Context                                                                        = nullptr;
         /// Optional owner-thread work between fixed steps, including while paused.
         void (*Maintain)(void*, Scene&, void* request) noexcept                              = nullptr;
+        /// Optional once-per-frame gameplay phase while continuous Play is active.
+        bool (*FrameUpdate)(void*, Scene&, float, WorldCommands&) noexcept                                  = nullptr;
 
         [[nodiscard]] bool Valid() const noexcept
         {
-            return (!Prepare && !Update && !Release && !StatusText && !Context && !Maintain) || (Prepare && Update && Release);
+            return (!Prepare && !Update && !Release && !StatusText && !Context && !Maintain && !FrameUpdate) || (Prepare && Update && Release);
         }
 
         bool operator==(const RuntimeWorldBehavior&) const noexcept = default;

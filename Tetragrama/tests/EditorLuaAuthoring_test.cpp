@@ -73,7 +73,10 @@ TEST_F(EditorLuaAuthoringTest, FirstBehaviorCreatesUsableCatalogAndStableIdentit
     EXPECT_EQ(initial.Catalog.Manifest.Actions.Count, 0u);
     const auto script = initial.Find(initial.Catalog.ManifestUUID, "collect.pickup");
     ASSERT_FALSE(script.empty());
-    EXPECT_NE(script.find("return { update }"), std::string_view::npos);
+    EXPECT_NE(script.find("on_create = function(self)"), std::string_view::npos);
+    EXPECT_NE(script.find("on_update = function(self, dt)"), std::string_view::npos);
+    EXPECT_NE(script.find("on_fixed_update = function(self, dt)"), std::string_view::npos);
+    EXPECT_NE(script.find("on_destroy = function(self)"), std::string_view::npos);
     EXPECT_TRUE(script.starts_with("--[[zengine-component\n"));
     const auto id      = initial.Catalog.Manifest.Find("collect.pickup")->Script;
     const auto sidecar = Read(Folder / "gameplay.zegameplay.meta");
@@ -206,7 +209,7 @@ TEST_F(EditorLuaAuthoringTest, ExternalScriptRegistersAndSynchronizesItsOwnField
     ASSERT_TRUE(std::filesystem::create_directories(Folder));
     const auto     file    = Folder / "Pickup.lua";
     constexpr auto initial = R"lua(--[[zengine-component
-{"name":"pickup", "entity_refs":["collector"], "number_params":{"points":{"default":5,"min":0,"max":100}}}
+{"name":"pickup", "actor_refs":["collector"], "number_params":{"points":{"default":5,"min":0,"max":100}}}
 ]]
 error("The editor must not execute this file")
 )lua";

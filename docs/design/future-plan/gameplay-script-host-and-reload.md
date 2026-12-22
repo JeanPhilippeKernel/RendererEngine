@@ -15,7 +15,7 @@ backend used to test the contract, not part of this implementation.
 
 ## Goal and developer experience
 
-A developer attaches scripts to entities and edits their exposed values using
+A developer attaches scripts to scene objects and edits their exposed values using
 the existing component and Inspector workflows. While Play is running, saving a
 script reloads its affected instances without restarting the scene. An error in
 the replacement leaves the previous version active and reports which script
@@ -24,6 +24,48 @@ failed. Unrelated instances keep running and retain their temporary state.
 The host owns this experience and policy. A backend implements it for a
 specific language. Lua is first; adding a C# backend later must not require a
 separate editor workflow or a scene format tied to C# objects.
+
+### Actor-facing Lua callbacks
+
+```lua
+return {
+    on_create = function(self)
+        self.state.elapsed = 0
+    end,
+    on_update = function(self, dt)
+        self.state.elapsed = self.state.elapsed + dt
+    end,
+    on_fixed_update = function(self, dt)
+        local transform = self:get_component("Transform")
+        local p = transform.position
+        transform:set_position(p.x + dt, p.y, p.z)
+    end,
+    on_reload = function(self)
+        self.state.elapsed = 0
+    end,
+    on_destroy = function(self)
+        log.info("Actor stopped")
+    end,
+}
+```
+
+Every callback is optional. `self` is the attached Actor; its data lives in
+ECS components. `self.fields` contains declared numeric values,
+`self.references` contains declared Actor references, and `self.actions`
+contains named input. `self.state` belongs to one script instance and is
+transient. Components and Actor method values are callback-scoped and must not
+be retained. Declared references must be assigned to objects with a Transform
+before Play; a referenced Actor destroyed during Play becomes `nil`. The
+current API can read `Transform` and `RigidBody`; position writes and
+`self:destroy()` apply only to the attached Actor.
+
+`on_create` runs once immediately before that instance's first update, and
+`on_destroy` runs once before a created Actor's components are retired.
+Fixed callbacks run at the simulation timestep; `on_update` runs once per
+active frame after fixed steps. Pause runs neither; Step runs one fixed step.
+Reload replaces only affected instances, resets their transient state and
+invokes `on_reload` before their next update without replaying `on_create`.
+An instance that never reached its first update has no create/destroy callback.
 
 ```text
    Save script                       Play world
@@ -67,11 +109,11 @@ builds by this proposal.
   owns a separate `LuaFixedBehavior` VM per instance. Those VMs share the
   world's bounded Lua heap. The backend supports transactional replacement;
   the host still treats an update failure as a world failure.
-- Lua chunks are compiled during preparation and executed by `Start` on the
-  first gameplay update. Execution uses the VM's existing allocation and
-  instruction limits. Bindings currently pass bounded values, including named
-  input, references and numbers, and return position/status results; this is
-  not a general engine API.
+- Lua chunks are compiled during preparation and initialized after publication.
+  Their named callbacks receive an Actor, whose components remain backed by ECS.
+  Execution uses bounded VM allocation and instruction limits. The current API
+  supports named input, number fields, Actor references, Transform and RigidBody
+  reads, own-position writes, logging and deferred self-destruction.
 - Play captures its source and retains an authoring world. Its VFS watch
   deferral remains active through Play retirement. Normal authoring-side event
   delivery therefore cannot simply be assumed available for reload.
@@ -114,13 +156,12 @@ values or validated world-scoped handles, not raw ECS addresses or retained
 language object pointers. A backend cannot claim independent replacement when
 its shared state or lifetime makes that unsafe.
 
-The host preserves the existing scene and cooker behavior while the new
-interface is introduced. A future language-neutral script component should
+The current scene and cooker store a Lua behavior attachment and field values.
+A future language-neutral script component should
 identify a script asset and stable behavior/type plus typed, schema-keyed
 fields. It must not serialize VM handles, CLR objects, native pointers or
-process-local IDs. Existing `LuaBehaviorComponent` scenes and cooked assets
-must continue to load and round-trip; migration, unknown fields and old/new
-version compatibility require a separate reviewed codec plan. Renaming the
+process-local IDs. Until the engine is stable, no backward-compatibility
+commitment is made for those formats. Renaming the
 component alone does not provide language independence. Multiple scripts per
 entity and general game-defined component schemas are separate decisions.
 
@@ -143,10 +184,9 @@ entity and general game-defined component schemas are separate decisions.
   one stored in an admitted engine-owned runtime field survives. This is
   visible in the reload diagnostic.
 - **Lifecycle:** replacement chunk initialization happens during candidate
-  preparation; existing game start/stop callbacks are not replayed. The new
-  update is first invoked on its next scheduled fixed step. If a future
-  lifecycle adds side-effectful start/stop, its reload behavior needs a new
-  contract before admission.
+  preparation. `on_create` and `on_destroy` are not replayed for replacement;
+  `on_reload` runs before the affected Actor's next scheduled frame or fixed
+  callback. Its transient `self.state` starts empty.
 - **Out of scope:** schema, default, manifest, identity or import changes;
   adding/removing fields; changing the scheduler; native module rebuilds;
   standalone reload; cross-language state migration. Detect incompatible

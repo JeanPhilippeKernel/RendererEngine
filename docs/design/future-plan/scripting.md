@@ -2,9 +2,9 @@
 
 **Priority:** P1 for rapid game-logic iteration
 **Status:** An opt-in Lua gameplay prototype is implemented for editor Play and
-cooked standalone execution. An experimental backend ABI and Lua adapter are
-being implemented; live reload, a native game-DLL loader and a stable public
-game API remain design work.
+cooked standalone fixture execution. The language-neutral backend ABI, Lua
+adapter and affected-only source reload are implemented on this branch. A
+native game-DLL loader and a stable public game API remain future work.
 **Depends on:** an explicit game runtime boundary, stable ECS/scene schemas, system
 lifecycle, and platform loading/security policy.
 
@@ -40,11 +40,10 @@ all have a defined teardown/rebuild protocol.
 
 ## Delivery order
 
-1. Define an experimental language-neutral [backend ABI](gameplay-scripting-backend-abi.md)
-   around the existing Lua gameplay lifecycle without changing current editor
-   or standalone behavior.
-2. Add affected-only Lua code reload after quiescence, callback invalidation,
-   schema compatibility, and pre-publication rollback behavior are proven.
+1. Implement the language-neutral [backend ABI](gameplay-scripting-backend-abi.md)
+   and Actor-facing Lua lifecycle.
+2. Qualify affected-only Lua code reload, quiescence, callback invalidation,
+   schema compatibility, and pre-publication rollback on supported platforms.
 3. Design language-neutral persistence and qualify additional language backends
    separately. A native game module or third-party SDK needs its own ABI contract.
 

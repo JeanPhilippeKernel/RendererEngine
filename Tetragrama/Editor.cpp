@@ -1804,7 +1804,7 @@ namespace Tetragrama
             {
                 m_lua_authoring_manifest            = Core::VFS::VFSPath::Parse(Gameplay::DefaultLuaManifestPath).Value();
                 const ECS::RuntimeWorldBehavior lua = {
-                    .Prepare = +[](void* context, ECS::Scene& world, ECS::RuntimeBehaviorResources resources) noexcept -> void* {
+                    .Prepare = +[](void* context, ECS::Scene& world, ECS::ActorManager& actors, ECS::RuntimeBehaviorResources resources) noexcept -> void* {
                         const auto&                               editor = *static_cast<const Editor*>(context);
                         std::span<const Gameplay::LuaWorldSource> cooked = {};
                         if (!editor.m_lua_keyboard.Ready() || !resources.Read(Gameplay::LuaWorldSourceType, cooked))
@@ -1817,7 +1817,7 @@ namespace Tetragrama
                             return nullptr;
                         }
                         const Gameplay::LuaProjectVFS project = {engine->VFS, editor.m_lua_authoring_manifest};
-                        auto*                         state   = Gameplay::PrepareLuaWorld(world, cooked, &project, !editor.m_cooked_startup);
+                        auto*                         state   = Gameplay::PrepareLuaWorld(world, actors, cooked, &project, !editor.m_cooked_startup);
                         if (state)
                         {
                             state->Keyboard = &editor.m_lua_keyboard;
@@ -1827,7 +1827,7 @@ namespace Tetragrama
                     .Update =
                         +[](void* opaque, ECS::Scene& world, float dt, ECS::WorldCommands& commands) noexcept {
                             auto& state = *static_cast<Gameplay::LuaWorldState*>(opaque);
-                            return !state.Count || (Gameplay::StartLuaWorld(state, world) && Gameplay::StepLuaWorld(state, world, dt, [&](Gameplay::LuaKey key) { return state.Keyboard->Read(key, commands.RuntimeInput()); }));
+                            return !state.Count || (Gameplay::StartLuaWorld(state, world) && Gameplay::StepLuaWorld(state, world, dt, [&](Gameplay::LuaKey key) { return state.Keyboard->Read(key, commands.RuntimeInput()); }, &commands));
                         },
                     .Release    = +[](void* opaque) noexcept { delete static_cast<Gameplay::LuaWorldState*>(opaque); },
                     .StatusText = +[](const void* opaque) noexcept -> std::string_view { return static_cast<const Gameplay::LuaWorldState*>(opaque)->Text.data(); },
@@ -1839,8 +1839,13 @@ namespace Tetragrama
                                 Gameplay::MaintainLuaWorld(*static_cast<Gameplay::LuaWorldState*>(opaque), world, *static_cast<const Gameplay::LuaLiveReloadPoll*>(request));
                             }
                         },
+                    .FrameUpdate =
+                        +[](void* opaque, ECS::Scene& world, float dt, ECS::WorldCommands& commands) noexcept {
+                            auto& state = *static_cast<Gameplay::LuaWorldState*>(opaque);
+                            return !state.Count || (Gameplay::StartLuaWorld(state, world) && Gameplay::FrameLuaWorld(state, world, dt, [&](Gameplay::LuaKey key) { return state.Keyboard->Read(key, commands.RuntimeInput()); }, &commands));
+                        },
                 };
-                m_project_lua_installed = ConfigureGameplay({}, 0, lua, ECS::RegisterLuaBehaviorSceneSchema) == Gameplay::ScheduleInstallResult::Installed;
+                m_project_lua_installed = ConfigureGameplay({}, ECS::WorldCommands::DEFAULT_COMMAND_CAPACITY, lua, ECS::RegisterLuaBehaviorSceneSchema) == Gameplay::ScheduleInstallResult::Installed;
             }
             if (!m_project_lua_installed)
             {
@@ -1982,7 +1987,7 @@ namespace Tetragrama
         Gameplay::LuaWorldBindings bindings = {};
         if (!Gameplay::CollectLuaWorldBindings(scene, bindings))
         {
-            ECS::SceneDiagnosticError(diagnostics, "Lua bindings require unique entities, one manifest, and at most 16 instances.");
+            ECS::SceneDiagnosticError(diagnostics, "Lua bindings require unique Actors, one manifest, and at most 16 instances.");
             return false;
         }
         if (!bindings.Count)

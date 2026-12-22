@@ -21,12 +21,23 @@ namespace Tetragrama
     static constexpr cstring                                   GameplayFolder                    = "/Assets/Gameplay";
     static constexpr cstring                                   ManifestPath                      = Gameplay::DefaultLuaManifestPath;
     static constexpr std::string_view                          ComponentTag                      = "--[[zengine-component\n";
-    static constexpr std::string_view                          StarterScript                     = R"lua(-- Edit this function to define the behavior of the attached entity.
--- Return x, y, z to change its local position; return nothing to leave it unchanged.
-local function update(dt, self, actions, tracked, bindings, settings)
-end
+    static constexpr std::string_view                          StarterScript                     = R"lua(-- Define the behavior of the attached Actor.
+return {
+    on_create = function(self)
+    end,
 
-return { update }
+    on_update = function(self, dt)
+    end,
+
+    on_fixed_update = function(self, dt)
+    end,
+
+    on_reload = function(self)
+    end,
+
+    on_destroy = function(self)
+    end,
+}
 )lua";
 
     static ZEngine::Core::Containers::ArrayView<const uint8_t> Bytes(std::string_view text)
@@ -88,7 +99,7 @@ return { update }
         }
         name = fields["name"].get<std::string>();
         fields.erase("name");
-        return Gameplay::IsBehaviorName(name) && fields.size() == static_cast<size_t>(fields.contains("entity_refs")) + static_cast<size_t>(fields.contains("number_params"));
+        return Gameplay::IsBehaviorName(name) && fields.size() == static_cast<size_t>(fields.contains("actor_refs")) + static_cast<size_t>(fields.contains("number_params"));
     }
 
     struct LuaComponentDiscovery
@@ -188,10 +199,10 @@ return { update }
         }
         if (edit.Operation == LuaAuthoringOperation::AddReference)
         {
-            auto& refs = (*behavior)["entity_refs"];
+            auto& refs = (*behavior)["actor_refs"];
             if (std::find(refs.begin(), refs.end(), name) != refs.end())
             {
-                return "That entity reference already exists.";
+                return "That Actor reference already exists.";
             }
             refs.push_back(name);
         }

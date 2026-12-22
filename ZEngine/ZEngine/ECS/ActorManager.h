@@ -34,6 +34,23 @@ namespace ZEngine::ECS
             return CreateInternal<Actor>(true);
         }
 
+        /// Wrap a live, unowned scene entity without invoking gameplay callbacks.
+        /// The prepared Actor is unpublished until ActivatePrepared succeeds.
+        [[nodiscard]] ActorHandle PrepareFromEntity(EntityID id);
+
+        /// Activate a prepared Actor after its world has been published.
+        [[nodiscard]] bool        ActivatePrepared(ActorHandle handle);
+
+        /// Discard an unpublished Actor without destroying its backing entity.
+        [[nodiscard]] bool        DiscardPrepared(ActorHandle handle);
+
+        /// Install a world-owned retirement callback before publishing an Actor.
+        [[nodiscard]] bool        SetPreparedRetirement(ActorHandle handle, bool (*callback)(void*, EntityID) noexcept, void* context);
+
+        /// End an Actor's gameplay behavior without destroying its scene entity.
+        /// Used when a detached Play world still has pending render readers.
+        [[nodiscard]] bool        RetireBehavior(ActorHandle handle);
+
 #if !defined(NDEBUG)
         // Test-only: creates an Actor wrapping an existing EntityID without calling
         // Scene::CreateEntity(). Immediately triggers the duplicate-EntityID guard
@@ -49,6 +66,9 @@ namespace ZEngine::ECS
         const Actor* Access(ActorHandle handle) const;
 
         bool         IsLive(ActorHandle handle) const;
+
+        /// Find the Actor backed by this entity, or return an invalid handle.
+        [[nodiscard]] ActorHandle Find(EntityID id) const;
 
         // Calls OnTick(dt) on all live Actors.
         void         Tick(float dt);
@@ -97,13 +117,38 @@ namespace ZEngine::ECS
         }
 
     private:
+        friend class Scene;
+
+        struct ActorOwner
+        {
+            ActorHandle Handle = {};
+            EntityID    Entity = {};
+        };
+
+        [[nodiscard]] size_t OwnerPosition(uint32_t entity_index) const;
+        void                 InsertOwner(EntityID entity, ActorHandle handle);
+        void                 RemoveOwner(EntityID entity);
+
+        /// Retire an owning Actor before its entity is removed. Returns false
+        /// if that Actor is already executing its destruction callback.
+        [[nodiscard]] bool   RetireEntity(EntityID id);
+
         template <typename T>
         ActorHandle CreateInternal(bool editor_proxy)
         {
             static_assert(sizeof(T) <= 4096, "Actor subclass exceeds maximum size");
             ZENGINE_VALIDATE_ASSERT(m_arena != nullptr, "ActorManager::Create: not initialized")
+            if (!m_arena || !m_scene || Count() >= MAX_ACTORS)
+            {
+                return {};
+            }
             T* actor                                   = ZPushStructCtor<T>(m_arena);
             actor->m_entity_id                         = m_scene->CreateEntity();
+            if (!actor->m_entity_id.IsValid())
+            {
+                actor->~T();
+                return {};
+            }
             actor->m_scene                             = m_scene;
             static_cast<Actor*>(actor)->m_editor_proxy = editor_proxy;
 #if !defined(NDEBUG)
@@ -120,6 +165,7 @@ namespace ZEngine::ECS
                 actor->~T();
                 return {};
             }
+            InsertOwner(actor->m_entity_id, handle);
             if (editor_proxy)
             {
                 ++m_editor_proxy_count;
@@ -133,8 +179,10 @@ namespace ZEngine::ECS
         void                           AssertUniqueEntityID(EntityID id) const;
 
         Helpers::HandleManager<Actor*> m_handles;
+        Core::Containers::Array<ActorOwner> m_owners             = {};
         Core::Memory::ArenaAllocator*  m_arena              = nullptr;
         Scene*                         m_scene              = nullptr;
+        ActorManager*                       m_next_scene_manager = nullptr;
         uint32_t                       m_editor_proxy_count = 0;
     };
 } // namespace ZEngine::ECS

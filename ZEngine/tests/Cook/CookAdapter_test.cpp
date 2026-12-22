@@ -75,11 +75,11 @@ namespace ZEngine::Cook
         }
     }
 
-    TEST(LuaBehaviorManifestTest, ParsesNamedEntityReferencesAndRejectsMalformedSchemas)
+    TEST(LuaBehaviorManifestTest, ParsesNamedActorReferencesAndRejectsMalformedSchemas)
     {
         Gameplay::LuaBehaviorManifest manifest = {};
         const auto                    parse    = [&](std::string_view references) {
-            const auto json = std::string(R"({"actions":{"retry":"R"},"behaviors":{"collect.pickup":{"script":"c0000000-0000-0000-0000-00000000000c","entity_refs":)") + std::string(references) + R"(}},"version":3})";
+            const auto json = std::string(R"({"actions":{"retry":"R"},"behaviors":{"collect.pickup":{"script":"c0000000-0000-0000-0000-00000000000c","actor_refs":)") + std::string(references) + R"(}},"version":3})";
             return Gameplay::ParseLuaBehaviorManifest({reinterpret_cast<const uint8_t*>(json.data()), json.size()}, manifest);
         };
         ASSERT_TRUE(parse(R"(["player","partner"])"));
@@ -92,6 +92,9 @@ namespace ZEngine::Cook
             EXPECT_FALSE(parse(invalid)) << invalid;
             EXPECT_EQ(behavior->References.Count, 2u);
         }
+        constexpr std::string_view old_schema = R"({"version":3,"behaviors":{"collect.pickup":{"script":"c0000000-0000-0000-0000-00000000000c","entity_refs":["player"]}}})";
+        EXPECT_FALSE(Gameplay::ParseLuaBehaviorManifest({reinterpret_cast<const uint8_t*>(old_schema.data()), old_schema.size()}, manifest));
+        EXPECT_EQ(behavior->References.Count, 2u);
     }
 
     TEST(LuaBehaviorManifestTest, ParsesBoundedNumberParameters)

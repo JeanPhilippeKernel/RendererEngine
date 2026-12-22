@@ -25,6 +25,10 @@ namespace ZEngine::Gameplay
         [[nodiscard]] ZE_ScriptStatus Activate(ZE_ScriptDiagnostic* diagnostic = nullptr) noexcept;
         /// Run one instance's fixed update; backend failure marks the world failed.
         [[nodiscard]] ZE_ScriptStatus Update(const ZE_ScriptStepDesc& step, ZE_ScriptDiagnostic* diagnostic = nullptr) noexcept;
+        /// Run one Actor's variable-rate callback for the current game frame.
+        [[nodiscard]] ZE_ScriptStatus Frame(const ZE_ScriptStepDesc& step, ZE_ScriptDiagnostic* diagnostic = nullptr) noexcept;
+        /// Retire one active instance while its Actor and components are still alive.
+        [[nodiscard]] ZE_ScriptStatus Stop(const ZE_ScriptStepDesc& step, ZE_ScriptDiagnostic* diagnostic = nullptr) noexcept;
         /// Replace affected instances atomically on the owner thread between updates.
         /// The validator checks source, schema, world lifetime and supersession
         /// before and after candidate preparation. Failure keeps old code active.
@@ -33,10 +37,13 @@ namespace ZEngine::Gameplay
         void                          Reset() noexcept;
 
     private:
+        [[nodiscard]] size_t FindActiveInstance(ZE_ScriptInstanceId instance) const noexcept;
+
         struct InstanceIdentity
         {
             ZE_ScriptInstanceId Id    = 0;
             ZE_ScriptAssetId    Asset = {};
+            bool                Active = false;
         };
         Core::Containers::FixedArray<InstanceIdentity, MaxInstances> m_instances          = {};
         ZE_ScriptBackendAPI                                          m_api                = {};

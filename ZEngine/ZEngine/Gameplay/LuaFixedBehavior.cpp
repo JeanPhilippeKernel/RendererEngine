@@ -14,18 +14,15 @@ extern "C"
 
 namespace ZEngine::Gameplay
 {
-    static constexpr int TrampolineArgumentCount = 3;
-    static constexpr int TrampolineInputIndex    = 3;
-    static constexpr int UpdateStackArguments    = 2;
     static constexpr int ParentTableIndex        = -2;
     static constexpr int PositionFieldCount      = 3;
     static constexpr int AxisBindingKeyCount     = 2;
     static constexpr int PositiveAxisKeyIndex    = 2;
 
-    struct LuaEntityKey
+    struct LuaActorKey
     {
         ZE_ScriptCallToken    Token  = 0;
-        ZE_ScriptEntityHandle Entity = 0;
+        ZE_ScriptActorHandle  Entity = 0;
     };
 
     bool LuaBehaviorHeap::Initialize(size_t limit) noexcept
@@ -86,7 +83,7 @@ namespace ZEngine::Gameplay
             return false;
         }
         State = lua_newstate(Allocate, this);
-        if (!State || !lua_checkstack(State, static_cast<int>(sources.size()) + UpdateArguments + 1))
+        if (!State || !lua_checkstack(State, static_cast<int>(sources.size()) + ActorCallbackArguments + 2))
         {
             SetError("could not create Lua VM");
             return false;
@@ -123,172 +120,85 @@ namespace ZEngine::Gameplay
             {
                 return false;
             }
-            if (lua_istable(State, -1))
-            {
-                // An entity chunk returns {update, tracked_uuid_1, ...}.
-                // Raw reads avoid invoking script metamethods from native code.
-                auto& descriptor = EntityBehaviors[i - 1];
-                bool  end        = false;
-                for (size_t slot = 0; slot <= MaxTrackedEntities; ++slot)
-                {
-                    const auto  type  = lua_rawgeti(State, -1, static_cast<lua_Integer>(slot) + 2);
-                    size_t      size  = 0;
-                    const char* text  = type == LUA_TSTRING ? lua_tolstring(State, -1, &size) : nullptr;
-                    const bool  valid = type == LUA_TNIL || (!end && slot < MaxTrackedEntities && Helpers::ParseCanonicalUUID(text, size, &descriptor.Tracked[slot]));
-                    end               = end || type == LUA_TNIL;
-                    lua_pop(State, 1);
-                    if (!valid)
-                    {
-                        return InvalidEntityResult("expected up to four consecutive canonical tracked UUIDs");
-                    }
-                }
-                descriptor.Active = true;
-                lua_rawgeti(State, -1, 1);
-                lua_remove(State, -2);
-            }
-            if (!lua_isfunction(State, -1))
+            if (!lua_istable(State, -1))
             {
                 lua_pop(State, 1);
-                SetError("chunk must return an update function");
+                SetError("script must return an Actor callback table");
                 Failed = true;
                 return false;
             }
+            lua_pushcfunction(State, ValidateActorDescriptor);
+            lua_pushvalue(State, -2);
+            if (!ProtectedCall(1, 1))
+            {
+                return false;
+            }
+            ActorBehaviors[i - 1].StateRef = static_cast<int>(lua_tointeger(State, -1));
+            lua_pop(State, 1);
             lua_replace(State, i);
         }
         Started = true;
         return true;
     }
 
-    bool LuaFixedBehavior::UsesEntityAPI(size_t instance) const noexcept
+    bool LuaFixedBehavior::ActorCreated(size_t instance) const noexcept
     {
-        return instance < static_cast<size_t>(Count) && EntityBehaviors[instance].Active;
+        return Started && instance < static_cast<size_t>(Count) && ActorBehaviors[instance].Created;
     }
 
-    std::span<const uuids::uuid> LuaFixedBehavior::TrackedEntityUUIDs(size_t instance) const noexcept
+    void LuaFixedBehavior::InheritActorLifecycle(size_t instance, const LuaFixedBehavior& previous) noexcept
     {
-        return UsesEntityAPI(instance) ? std::span<const uuids::uuid>{EntityBehaviors[instance].Tracked} : std::span<const uuids::uuid>{};
+        if (Started && previous.Started && instance < static_cast<size_t>(Count) && instance < static_cast<size_t>(previous.Count))
+        {
+            ActorBehaviors[instance].Created       = previous.ActorBehaviors[instance].Created;
+            ActorBehaviors[instance].ReloadPending = previous.ActorBehaviors[instance].Created;
+        }
     }
 
-    std::optional<LuaEntityResult> LuaFixedBehavior::EvaluateEntity(float dt, size_t instance, LuaEntityInput input) noexcept
+    bool LuaFixedBehavior::RunActorCallback(size_t instance, float dt, LuaActorInput& input, int callback) noexcept
     {
-        if (!Started || Failed || !UsesEntityAPI(instance))
+        if (!Started || Failed || instance >= static_cast<size_t>(Count))
         {
-            return std::nullopt;
+            return false;
         }
-        constexpr int Results = 4;
-        lua_pushcfunction(State, InvokeEntityUpdate);
-        lua_pushvalue(State, static_cast<int>(instance) + 1);
-        lua_pushnumber(State, dt);
-        lua_pushlightuserdata(State, &input);
-        ActiveInput       = &input;
-        const bool called = ProtectedCall(TrampolineArgumentCount, Results);
-        ActiveInput       = nullptr;
-        if (!called)
+        auto& actor = ActorBehaviors[instance];
+        if (!actor.Created)
         {
-            return std::nullopt;
-        }
-        LuaEntityResult result = {};
-        const bool      valid  = ReadEntityResult(State, result);
-        lua_pop(State, Results);
-        if (!valid)
-        {
-            (void) InvalidEntityResult("expected nil or three finite coordinates, and optional bounded printable status text");
-            return std::nullopt;
-        }
-        return result;
-    }
-
-    std::optional<LuaMovementResult> LuaFixedBehavior::Evaluate(float dt, size_t instance, LuaMovementInput input) noexcept
-    {
-        if (!Started || Failed || instance >= static_cast<size_t>(Count) || UsesEntityAPI(instance))
-        {
-            return std::nullopt;
-        }
-        lua_pushcfunction(State, InvokeUpdate);
-        lua_pushvalue(State, static_cast<int>(instance) + 1);
-        lua_pushnumber(State, dt);
-        lua_pushlightuserdata(State, &input);
-        if (!ProtectedCall(TrampolineArgumentCount, UpdateResults))
-        {
-            return std::nullopt;
-        }
-        const bool numeric = lua_type(State, -2) == LUA_TNUMBER;
-        const auto value   = numeric ? lua_tonumber(State, -2) : lua_Number{};
-        const auto type    = lua_type(State, -1);
-        const auto goal    = type == LUA_TBOOLEAN ? (lua_toboolean(State, -1) ? LuaGoalStatus::Reached : LuaGoalStatus::InProgress) : LuaGoalStatus::Hidden;
-        lua_pop(State, UpdateResults);
-        if (!numeric || !std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
-        {
-            SetError("update must return a finite float-range displacement");
-            Failed = true;
-            return std::nullopt;
-        }
-        if (type != LUA_TNIL && type != LUA_TBOOLEAN)
-        {
-            SetError("goal status must be nil or boolean");
-            Failed = true;
-            return std::nullopt;
-        }
-        return LuaMovementResult{.Displacement = static_cast<float>(value), .Goal = goal};
-    }
-
-    bool LuaFixedBehavior::InvalidEntityResult(const char* message) noexcept
-    {
-        SetError(message);
-        Failed = true;
-        return false;
-    }
-
-    bool LuaFixedBehavior::ReadEntityResult(lua_State* state, LuaEntityResult& result) noexcept
-    {
-        constexpr int X      = -4;
-        constexpr int Y      = -3;
-        constexpr int Z      = -2;
-        constexpr int Status = -1;
-        if (!(lua_isnil(state, X) && lua_isnil(state, Y) && lua_isnil(state, Z)))
-        {
-            const auto read = [state](int index, float& output) {
-                if (lua_type(state, index) != LUA_TNUMBER)
-                {
-                    return false;
-                }
-                const auto value = lua_tonumber(state, index);
-                if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
-                {
-                    return false;
-                }
-                output = static_cast<float>(value);
-                return true;
-            };
-            LuaPosition position = {};
-            if (!read(X, position.X) || !read(Y, position.Y) || !read(Z, position.Z))
+            if (!CallActorCallback(instance, dt, input, ActorCreate))
             {
                 return false;
             }
-            result.Position = position;
+            actor.Created = true;
         }
-        if (lua_isnil(state, Status))
+        else if (actor.ReloadPending)
+        {
+            actor.ReloadPending = false;
+            if (!CallActorCallback(instance, dt, input, ActorReload))
+            {
+                return false;
+            }
+        }
+        return CallActorCallback(instance, dt, input, callback);
+    }
+
+    bool LuaFixedBehavior::FixedUpdate(float dt, size_t instance, LuaActorInput input) noexcept
+    {
+        return RunActorCallback(instance, dt, input, ActorUpdate);
+    }
+
+    bool LuaFixedBehavior::EvaluateActorFrame(float dt, size_t instance, LuaActorInput input) noexcept
+    {
+        return RunActorCallback(instance, dt, input, ActorFrame);
+    }
+
+    bool LuaFixedBehavior::StopActor(size_t instance, LuaActorInput input) noexcept
+    {
+        if (!ActorCreated(instance))
         {
             return true;
         }
-        if (lua_type(state, Status) != LUA_TSTRING)
-        {
-            return false;
-        }
-        size_t      size = 0;
-        const auto* text = lua_tolstring(state, Status, &size);
-        if (size >= result.Status.size())
-        {
-            return false;
-        }
-        for (size_t i = 0; i < size; ++i)
-        {
-            if (text[i] < ' ' || text[i] > '~')
-            {
-                return false;
-            }
-        }
-        return !size || Helpers::secure_memcpy(result.Status.data(), result.Status.size(), text, size) == Helpers::MEMORY_OP_SUCCESS;
+        ActorBehaviors[instance].Created = false;
+        return CallActorCallback(instance, 0.f, input, ActorDestroy);
     }
 
     void LuaFixedBehavior::PushPosition(lua_State* state, const LuaPosition& position) noexcept
@@ -319,38 +229,13 @@ namespace ZEngine::Gameplay
         }
     }
 
-    int LuaFixedBehavior::InvokeEntityUpdate(lua_State* state) noexcept
+    void LuaFixedBehavior::PushBindings(lua_State* state, const LuaActionMap* bindings) noexcept
     {
-        const auto& input = *static_cast<const LuaEntityInput*>(lua_touserdata(state, TrampolineInputIndex));
-        lua_settop(state, UpdateStackArguments);
-        PushPosition(state, input.Self);
-        if (input.Host && input.Token && input.SelfHandle)
-        {
-            AttachEntityMethods(state, input.Token, input.SelfHandle);
-        }
-        PushActions(state, input.Actions);
-        lua_createtable(state, input.TrackedNames.empty() ? static_cast<int>(input.Tracked.size()) : 0, static_cast<int>(input.TrackedNames.size()));
-        for (size_t i = 0; i < input.Tracked.size(); ++i)
-        {
-            PushPosition(state, input.Tracked[i]);
-            if (input.Host && input.Token && i < input.TrackedHandles.size() && input.TrackedHandles[i])
-            {
-                AttachEntityMethods(state, input.Token, input.TrackedHandles[i]);
-            }
-            if (i < input.TrackedNames.size())
-            {
-                lua_setfield(state, ParentTableIndex, input.TrackedNames[i].data());
-            }
-            else
-            {
-                lua_rawseti(state, ParentTableIndex, static_cast<lua_Integer>(i) + 1);
-            }
-        }
-        const auto count = input.Bindings ? input.Bindings->Count : 0;
+        const auto count = bindings ? bindings->Count : 0;
         lua_createtable(state, 0, static_cast<int>(count));
         for (size_t i = 0; i < count; ++i)
         {
-            const auto& binding  = input.Bindings->Entries[i];
+            const auto& binding  = bindings->Entries[i];
             const auto  positive = LuaKeyLabel(binding.Positive);
             if (binding.Negative != LuaKey::Unbound)
             {
@@ -367,45 +252,101 @@ namespace ZEngine::Gameplay
             }
             lua_setfield(state, ParentTableIndex, binding.Name.data());
         }
+    }
+
+    int LuaFixedBehavior::ValidateActorDescriptor(lua_State* state) noexcept
+    {
+        lua_pushnil(state);
+        while (lua_next(state, 1) != 0)
+        {
+            if (lua_type(state, -2) != LUA_TSTRING || lua_type(state, -1) != LUA_TFUNCTION)
+            {
+                return luaL_error(state, "Actor callback table accepts only named functions");
+            }
+            size_t                 length = 0;
+            const char*            text   = lua_tolstring(state, -2, &length);
+            const std::string_view name{text, length};
+            if (name != "on_create" && name != "on_update" && name != "on_fixed_update" && name != "on_reload" && name != "on_destroy")
+            {
+                return luaL_error(state, "unknown Actor lifecycle callback");
+            }
+            lua_pop(state, 1);
+        }
+        lua_newtable(state);
+        const int state_ref = luaL_ref(state, LUA_REGISTRYINDEX);
+        lua_pushinteger(state, state_ref);
+        return 1;
+    }
+
+    int LuaFixedBehavior::InvokeActorCallback(lua_State* state) noexcept
+    {
+        const auto& input    = *static_cast<const LuaActorInput*>(lua_touserdata(state, 3));
+        const int   callback = static_cast<int>(lua_tointeger(state, 4));
+        const char* name     = callback == ActorCreate ? "on_create" : callback == ActorDestroy ? "on_destroy" : callback == ActorFrame ? "on_update" : callback == ActorReload ? "on_reload" : "on_fixed_update";
+        lua_pushstring(state, name);
+        if (lua_rawget(state, 1) == LUA_TNIL)
+        {
+            return 0;
+        }
+        lua_createtable(state, 0, 6);
+        if (input.Host && input.Token && input.SelfHandle)
+        {
+            AttachActorMethods(state, input.Token, input.SelfHandle);
+        }
+        PushActions(state, input.Actions);
+        lua_setfield(state, ParentTableIndex, "actions");
+        PushBindings(state, input.Bindings);
+        lua_setfield(state, ParentTableIndex, "bindings");
         lua_createtable(state, 0, static_cast<int>(input.Numbers.size()));
         for (const auto& number : input.Numbers)
         {
             lua_pushnumber(state, number.Value);
             lua_setfield(state, ParentTableIndex, number.Name.data());
         }
-        constexpr int Arguments = 6;
-        constexpr int Results   = 4;
-        lua_call(state, Arguments, Results);
-        return Results;
+        lua_setfield(state, ParentTableIndex, "fields");
+        lua_createtable(state, 0, static_cast<int>(input.TrackedNames.size()));
+        for (size_t i = 0; i < input.Tracked.size() && i < input.TrackedNames.size(); ++i)
+        {
+            if (i >= input.TrackedHandles.size() || !input.TrackedHandles[i])
+            {
+                lua_pushnil(state);
+                lua_setfield(state, ParentTableIndex, input.TrackedNames[i].data());
+                continue;
+            }
+            PushPosition(state, input.Tracked[i]);
+            if (input.Host && input.Token && i < input.TrackedHandles.size() && input.TrackedHandles[i])
+            {
+                AttachActorMethods(state, input.Token, input.TrackedHandles[i]);
+            }
+            lua_setfield(state, ParentTableIndex, input.TrackedNames[i].data());
+        }
+        lua_setfield(state, ParentTableIndex, "references");
+        lua_rawgeti(state, LUA_REGISTRYINDEX, lua_tointeger(state, 5));
+        lua_setfield(state, ParentTableIndex, "state");
+        if (callback == ActorCreate || callback == ActorDestroy || callback == ActorReload)
+        {
+            lua_call(state, 1, 0);
+        }
+        else
+        {
+            lua_pushvalue(state, 2);
+            lua_call(state, 2, 0);
+        }
+        return 0;
     }
 
-    int LuaFixedBehavior::InvokeUpdate(lua_State* state) noexcept
+    bool LuaFixedBehavior::CallActorCallback(size_t instance, float dt, LuaActorInput& input, int callback) noexcept
     {
-        // All allocating Lua calls are under lua_pcall. The native pointer
-        // is only a trampoline argument; scripts receive copied values.
-        const auto& input = *static_cast<const LuaMovementInput*>(lua_touserdata(state, TrampolineInputIndex));
-        lua_settop(state, UpdateStackArguments);
-        lua_pushnumber(state, input.LocalX);
-        lua_pushnumber(state, input.MoveX);
-        lua_pushboolean(state, input.ResetPressed);
-        if (input.GoalX)
-        {
-            lua_pushnumber(state, *input.GoalX);
-        }
-        else
-        {
-            lua_pushnil(state);
-        }
-        if (input.Actions.empty())
-        {
-            lua_pushnil(state);
-        }
-        else
-        {
-            PushActions(state, input.Actions);
-        }
-        lua_call(state, UpdateArguments, UpdateResults);
-        return UpdateResults;
+        lua_pushcfunction(State, InvokeActorCallback);
+        lua_pushvalue(State, static_cast<int>(instance) + 1);
+        lua_pushnumber(State, dt);
+        lua_pushlightuserdata(State, &input);
+        lua_pushinteger(State, callback);
+        lua_pushinteger(State, ActorBehaviors[instance].StateRef);
+        ActiveInput       = &input;
+        const bool called = ProtectedCall(5, 0);
+        ActiveInput       = nullptr;
+        return called;
     }
 
     int LuaFixedBehavior::SetPrivateEnvironment(lua_State* state) noexcept
@@ -452,12 +393,62 @@ namespace ZEngine::Gameplay
         return 0;
     }
 
-    void LuaFixedBehavior::AttachEntityMethods(lua_State* state, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity) noexcept
+    void LuaFixedBehavior::AttachActorMethods(lua_State* state, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity) noexcept
     {
-        auto* key = static_cast<LuaEntityKey*>(lua_newuserdatauv(state, sizeof(LuaEntityKey), 0));
-        new (key) LuaEntityKey{token, entity};
+        auto* key = static_cast<LuaActorKey*>(lua_newuserdatauv(state, sizeof(LuaActorKey), 0));
+        new (key) LuaActorKey{token, entity};
         lua_pushcclosure(state, GetComponent, 1);
         lua_setfield(state, -2, "get_component");
+        key = static_cast<LuaActorKey*>(lua_newuserdatauv(state, sizeof(LuaActorKey), 0));
+        new (key) LuaActorKey{token, entity};
+        lua_pushcclosure(state, DestroyActor, 1);
+        lua_setfield(state, -2, "destroy");
+        key = static_cast<LuaActorKey*>(lua_newuserdatauv(state, sizeof(LuaActorKey), 0));
+        new (key) LuaActorKey{token, entity};
+        lua_pushcclosure(state, SetActorStatus, 1);
+        lua_setfield(state, -2, "set_status");
+    }
+
+    int LuaFixedBehavior::SetActorStatus(lua_State* state) noexcept
+    {
+        void* context = nullptr;
+        (void) lua_getallocf(state, &context);
+        auto*                behavior = static_cast<LuaFixedBehavior*>(context);
+        const auto*          key      = static_cast<const LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
+        const LuaActorInput* input    = behavior->ActiveInput;
+        if (!key || !input || input->Token != key->Token || !input->Host || key->Entity != input->SelfHandle || !input->Instance)
+        {
+            return luaL_error(state, "Actor handle has expired or is not owned by this script");
+        }
+        if (lua_gettop(state) != 2 || lua_type(state, 2) != LUA_TSTRING || !input->Host->stage_status)
+        {
+            return luaL_error(state, "set_status expects a string");
+        }
+        size_t      size = 0;
+        const char* text = lua_tolstring(state, 2, &size);
+        if (input->Host->stage_status(input->Host->context, key->Token, input->Instance, {text, size}) != ZE_SCRIPT_OK)
+        {
+            return luaL_error(state, "Actor status is unavailable or invalid");
+        }
+        return 0;
+    }
+
+    int LuaFixedBehavior::DestroyActor(lua_State* state) noexcept
+    {
+        void* context = nullptr;
+        (void) lua_getallocf(state, &context);
+        auto*                behavior = static_cast<LuaFixedBehavior*>(context);
+        const auto*          key      = static_cast<const LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
+        const LuaActorInput* input    = behavior->ActiveInput;
+        if (!key || !input || input->Token != key->Token || !input->Host || key->Entity != input->SelfHandle)
+        {
+            return luaL_error(state, "Actor handle has expired or is not owned by this script");
+        }
+        if (lua_gettop(state) != 1 || !input->Host->destroy_actor || input->Host->destroy_actor(input->Host->context, key->Token, key->Entity) != ZE_SCRIPT_OK)
+        {
+            return luaL_error(state, "Actor destruction is unavailable");
+        }
+        return 0;
     }
 
     int LuaFixedBehavior::GetComponent(lua_State* state) noexcept
@@ -465,11 +456,11 @@ namespace ZEngine::Gameplay
         void* context = nullptr;
         (void) lua_getallocf(state, &context);
         auto*                 behavior = static_cast<LuaFixedBehavior*>(context);
-        auto*                 key      = static_cast<LuaEntityKey*>(lua_touserdata(state, lua_upvalueindex(1)));
-        const LuaEntityInput* input    = behavior->ActiveInput;
+        auto*                 key      = static_cast<LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
+        const LuaActorInput*  input    = behavior->ActiveInput;
         if (!key || !input || input->Token != key->Token || !input->Host)
         {
-            return luaL_error(state, "entity handle has expired");
+            return luaL_error(state, "Actor handle has expired");
         }
         const ZE_ScriptHostAPI* host = input->Host;
         if (lua_gettop(state) != 2 || lua_type(state, 2) != LUA_TSTRING)
@@ -481,7 +472,7 @@ namespace ZEngine::Gameplay
         const std::string_view component{name, length};
         if (component == "Transform")
         {
-            if (host->abi_minor < 2 || host->struct_size < offsetof(ZE_ScriptHostAPI, read_transform) + sizeof(ZE_ScriptHostAPI::read_transform) || !host->read_transform)
+            if (host->struct_size < offsetof(ZE_ScriptHostAPI, read_transform) + sizeof(ZE_ScriptHostAPI::read_transform) || !host->read_transform)
             {
                 return luaL_error(state, "Transform access is unavailable");
             }
@@ -510,7 +501,7 @@ namespace ZEngine::Gameplay
         }
         if (component == "RigidBody")
         {
-            if (host->abi_minor < 2 || host->struct_size < offsetof(ZE_ScriptHostAPI, read_rigid_body) + sizeof(ZE_ScriptHostAPI::read_rigid_body) || !host->read_rigid_body)
+            if (host->struct_size < offsetof(ZE_ScriptHostAPI, read_rigid_body) + sizeof(ZE_ScriptHostAPI::read_rigid_body) || !host->read_rigid_body)
             {
                 return luaL_error(state, "RigidBody access is unavailable");
             }
@@ -544,8 +535,8 @@ namespace ZEngine::Gameplay
         void* context = nullptr;
         (void) lua_getallocf(state, &context);
         auto*                 behavior = static_cast<LuaFixedBehavior*>(context);
-        auto*                 key      = static_cast<LuaEntityKey*>(lua_touserdata(state, lua_upvalueindex(1)));
-        const LuaEntityInput* input    = behavior->ActiveInput;
+        auto*                 key      = static_cast<LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
+        const LuaActorInput*  input    = behavior->ActiveInput;
         if (!key || !input || input->Token != key->Token || !input->Host || !input->Host->stage_position)
         {
             return luaL_error(state, "component handle has expired");

@@ -99,7 +99,7 @@ namespace Tetragrama::Panels
         BeginScriptPropertyRow(ctx, row_key, field);
         const auto    target                                                                   = uuid.is_nil() ? EntityID{} : session.Resolve(uuid);
         const auto*   name                                                                     = world.GetComponent<NameComponent>(target);
-        const cstring label                                                                    = !declared ? "No longer declared" : uuid.is_nil() ? "Drop entity from Outliner" : !target.IsValid() ? "Missing entity" : !world.HasComponent<TransformComponent>(target) ? "Target has no Transform" : name && name->Value[0] ? name->Value : "Unnamed entity";
+        const cstring label                                                                    = !declared ? "No longer declared" : uuid.is_nil() ? "Drop Actor from Outliner" : !target.IsValid() ? "Missing Actor" : !world.HasComponent<TransformComponent>(target) ? "Target has no Transform" : name && name->Value[0] ? name->Value : "Unnamed Actor";
         const bool    editable                                                                 = !ctx->Disabled;
         char          target_key[Gameplay::MaxBehaviorNameBytes + sizeof("##lua_ref_target_")] = {};
         std::snprintf(target_key, sizeof(target_key), "##lua_ref_target_%s", field);
@@ -111,12 +111,12 @@ namespace Tetragrama::Panels
             EntityTarget dropped = {};
             if (secure_memcpy(&dropped, sizeof(dropped), payload, sizeof(payload)) == MEMORY_OP_SUCCESS && (dropped.UUID.is_nil() || !session.RequestLuaEntityReference(entity, field, dropped)))
             {
-                ZENGINE_CORE_WARN("[Inspector] Drop an entity with a Transform from the current scene.")
+                ZENGINE_CORE_WARN("[Inspector] Drop an Actor with a Transform from the current scene.")
             }
         }
         char clear_key[Gameplay::MaxBehaviorNameBytes + sizeof("##lua_ref_clear_")] = {};
         std::snprintf(clear_key, sizeof(clear_key), "##lua_ref_clear_%s", field);
-        if (InspectorIconAction(ctx, clear_key, ZUIIcon::RotateCcw, kResetSize, "Clear entity reference", editable && !uuid.is_nil()) && !session.RequestLuaEntityReference(entity, field))
+        if (InspectorIconAction(ctx, clear_key, ZUIIcon::RotateCcw, kResetSize, "Clear Actor reference", editable && !uuid.is_nil()) && !session.RequestLuaEntityReference(entity, field))
         {
             ZENGINE_CORE_WARN("[Inspector] The Lua reference removal could not be queued.")
         }
@@ -1251,7 +1251,8 @@ namespace Tetragrama::Panels
                 lbl->Size[0]      = ZFill();
                 lbl->Size[1]      = ZText();
                 lbl->TextAlign    = ZUITextAlign::Center;
-                lbl->Label        = ZUIPushStr(&ctx->FrameArena, "No entity selected", 18);
+                static constexpr char EmptySelectionText[] = "No Actor selected";
+                lbl->Label                                 = ZUIPushStr(&ctx->FrameArena, EmptySelectionText, sizeof(EmptySelectionText) - 1);
                 lbl->TextColor[0] = ctx->Theme.TextDim[0];
                 lbl->TextColor[1] = ctx->Theme.TextDim[1];
                 lbl->TextColor[2] = ctx->Theme.TextDim[2];
@@ -1358,7 +1359,7 @@ namespace Tetragrama::Panels
             }
             if (!m_script_notice && !scene->Session->RequestLuaBehavior(entity, script_catalog->ManifestUUID, name))
             {
-                m_script_notice = "Could not attach this script to the selected entity.";
+                m_script_notice = "Could not attach this script to the selected Actor.";
             }
             if (!m_script_notice)
             {

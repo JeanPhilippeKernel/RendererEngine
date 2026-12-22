@@ -224,7 +224,7 @@ namespace ZEngine::Gameplay
                                 return false;
                             }
                         }
-                        else if (key == "entity_refs" && !seen_refs && reader.BeginArray())
+                        else if (key == "actor_refs" && !seen_refs && reader.BeginArray())
                         {
                             seen_refs = true;
                             while (reader.Element())

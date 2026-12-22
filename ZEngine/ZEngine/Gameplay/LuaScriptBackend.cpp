@@ -24,14 +24,13 @@ namespace ZEngine::Gameplay
     struct LuaScriptBackendInstance
     {
         ZE_ScriptInstanceId                                                                                     Id               = 0;
-        ZE_ScriptEntityHandle                                                                                   Entity           = 0;
+        ZE_ScriptActorHandle                                                                                    Actor            = 0;
         ZE_ScriptAssetId                                                                                        Asset            = {};
         Helpers::Scope<LuaScriptInstanceRuntime>                                                                Runtime          = {};
         ZEngine::Gameplay::LuaEntityReferenceSchema                                                             References       = {};
         ZEngine::Gameplay::LuaNumberValues                                                                      Numbers          = {};
-        ZEngine::Core::Containers::FixedArray<ZE_ScriptEntityHandle, ZEngine::Gameplay::MaxLuaEntityReferences> Embedded         = {};
         size_t                                                                                                  NumberCount      = 0;
-        bool                                                                                                    EmbeddedResolved = false;
+        bool                                                                                                    Retired          = false;
     };
 
     struct LuaScriptBackendWorld;
@@ -91,14 +90,14 @@ namespace ZEngine::Gameplay
     static bool SendLuaLog(void* context, uint32_t level, const char* text, size_t size) noexcept
     {
         const auto& log = *static_cast<LuaLogContext*>(context);
-        return log.Host->abi_minor >= 1 && log.Host->struct_size >= offsetof(ZE_ScriptHostAPI, read_transform) && log.Host->log && log.Host->log(log.Host->context, log.Token, log.Instance, level, {text, size}) == ZE_SCRIPT_OK;
+        return log.Host->log && log.Host->log(log.Host->context, log.Token, log.Instance, level, {text, size}) == ZE_SCRIPT_OK;
     }
 
     static bool BufferLuaReloadLog(void* context, uint32_t level, const char* text, size_t size) noexcept
     {
         auto&       candidate = *static_cast<LuaScriptReloadCandidate*>(context);
         const auto* host      = candidate.World->Host;
-        if (!host || host->abi_minor < 1 || host->struct_size < offsetof(ZE_ScriptHostAPI, read_transform) || !host->log || !candidate.LoggingInstance || candidate.LogCount == candidate.Logs.size() || size > ZE_SCRIPT_LOG_MAX_BYTES || (!text && size) || (level != ZE_SCRIPT_LOG_INFO && level != ZE_SCRIPT_LOG_WARN && level != ZE_SCRIPT_LOG_ERROR))
+        if (!host || !host->log || !candidate.LoggingInstance || candidate.LogCount == candidate.Logs.size() || size > ZE_SCRIPT_LOG_MAX_BYTES || (!text && size) || (level != ZE_SCRIPT_LOG_INFO && level != ZE_SCRIPT_LOG_WARN && level != ZE_SCRIPT_LOG_ERROR))
         {
             return false;
         }
@@ -185,12 +184,6 @@ namespace ZEngine::Gameplay
         return true;
     }
 
-    static bool CompatibleLuaDescriptor(const LuaScriptBackendInstance& instance, const LuaFixedBehavior& script) noexcept
-    {
-        const auto tracked = script.TrackedEntityUUIDs(0);
-        return !(instance.NumberCount && !script.UsesEntityAPI(0)) && !(instance.References.Count && (!script.UsesEntityAPI(0) || (!tracked.empty() && !tracked.front().is_nil())));
-    }
-
     static ZE_ScriptStatus ZE_SCRIPT_CALL CreateLuaWorld(const ZE_ScriptHostAPI* host, const ZE_ScriptWorldDesc* desc, ZE_ScriptBackendWorld** output, ZE_ScriptDiagnostic* diagnostic) noexcept
     {
         if (!output)
@@ -198,7 +191,7 @@ namespace ZEngine::Gameplay
             return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Lua backend requires an output pointer");
         }
         *output = nullptr;
-        if (!host || host->struct_size < offsetof(ZE_ScriptHostAPI, log) || host->abi_major != ZE_SCRIPT_ABI_MAJOR || host->abi_minor > ZE_SCRIPT_ABI_MINOR || host->reserved || !host->read_position || !host->stage_position || !host->read_action || !host->stage_status || !desc || desc->struct_size < sizeof(ZE_ScriptWorldDesc) || desc->reserved || !desc->world || (desc->instance_count && !desc->instances) || desc->instance_count > LuaFixedBehavior::MaxInstances || desc->action_count > MaxLuaActions || (desc->action_count && !desc->actions))
+        if (!host || host->struct_size < sizeof(ZE_ScriptHostAPI) || host->abi_major != ZE_SCRIPT_ABI_MAJOR || host->abi_minor != ZE_SCRIPT_ABI_MINOR || host->reserved || !host->read_position || !host->stage_position || !host->read_action || !host->stage_status || !desc || desc->struct_size < sizeof(ZE_ScriptWorldDesc) || desc->reserved || !desc->world || (desc->instance_count && !desc->instances) || desc->instance_count > LuaFixedBehavior::MaxInstances || desc->action_count > MaxLuaActions || (desc->action_count && !desc->actions))
         {
             return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Invalid Lua backend world or host services");
         }
@@ -236,7 +229,7 @@ namespace ZEngine::Gameplay
             const auto&      input    = desc->instances[i];
             auto&            instance = world->Instances[i];
             std::string_view format   = {};
-            valid                     = input.struct_size >= sizeof(ZE_ScriptInstanceDesc) && !input.reserved && input.instance && input.entity && input.code.data && input.code.size && input.code.size <= MaxLuaSourceBytes && ScriptText(input.code_format, format) && format == ZE_LUA_SCRIPT_FORMAT && input.field_count <= MaxLuaEntityReferences + MaxLuaNumberParameters && (!input.field_count || input.fields);
+            valid                     = input.struct_size >= sizeof(ZE_ScriptInstanceDesc) && !input.reserved && input.instance && input.actor && input.code.data && input.code.size && input.code.size <= MaxLuaSourceBytes && ScriptText(input.code_format, format) && format == ZE_LUA_SCRIPT_FORMAT && input.field_count <= MaxLuaEntityReferences + MaxLuaNumberParameters && (!input.field_count || input.fields);
             for (size_t j = 0; j < i && valid; ++j)
             {
                 valid = input.instance != world->Instances[j].Id;
@@ -246,7 +239,7 @@ namespace ZEngine::Gameplay
                 break;
             }
             instance.Id     = input.instance;
-            instance.Entity = input.entity;
+            instance.Actor  = input.actor;
             instance.Asset  = input.asset;
             sources[i]      = {reinterpret_cast<const char*>(input.code.data), static_cast<size_t>(input.code.size)};
             valid           = IsLuaSourceText(sources[i]);
@@ -267,7 +260,7 @@ namespace ZEngine::Gameplay
                         valid = name != instance.Numbers[k].Name;
                     }
                 }
-                else if (field.type == ZE_SCRIPT_FIELD_ENTITY && instance.References.Count < MaxLuaEntityReferences && host->read_reference)
+                else if (field.type == ZE_SCRIPT_FIELD_ACTOR && instance.References.Count < MaxLuaEntityReferences && host->read_reference)
                 {
                     auto& name = instance.References.Names[instance.References.Count++];
                     valid      = CopyScriptName(field.key, name);
@@ -325,10 +318,6 @@ namespace ZEngine::Gameplay
             {
                 return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua script initialization failed");
             }
-            if (!CompatibleLuaDescriptor(instance, script))
-            {
-                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Lua script descriptor is incompatible with its fields");
-            }
         }
         world->Activated = true;
         return ZE_SCRIPT_OK;
@@ -339,21 +328,21 @@ namespace ZEngine::Gameplay
         return host.read_action(host.context, token, BorrowText(name), &output) == ZE_SCRIPT_OK && output.is_button <= 1 && output.just_pressed <= 1 && std::isfinite(output.axis);
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL UpdateLuaWorld(ZE_ScriptBackendWorld* opaque, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic) noexcept
+    static ZE_ScriptStatus RunLuaWorld(ZE_ScriptBackendWorld* opaque, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic, bool frame) noexcept
     {
         auto* world = static_cast<LuaScriptBackendWorld*>(static_cast<void*>(opaque));
         if (!world || !world->Activated || !step || step->struct_size < sizeof(ZE_ScriptStepDesc) || step->reserved || !step->token || !step->instance || !std::isfinite(step->delta_seconds))
         {
-            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Invalid Lua update request");
+            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Invalid Lua Actor update request");
         }
         size_t index = 0;
         while (index < world->Count && world->Instances[index].Id != step->instance)
         {
             ++index;
         }
-        if (index == world->Count)
+        if (index == world->Count || world->Instances[index].Retired)
         {
-            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Lua instance does not belong to this world");
+            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Lua Actor does not belong to this world");
         }
         auto&         instance = world->Instances[index];
         auto&         script   = instance.Runtime->Script;
@@ -362,9 +351,9 @@ namespace ZEngine::Gameplay
         script.SetLogSink(SendLuaLog, &log);
         LuaLogLease   lease{&script};
         ZE_ScriptVec3 position = {};
-        if (host.read_position(host.context, step->token, instance.Entity, &position) != ZE_SCRIPT_OK || !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
+        if (host.read_position(host.context, step->token, instance.Actor, &position) != ZE_SCRIPT_OK || !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
         {
-            return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read Lua entity position");
+            return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read Lua Actor position");
         }
         Core::Containers::FixedArray<LuaActionValue, MaxLuaActions> actions = {};
         for (size_t i = 0; i < world->Actions.Count; ++i)
@@ -377,75 +366,23 @@ namespace ZEngine::Gameplay
             }
             actions[i] = {.Name = binding.Name.data(), .Axis = value.axis, .JustPressed = value.just_pressed != 0, .IsButton = value.is_button != 0};
         }
-        if (!script.UsesEntityAPI(0))
+        Core::Containers::FixedArray<LuaPosition, MaxLuaEntityReferences>          tracked         = {};
+        Core::Containers::FixedArray<ZE_ScriptActorHandle, MaxLuaEntityReferences> tracked_handles = {};
+        for (size_t i = 0; i < instance.References.Count; ++i)
         {
-            LuaMovementInput input = {
-                .Actions = {actions.data(), world->Actions.Count},
-                  .LocalX = position.x
-            };
-            if (!world->Actions.Count)
+            ZE_ScriptActorHandle target    = 0;
+            ZE_ScriptVec3        value     = {};
+            const auto           reference = host.read_reference(host.context, step->token, instance.Id, BorrowText(instance.References.Names[i].data()), &target);
+            if (reference == ZE_SCRIPT_NOT_FOUND)
             {
-                ZE_ScriptActionValue move  = {};
-                ZE_ScriptActionValue reset = {};
-                if (!ReadLuaAction(host, step->token, ZE_LUA_LEGACY_MOVE_ACTION, move) || !ReadLuaAction(host, step->token, ZE_LUA_LEGACY_RESET_ACTION, reset) || move.is_button || !reset.is_button)
-                {
-                    return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read legacy Lua movement actions");
-                }
-                input.MoveX        = move.axis;
-                input.ResetPressed = reset.just_pressed != 0;
+                continue;
             }
-            const auto result = script.Evaluate(step->delta_seconds, 0, input);
-            if (!result || !std::isfinite(position.x + result->Displacement))
+            if (reference != ZE_SCRIPT_OK || !target || host.read_position(host.context, step->token, target, &value) != ZE_SCRIPT_OK || !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
             {
-                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua update failed");
+                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read Lua Actor reference");
             }
-            position.x += result->Displacement;
-            return host.stage_position(host.context, step->token, instance.Entity, &position);
-        }
-        Core::Containers::FixedArray<LuaPosition, MaxLuaEntityReferences>           tracked         = {};
-        Core::Containers::FixedArray<ZE_ScriptEntityHandle, MaxLuaEntityReferences> tracked_handles = {};
-        size_t                                                                      tracked_count   = 0;
-        if (instance.References.Count)
-        {
-            for (size_t i = 0; i < instance.References.Count; ++i)
-            {
-                ZE_ScriptEntityHandle target = 0;
-                ZE_ScriptVec3         value  = {};
-                if (host.read_reference(host.context, step->token, instance.Id, BorrowText(instance.References.Names[i].data()), &target) != ZE_SCRIPT_OK || !target || host.read_position(host.context, step->token, target, &value) != ZE_SCRIPT_OK || !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
-                {
-                    return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read Lua entity reference");
-                }
-                tracked[tracked_count]           = {value.x, value.y, value.z};
-                tracked_handles[tracked_count++] = target;
-            }
-        }
-        else
-        {
-            const auto uuids = script.TrackedEntityUUIDs(0);
-            for (size_t i = 0; i < uuids.size() && !uuids[i].is_nil(); ++i)
-            {
-                if (!instance.EmbeddedResolved)
-                {
-                    ZE_ScriptUUID uuid  = {};
-                    const auto    bytes = uuids[i].as_bytes();
-                    for (size_t j = 0; j < sizeof(uuid.bytes); ++j)
-                    {
-                        uuid.bytes[j] = static_cast<uint8_t>(bytes[j]);
-                    }
-                    if (!host.resolve_entity || host.resolve_entity(host.context, step->token, &uuid, &instance.Embedded[i]) != ZE_SCRIPT_OK || !instance.Embedded[i])
-                    {
-                        return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not resolve Lua tracked entity");
-                    }
-                }
-                ZE_ScriptVec3 value = {};
-                if (host.read_position(host.context, step->token, instance.Embedded[i], &value) != ZE_SCRIPT_OK || !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
-                {
-                    return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read Lua tracked entity");
-                }
-                tracked[tracked_count]           = {value.x, value.y, value.z};
-                tracked_handles[tracked_count++] = instance.Embedded[i];
-            }
-            instance.EmbeddedResolved = true;
+            tracked[i]         = {value.x, value.y, value.z};
+            tracked_handles[i] = target;
         }
         for (size_t i = 0; i < instance.NumberCount; ++i)
         {
@@ -456,36 +393,113 @@ namespace ZEngine::Gameplay
             }
             instance.Numbers[i].Value = static_cast<float>(value);
         }
-        const LuaEntityInput input = {
+        const LuaActorInput input = {
             .Actions        = {actions.data(), world->Actions.Count},
-            .Tracked        = {tracked.data(), tracked_count},
+            .Tracked        = {tracked.data(), instance.References.Count},
             .Self           = {position.x, position.y, position.z},
             .Bindings       = &world->Actions,
             .TrackedNames   = {instance.References.Names.data(), instance.References.Count},
             .Numbers        = {instance.Numbers.data(), instance.NumberCount},
             .Host           = &host,
             .Token          = step->token,
-            .SelfHandle     = instance.Entity,
-            .TrackedHandles = {tracked_handles.data(), tracked_count},
+            .Instance       = instance.Id,
+            .SelfHandle     = instance.Actor,
+            .TrackedHandles = {tracked_handles.data(), instance.References.Count},
         };
-        const auto result = script.EvaluateEntity(step->delta_seconds, 0, input);
-        if (!result)
+        const bool updated = frame ? script.EvaluateActorFrame(step->delta_seconds, 0, input) : script.FixedUpdate(step->delta_seconds, 0, input);
+        return updated ? ZE_SCRIPT_OK : LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua Actor update failed");
+    }
+
+    static ZE_ScriptStatus ZE_SCRIPT_CALL UpdateLuaWorld(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic) noexcept
+    {
+        return RunLuaWorld(world, step, diagnostic, false);
+    }
+
+    static ZE_ScriptStatus ZE_SCRIPT_CALL FrameLuaWorld(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic) noexcept
+    {
+        return RunLuaWorld(world, step, diagnostic, true);
+    }
+
+    static ZE_ScriptStatus ZE_SCRIPT_CALL StopLuaInstance(ZE_ScriptBackendWorld* opaque, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic) noexcept
+    {
+        auto* world = static_cast<LuaScriptBackendWorld*>(static_cast<void*>(opaque));
+        if (!world || !world->Activated || !step || step->struct_size < sizeof(*step) || step->reserved || !step->token || !step->instance)
         {
-            return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua update failed");
+            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Invalid Lua Actor retirement request");
         }
-        if (result->Position)
+        size_t index = 0;
+        while (index < world->Count && world->Instances[index].Id != step->instance)
         {
-            const ZE_ScriptVec3 value = {result->Position->X, result->Position->Y, result->Position->Z};
-            if (host.stage_position(host.context, step->token, instance.Entity, &value) != ZE_SCRIPT_OK)
+            ++index;
+        }
+        if (index == world->Count || world->Instances[index].Retired)
+        {
+            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Lua Actor does not belong to this world");
+        }
+        auto& instance = world->Instances[index];
+        struct RetirementLease
+        {
+            LuaScriptBackendInstance& Instance;
+            ~RetirementLease()
             {
-                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not stage Lua position");
+                Instance.Retired = true;
+                Instance.Runtime.reset();
             }
-        }
-        if (result->Status[0] && host.stage_status(host.context, step->token, instance.Id, BorrowText(result->Status.data())) != ZE_SCRIPT_OK)
+        } retirement{instance};
+        auto& script = instance.Runtime->Script;
+        if (!script.ActorCreated(0))
         {
-            return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not stage Lua status");
+            return ZE_SCRIPT_OK;
         }
-        return ZE_SCRIPT_OK;
+        const auto&   host = *world->Host;
+        LuaLogContext log  = {&host, step->token, step->instance};
+        script.SetLogSink(SendLuaLog, &log);
+        LuaLogLease   lease{&script};
+        ZE_ScriptVec3 position = {};
+        if (host.read_position(host.context, step->token, instance.Actor, &position) != ZE_SCRIPT_OK)
+        {
+            return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read retiring Actor position");
+        }
+        for (size_t i = 0; i < instance.NumberCount; ++i)
+        {
+            double value = 0;
+            if (host.read_number(host.context, step->token, instance.Id, BorrowText(instance.Numbers[i].Name.data()), &value) != ZE_SCRIPT_OK || !std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
+            {
+                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read retiring Actor field");
+            }
+            instance.Numbers[i].Value = static_cast<float>(value);
+        }
+        Core::Containers::FixedArray<LuaPosition, MaxLuaEntityReferences>          tracked = {};
+        Core::Containers::FixedArray<ZE_ScriptActorHandle, MaxLuaEntityReferences> handles = {};
+        size_t                                                                     count   = 0;
+        for (size_t i = 0; i < instance.References.Count; ++i)
+        {
+            ZE_ScriptActorHandle target    = 0;
+            ZE_ScriptVec3        value     = {};
+            const auto           reference = host.read_reference(host.context, step->token, instance.Id, BorrowText(instance.References.Names[i].data()), &target);
+            if (reference == ZE_SCRIPT_NOT_FOUND)
+            {
+                ++count;
+                continue;
+            }
+            if (reference != ZE_SCRIPT_OK || !target || host.read_position(host.context, step->token, target, &value) != ZE_SCRIPT_OK)
+            {
+                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not read retiring Actor reference");
+            }
+            tracked[count]   = {value.x, value.y, value.z};
+            handles[count++] = target;
+        }
+        LuaActorInput input  = {};
+        input.Self           = {position.x, position.y, position.z};
+        input.Tracked        = {tracked.data(), count};
+        input.TrackedHandles = {handles.data(), count};
+        input.TrackedNames   = {instance.References.Names.data(), count};
+        input.Numbers        = {instance.Numbers.data(), instance.NumberCount};
+        input.Host           = &host;
+        input.Token          = step->token;
+        input.Instance       = instance.Id;
+        input.SelfHandle     = instance.Actor;
+        return script.StopActor(0, input) ? ZE_SCRIPT_OK : LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua Actor destruction callback failed");
     }
 
     static ZE_ScriptStatus ZE_SCRIPT_CALL PlanLuaReload(ZE_ScriptBackendWorld* opaque, const ZE_ScriptReloadRequest* request, ZE_ScriptReloadPlan** output, ZE_ScriptDiagnostic* diagnostic) noexcept
@@ -520,7 +534,7 @@ namespace ZEngine::Gameplay
         plan->Generation = world->Generation;
         for (size_t i = 0; i < world->Count; ++i)
         {
-            if (SameAsset(world->Instances[i].Asset, request->asset))
+            if (!world->Instances[i].Retired && SameAsset(world->Instances[i].Asset, request->asset))
             {
                 plan->Indices[plan->Count] = i;
                 plan->Ids[plan->Count++]   = world->Instances[i].Id;
@@ -601,26 +615,8 @@ namespace ZEngine::Gameplay
             {
                 return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, replacement->Script.LastError()[0] ? replacement->Script.LastError() : "Could not initialize Lua replacement");
             }
-            const auto& instance = world->Instances[index];
-            const auto& prior    = instance.Runtime->Script;
-            const auto& next     = replacement->Script;
-            if (!CompatibleLuaDescriptor(instance, next) || prior.UsesEntityAPI(0) != next.UsesEntityAPI(0))
-            {
-                return LuaFailure(diagnostic, ZE_SCRIPT_RESTART_REQUIRED, "Lua behavior descriptor changed; restart Play");
-            }
-            const auto old_refs = prior.TrackedEntityUUIDs(0);
-            const auto new_refs = next.TrackedEntityUUIDs(0);
-            if (old_refs.size() != new_refs.size())
-            {
-                return LuaFailure(diagnostic, ZE_SCRIPT_RESTART_REQUIRED, "Lua entity references changed; restart Play");
-            }
-            for (size_t j = 0; j < old_refs.size(); ++j)
-            {
-                if (old_refs[j] != new_refs[j])
-                {
-                    return LuaFailure(diagnostic, ZE_SCRIPT_RESTART_REQUIRED, "Lua entity references changed; restart Play");
-                }
-            }
+            const auto& prior = world->Instances[index].Runtime->Script;
+            replacement->Script.InheritActorLifecycle(0, prior);
             candidate->Indices[i] = index;
             ++candidate->Count;
         }
@@ -658,7 +654,7 @@ namespace ZEngine::Gameplay
         auto* world = static_cast<LuaScriptBackendWorld*>(static_cast<void*>(opaque));
         if (world)
         {
-            if (world->Retired && world->Host && world->Host->abi_minor >= 1 && world->Host->struct_size >= offsetof(ZE_ScriptHostAPI, read_transform) && world->Host->log)
+            if (world->Retired && world->Host && world->Host->log)
             {
                 for (size_t i = 0; i < world->Retired->LogCount; ++i)
                 {
@@ -678,21 +674,10 @@ namespace ZEngine::Gameplay
 
 extern "C" const ZE_ScriptBackendAPI* ZE_SCRIPT_CALL ZE_QueryLuaScriptBackend(uint32_t host_major, uint32_t host_max_minor)
 {
-    if (host_major != ZE_SCRIPT_ABI_MAJOR)
+    if (host_major != ZE_SCRIPT_ABI_MAJOR || host_max_minor < ZE_SCRIPT_ABI_MINOR)
     {
         return nullptr;
     }
-    static const ZE_ScriptBackendAPI legacy_api = {
-        .struct_size   = sizeof(ZE_ScriptBackendAPI),
-        .abi_major     = ZE_SCRIPT_ABI_MAJOR,
-        // The backend table itself has no 1.1 additions; the log callback is
-        // an optional host service and is checked before use.
-        .abi_minor     = 0,
-        .create_world  = ZEngine::Gameplay::CreateLuaWorld,
-        .activate      = ZEngine::Gameplay::ActivateLuaWorld,
-        .fixed_update  = ZEngine::Gameplay::UpdateLuaWorld,
-        .destroy_world = ZEngine::Gameplay::DestroyLuaWorld,
-    };
     static const ZE_ScriptBackendAPI reload_api = {
         .struct_size     = sizeof(ZE_ScriptBackendAPI),
         .abi_major       = ZE_SCRIPT_ABI_MAJOR,
@@ -701,6 +686,8 @@ extern "C" const ZE_ScriptBackendAPI* ZE_SCRIPT_CALL ZE_QueryLuaScriptBackend(ui
         .create_world    = ZEngine::Gameplay::CreateLuaWorld,
         .activate        = ZEngine::Gameplay::ActivateLuaWorld,
         .fixed_update    = ZEngine::Gameplay::UpdateLuaWorld,
+        .frame_update    = ZEngine::Gameplay::FrameLuaWorld,
+        .stop_instance   = ZEngine::Gameplay::StopLuaInstance,
         .destroy_world   = ZEngine::Gameplay::DestroyLuaWorld,
         .plan_reload     = ZEngine::Gameplay::PlanLuaReload,
         .read_affected   = ZEngine::Gameplay::ReadLuaAffected,
@@ -710,5 +697,5 @@ extern "C" const ZE_ScriptBackendAPI* ZE_SCRIPT_CALL ZE_QueryLuaScriptBackend(ui
         .release_plan    = ZEngine::Gameplay::ReleaseLuaReloadPlan,
         .collect_retired = ZEngine::Gameplay::CollectLuaRetired,
     };
-    return host_max_minor >= 3 ? &reload_api : &legacy_api;
+    return &reload_api;
 }

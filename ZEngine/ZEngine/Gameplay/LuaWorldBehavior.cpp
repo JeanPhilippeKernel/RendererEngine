@@ -24,38 +24,40 @@ namespace ZEngine::Gameplay
         return value.data && value.size == expected.size() && std::string_view{value.data, static_cast<size_t>(value.size)} == expected;
     }
 
-    static ZE_ScriptEntityHandle LuaHostEntity(LuaWorldState& state, ECS::EntityID entity) noexcept
+    static ZE_ScriptActorHandle LuaHostActor(LuaWorldState& state, ECS::EntityID entity) noexcept
     {
-        if (!entity.IsValid())
+        const auto actor = state.Actors ? state.Actors->Find(entity) : ECS::ActorHandle{};
+        if (!actor.Valid())
         {
             return 0;
         }
-        for (size_t i = 0; i < state.EntityHandleCount; ++i)
+        for (size_t i = 0; i < state.ActorIdentityCount; ++i)
         {
-            if (state.EntityHandles[i].Entity == entity)
+            if (state.ActorIdentityHandles[i].Actor == actor)
             {
-                return state.EntityHandles[i].Handle;
+                return state.ActorIdentityHandles[i].Handle;
             }
         }
-        if (state.EntityHandleCount == state.EntityHandles.size())
+        if (state.ActorIdentityCount == state.ActorIdentityHandles.size())
         {
             return 0;
         }
         const auto handle = Detail::ReserveLuaWorldTokens(1);
         if (handle)
         {
-            state.EntityHandles[state.EntityHandleCount++] = {handle, entity};
+            state.ActorIdentityHandles[state.ActorIdentityCount++] = {handle, actor};
         }
         return handle;
     }
 
-    static ECS::EntityID LuaHostEntityId(const LuaWorldState& state, ZE_ScriptEntityHandle handle) noexcept
+    static ECS::EntityID LuaHostActorEntity(const LuaWorldState& state, ZE_ScriptActorHandle handle) noexcept
     {
-        for (size_t i = 0; i < state.EntityHandleCount; ++i)
+        for (size_t i = 0; i < state.ActorIdentityCount; ++i)
         {
-            if (state.EntityHandles[i].Handle == handle)
+            if (state.ActorIdentityHandles[i].Handle == handle)
             {
-                return state.EntityHandles[i].Entity;
+                const auto* actor = state.Actors ? state.Actors->Access(state.ActorIdentityHandles[i].Actor) : nullptr;
+                return actor && actor->IsAlive() ? actor->GetEntityID() : ECS::EntityID{};
             }
         }
         return {};
@@ -65,6 +67,12 @@ namespace ZEngine::Gameplay
     {
         auto* state = static_cast<LuaWorldState*>(context);
         if (!state || !state->ActiveStep || !token || state->ActiveStep->Token != token || state->ActiveStep->World != state->BoundWorld || state->ActiveStep->Current >= state->Count)
+        {
+            return nullptr;
+        }
+        const auto  current = state->ActiveStep->Current;
+        const auto* actor   = state->Actors ? state->Actors->Access(state->ActorHandles[current]) : nullptr;
+        if (!actor || !actor->IsAlive() || actor->GetEntityID() != state->Targets[current])
         {
             return nullptr;
         }
@@ -116,7 +124,7 @@ namespace ZEngine::Gameplay
         return ZE_SCRIPT_INVALID_ARGUMENT;
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostReference(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, ZE_ScriptText field, ZE_ScriptEntityHandle* output) noexcept
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostReference(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, ZE_ScriptText field, ZE_ScriptActorHandle* output) noexcept
     {
         if (output)
         {
@@ -134,11 +142,15 @@ namespace ZEngine::Gameplay
             if (LuaHostTextEquals(field, schema.Names[i].data()))
             {
                 const auto entity = state->Tracked[step->Current][i];
+                if (!step->World->IsAlive(entity))
+                {
+                    return ZE_SCRIPT_NOT_FOUND;
+                }
                 if (!LuaHostAllow(*step, entity))
                 {
                     return ZE_SCRIPT_INVALID_STATE;
                 }
-                *output = LuaHostEntity(*state, entity);
+                *output = LuaHostActor(*state, entity);
                 return *output ? ZE_SCRIPT_OK : ZE_SCRIPT_INVALID_STATE;
             }
         }
@@ -157,17 +169,6 @@ namespace ZEngine::Gameplay
         {
             return ZE_SCRIPT_INVALID_ARGUMENT;
         }
-        if (!state->Actions.Count && LuaHostTextEquals(action, ZE_LUA_LEGACY_MOVE_ACTION))
-        {
-            output->axis = step->LegacyMove;
-            return ZE_SCRIPT_OK;
-        }
-        if (!state->Actions.Count && LuaHostTextEquals(action, ZE_LUA_LEGACY_RESET_ACTION))
-        {
-            output->is_button    = 1;
-            output->just_pressed = step->LegacyReset ? 1u : 0u;
-            return ZE_SCRIPT_OK;
-        }
         for (size_t i = 0; i < state->Actions.Count; ++i)
         {
             if (LuaHostTextEquals(action, state->Actions.Entries[i].Name.data()))
@@ -181,7 +182,7 @@ namespace ZEngine::Gameplay
         return ZE_SCRIPT_INVALID_ARGUMENT;
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostResolve(void* context, ZE_ScriptCallToken token, const ZE_ScriptUUID* uuid, ZE_ScriptEntityHandle* output) noexcept
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostResolve(void* context, ZE_ScriptCallToken token, const ZE_ScriptUUID* uuid, ZE_ScriptActorHandle* output) noexcept
     {
         if (output)
         {
@@ -210,55 +211,22 @@ namespace ZEngine::Gameplay
         {
             return ZE_SCRIPT_INVALID_STATE;
         }
-        auto& embedded = state->Embedded[step->Current];
-        bool  retained = false;
-        for (size_t i = 0; i < embedded.size(); ++i)
-        {
-            auto& entry = embedded[i];
-            if (entry == found)
-            {
-                retained = true;
-                break;
-            }
-            if (!entry.IsValid())
-            {
-                entry                                               = found;
-                state->EmbeddedTransformLifetimes[step->Current][i] = step->World->ComponentLifetime<ECS::Components::TransformComponent>(found);
-                retained                                            = true;
-                break;
-            }
-        }
-        if (!retained)
-        {
-            return ZE_SCRIPT_INVALID_STATE;
-        }
-        *output = LuaHostEntity(*state, found);
+        *output = LuaHostActor(*state, found);
         return *output ? ZE_SCRIPT_OK : ZE_SCRIPT_INVALID_STATE;
     }
 
-    static ECS::EntityID LuaHostAccessibleEntity(LuaWorldState& state, LuaWorldStepContext& step, ZE_ScriptEntityHandle entity_handle) noexcept
+    static ECS::EntityID LuaHostAccessibleEntity(LuaWorldState& state, LuaWorldStepContext& step, ZE_ScriptActorHandle entity_handle) noexcept
     {
-        const auto entity  = LuaHostEntityId(state, entity_handle);
+        const auto entity  = LuaHostActorEntity(state, entity_handle);
         bool       allowed = false;
         for (size_t i = 0; i < step.AllowedCount; ++i)
         {
             allowed = allowed || step.Allowed[i] == entity;
         }
-        if (!allowed)
-        {
-            for (const auto embedded : state.Embedded[step.Current])
-            {
-                if (embedded == entity && embedded.IsValid())
-                {
-                    allowed = LuaHostAllow(step, entity);
-                    break;
-                }
-            }
-        }
         return allowed && step.World->IsAlive(entity) ? entity : ECS::EntityID{};
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostPosition(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity_handle, ZE_ScriptVec3* output) noexcept
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostPosition(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity_handle, ZE_ScriptVec3* output) noexcept
     {
         if (output)
         {
@@ -280,7 +248,7 @@ namespace ZEngine::Gameplay
         return ZE_SCRIPT_OK;
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostTransform(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity_handle, ZE_ScriptTransform* output) noexcept
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostTransform(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity_handle, ZE_ScriptTransform* output) noexcept
     {
         if (output)
         {
@@ -314,7 +282,7 @@ namespace ZEngine::Gameplay
         return ZE_SCRIPT_OK;
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostRigidBody(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity_handle, ZE_ScriptRigidBody* output) noexcept
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostRigidBody(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity_handle, ZE_ScriptRigidBody* output) noexcept
     {
         if (output)
         {
@@ -344,11 +312,11 @@ namespace ZEngine::Gameplay
         return ZE_SCRIPT_OK;
     }
 
-    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostStagePosition(void* context, ZE_ScriptCallToken token, ZE_ScriptEntityHandle entity_handle, const ZE_ScriptVec3* value) noexcept
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostStagePosition(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity_handle, const ZE_ScriptVec3* value) noexcept
     {
         auto* step  = LuaHostStep(context, token);
         auto* state = static_cast<LuaWorldState*>(context);
-        if (!step || !value || LuaHostEntityId(*state, entity_handle) != state->Targets[step->Current] || !std::isfinite(value->x) || !std::isfinite(value->y) || !std::isfinite(value->z))
+        if (!step || step->Retiring || !value || LuaHostActorEntity(*state, entity_handle) != state->Targets[step->Current] || !std::isfinite(value->x) || !std::isfinite(value->y) || !std::isfinite(value->z))
         {
             return ZE_SCRIPT_INVALID_ARGUMENT;
         }
@@ -360,15 +328,33 @@ namespace ZEngine::Gameplay
     {
         auto* step  = LuaHostStep(context, token);
         auto* state = static_cast<LuaWorldState*>(context);
-        if (!step || instance != state->InstanceIds[step->Current] || !text.data || text.size >= step->Text.size())
+        if (!step || step->Retiring || instance != state->InstanceIds[step->Current] || !text.data || text.size >= step->Text.size())
         {
             return ZE_SCRIPT_INVALID_ARGUMENT;
+        }
+        for (uint64_t i = 0; i < text.size; ++i)
+        {
+            if (text.data[i] < ' ' || text.data[i] > '~')
+            {
+                return ZE_SCRIPT_INVALID_ARGUMENT;
+            }
         }
         if (!step->Text[0] && text.size && Helpers::secure_memcpy(step->Text.data(), step->Text.size(), text.data, static_cast<size_t>(text.size)) != Helpers::MEMORY_OP_SUCCESS)
         {
             return ZE_SCRIPT_BACKEND_ERROR;
         }
         return ZE_SCRIPT_OK;
+    }
+
+    static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostDestroyActor(void* context, ZE_ScriptCallToken token, ZE_ScriptActorHandle actor) noexcept
+    {
+        auto* step  = LuaHostStep(context, token);
+        auto* state = static_cast<LuaWorldState*>(context);
+        if (!step || step->Retiring || !step->Commands || LuaHostActorEntity(*state, actor) != state->Targets[step->Current])
+        {
+            return ZE_SCRIPT_INVALID_ARGUMENT;
+        }
+        return step->Commands->TryDestroyEntity(state->Targets[step->Current]) ? ZE_SCRIPT_OK : ZE_SCRIPT_BACKEND_ERROR;
     }
 
     static ZE_ScriptStatus ZE_SCRIPT_CALL LuaHostLog(void* context, ZE_ScriptCallToken token, ZE_ScriptInstanceId instance, uint32_t level, ZE_ScriptText text) noexcept
@@ -433,13 +419,14 @@ namespace ZEngine::Gameplay
         host.read_number      = LuaHostNumber;
         host.read_reference   = LuaHostReference;
         host.read_action      = LuaHostAction;
-        host.resolve_entity   = LuaHostResolve;
+        host.resolve_actor    = LuaHostResolve;
         host.read_position    = LuaHostPosition;
         host.stage_position   = LuaHostStagePosition;
         host.stage_status     = LuaHostStageStatus;
         host.log              = LuaHostLog;
         host.read_transform   = LuaHostTransform;
         host.read_rigid_body  = LuaHostRigidBody;
+        host.destroy_actor    = LuaHostDestroyActor;
         return host;
     }
 
@@ -463,7 +450,7 @@ namespace ZEngine::Gameplay
             return 0;
         }
 
-        bool RunLuaBackendStep(LuaWorldState& state, size_t instance, float dt, ZE_ScriptCallToken token) noexcept
+        bool RunLuaBackendStep(LuaWorldState& state, size_t instance, float dt, ZE_ScriptCallToken token, bool frame) noexcept
         {
             ZE_ScriptStepDesc step                                 = {};
             step.struct_size                                       = sizeof(step);
@@ -472,7 +459,8 @@ namespace ZEngine::Gameplay
             step.delta_seconds                                     = dt;
             char                text[LuaBackendDiagnosticCapacity] = {};
             ZE_ScriptDiagnostic diagnostic                         = {.struct_size = sizeof(diagnostic), .data = text, .capacity = sizeof(text)};
-            if (state.Script.Update(step, &diagnostic) != ZE_SCRIPT_OK)
+            const auto          status                             = frame ? state.Script.Frame(step, &diagnostic) : state.Script.Update(step, &diagnostic);
+            if (status != ZE_SCRIPT_OK)
             {
                 Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::ERR, fmt::format("[Script {} #{}] {}", state.BehaviorNames[instance].data(), step.instance, text[0] ? text : "backend update failed"));
                 return false;
@@ -481,10 +469,81 @@ namespace ZEngine::Gameplay
         }
     } // namespace Detail
 
-    LuaWorldState* PrepareLuaWorld(ECS::Scene& world, std::span<const LuaWorldSource> cooked_sources, const LuaProjectVFS* project, bool capture_reload) noexcept
+    bool LuaWorldState::OnActorRetiring(void* context, ECS::EntityID entity) noexcept
+    {
+        auto* state = static_cast<LuaWorldState*>(context);
+        if (!state || !state->BoundWorld || state->ActiveStep)
+        {
+            return false;
+        }
+        size_t index = 0;
+        while (index < state->Count && state->Targets[index] != entity)
+        {
+            ++index;
+        }
+        if (index == state->Count || state->Retired[index])
+        {
+            return false;
+        }
+        if (state->Started)
+        {
+            const auto token = Detail::ReserveLuaWorldTokens(1);
+            if (!token)
+            {
+                return false;
+            }
+            LuaWorldStepContext step                               = {};
+            step.World                                             = state->BoundWorld;
+            step.Current                                           = index;
+            step.Token                                             = token;
+            step.Allowed[0]                                        = entity;
+            step.AllowedCount                                      = 1;
+            step.Retiring                                          = true;
+            state->ActiveStep                                      = &step;
+            char                text[LuaBackendDiagnosticCapacity] = {};
+            ZE_ScriptDiagnostic diagnostic                         = {.struct_size = sizeof(diagnostic), .data = text, .capacity = sizeof(text)};
+            ZE_ScriptStepDesc   desc                               = {.struct_size = sizeof(desc), .token = token, .instance = state->InstanceIds[index]};
+            const auto          status                             = state->Script.Stop(desc, &diagnostic);
+            state->ActiveStep                                      = nullptr;
+            if (status != ZE_SCRIPT_OK)
+            {
+                Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::ERR, fmt::format("Lua Actor destruction: {}", text[0] ? text : "callback failed"));
+            }
+        }
+        state->Retired[index] = true;
+        return true;
+    }
+
+    LuaWorldState::~LuaWorldState()
+    {
+        if (!Actors)
+        {
+            Script.Reset();
+            return;
+        }
+        for (size_t i = Count; i > 0; --i)
+        {
+            const auto handle = ActorHandles[i - 1];
+            if (Actors->IsLive(handle) && !Actors->DiscardPrepared(handle) && !Actors->RetireBehavior(handle))
+            {
+                Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::ERR, "Lua gameplay: could not retire Actor behavior safely");
+            }
+        }
+        for (size_t i = ReferencedActorCount; i > 0; --i)
+        {
+            const auto handle = ReferencedActors[i - 1];
+            if (Actors->IsLive(handle))
+            {
+                (void) Actors->DiscardPrepared(handle);
+            }
+        }
+        Script.Reset();
+    }
+
+    LuaWorldState* PrepareLuaWorld(ECS::Scene& world, ECS::ActorManager& actors, std::span<const LuaWorldSource> cooked_sources, const LuaProjectVFS* project, bool capture_reload) noexcept
     {
         Gameplay::LuaWorldBindings bindings = {};
-        if (!Gameplay::CollectLuaWorldBindings(world, bindings) || (!cooked_sources.empty() && cooked_sources.size() != bindings.Count))
+        if (actors.BoundScene() != &world || !Gameplay::CollectLuaWorldBindings(world, bindings) || (!cooked_sources.empty() && cooked_sources.size() != bindings.Count))
         {
             Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::ERR, "Lua gameplay: expected declared behaviors with verified source");
             return nullptr;
@@ -495,6 +554,7 @@ namespace ZEngine::Gameplay
             return nullptr;
         }
         state->BoundWorld = &world;
+        state->Actors     = &actors;
         if (!bindings.Count)
         {
             return state;
@@ -578,6 +638,38 @@ namespace ZEngine::Gameplay
                 state->ReferenceTransformLifetimes[i][j] = world.ComponentLifetime<ECS::Components::TransformComponent>(state->Tracked[i][j]);
             }
         }
+        for (size_t i = 0; i < state->Count; ++i)
+        {
+            state->ActorHandles[i] = actors.PrepareFromEntity(state->Targets[i]);
+            if (!state->ActorHandles[i].Valid() || !actors.SetPreparedRetirement(state->ActorHandles[i], LuaWorldState::OnActorRetiring, state))
+            {
+                Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::ERR, "Lua gameplay: could not prepare a scripted Actor");
+                delete state;
+                return nullptr;
+            }
+        }
+        for (size_t i = 0; i < state->Count; ++i)
+        {
+            for (size_t j = 0; j < state->ReferenceSchemas[i].Count; ++j)
+            {
+                const auto target = state->Tracked[i][j];
+                if (actors.Find(target).Valid())
+                {
+                    continue;
+                }
+                const auto actor = actors.PrepareFromEntity(target);
+                if (!actor.Valid() || state->ReferencedActorCount == state->ReferencedActors.size())
+                {
+                    if (actor.Valid())
+                    {
+                        (void) actors.DiscardPrepared(actor);
+                    }
+                    delete state;
+                    return nullptr;
+                }
+                state->ReferencedActors[state->ReferencedActorCount++] = actor;
+            }
+        }
         Core::Containers::FixedArray<ZE_ScriptInstanceDesc, MaxLuaInstances>                                                                             instances      = {};
         Core::Containers::FixedArray<Core::Containers::FixedArray<ZE_ScriptFieldDesc, MaxLuaEntityReferences + MaxLuaNumberParameters>, MaxLuaInstances> fields         = {};
         Core::Containers::FixedArray<ZE_ScriptActionDesc, MaxLuaActions>                                                                                 actions        = {};
@@ -602,8 +694,8 @@ namespace ZEngine::Gameplay
             instance.struct_size  = sizeof(instance);
             state->InstanceIds[i] = first_instance + i;
             instance.instance     = state->InstanceIds[i];
-            instance.entity       = LuaHostEntity(*state, state->Targets[i]);
-            if (!instance.entity)
+            instance.actor        = LuaHostActor(*state, state->Targets[i]);
+            if (!instance.actor)
             {
                 delete state;
                 return nullptr;
@@ -619,12 +711,12 @@ namespace ZEngine::Gameplay
             size_t count         = 0;
             for (size_t j = 0; j < state->ReferenceSchemas[i].Count; ++j)
             {
-                if (!LuaHostEntity(*state, state->Tracked[i][j]))
+                if (!LuaHostActor(*state, state->Tracked[i][j]))
                 {
                     delete state;
                     return nullptr;
                 }
-                fields[i][count] = {sizeof(ZE_ScriptFieldDesc), ZE_SCRIPT_FIELD_ENTITY, LuaHostText(state->ReferenceSchemas[i].Names[j].data())};
+                fields[i][count] = {sizeof(ZE_ScriptFieldDesc), ZE_SCRIPT_FIELD_ACTOR, LuaHostText(state->ReferenceSchemas[i].Names[j].data())};
                 ++count;
             }
             for (size_t j = 0; j < state->NumberCounts[i]; ++j)
@@ -678,6 +770,14 @@ namespace ZEngine::Gameplay
             ZE_ScriptDiagnostic diagnostic                         = {.struct_size = sizeof(diagnostic), .data = text, .capacity = sizeof(text)};
             state.LifecycleLogging                                 = true;
             state.Started                                          = state.Script.Activate(&diagnostic) == ZE_SCRIPT_OK;
+            for (size_t i = 0; state.Started && i < state.Count; ++i)
+            {
+                state.Started = state.Actors && state.Actors->ActivatePrepared(state.ActorHandles[i]);
+            }
+            for (size_t i = 0; state.Started && i < state.ReferencedActorCount; ++i)
+            {
+                state.Started = state.Actors && state.Actors->ActivatePrepared(state.ReferencedActors[i]);
+            }
             state.LifecycleLogging                                 = false;
             if (!state.Started)
             {
