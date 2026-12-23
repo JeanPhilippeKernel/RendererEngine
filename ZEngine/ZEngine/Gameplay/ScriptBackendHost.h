@@ -41,8 +41,8 @@ namespace ZEngine::Gameplay
 
         struct InstanceIdentity
         {
-            ZE_ScriptInstanceId Id    = 0;
-            ZE_ScriptAssetId    Asset = {};
+            ZE_ScriptInstanceId Id     = 0;
+            ZE_ScriptAssetId    Asset  = {};
             bool                Active = false;
         };
         Core::Containers::FixedArray<InstanceIdentity, MaxInstances> m_instances          = {};

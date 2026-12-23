@@ -23,14 +23,14 @@ namespace ZEngine::Gameplay
 
     struct LuaScriptBackendInstance
     {
-        ZE_ScriptInstanceId                                                                                     Id               = 0;
-        ZE_ScriptActorHandle                                                                                    Actor            = 0;
-        ZE_ScriptAssetId                                                                                        Asset            = {};
-        Helpers::Scope<LuaScriptInstanceRuntime>                                                                Runtime          = {};
-        ZEngine::Gameplay::LuaEntityReferenceSchema                                                             References       = {};
-        ZEngine::Gameplay::LuaNumberValues                                                                      Numbers          = {};
-        size_t                                                                                                  NumberCount      = 0;
-        bool                                                                                                    Retired          = false;
+        ZE_ScriptInstanceId                         Id          = 0;
+        ZE_ScriptActorHandle                        Actor       = 0;
+        ZE_ScriptAssetId                            Asset       = {};
+        Helpers::Scope<LuaScriptInstanceRuntime>    Runtime     = {};
+        ZEngine::Gameplay::LuaEntityReferenceSchema References  = {};
+        ZEngine::Gameplay::LuaNumberValues          Numbers     = {};
+        size_t                                      NumberCount = 0;
+        bool                                        Retired     = false;
     };
 
     struct LuaScriptBackendWorld;
@@ -238,11 +238,11 @@ namespace ZEngine::Gameplay
             {
                 break;
             }
-            instance.Id     = input.instance;
-            instance.Actor  = input.actor;
-            instance.Asset  = input.asset;
-            sources[i]      = {reinterpret_cast<const char*>(input.code.data), static_cast<size_t>(input.code.size)};
-            valid           = IsLuaSourceText(sources[i]);
+            instance.Id    = input.instance;
+            instance.Actor = input.actor;
+            instance.Asset = input.asset;
+            sources[i]     = {reinterpret_cast<const char*>(input.code.data), static_cast<size_t>(input.code.size)};
+            valid          = IsLuaSourceText(sources[i]);
             for (size_t j = 0; j < input.field_count && valid; ++j)
             {
                 const auto& field = input.fields[j];

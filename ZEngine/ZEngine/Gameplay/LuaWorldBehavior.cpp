@@ -778,7 +778,7 @@ namespace ZEngine::Gameplay
             {
                 state.Started = state.Actors && state.Actors->ActivatePrepared(state.ReferencedActors[i]);
             }
-            state.LifecycleLogging                                 = false;
+            state.LifecycleLogging = false;
             if (!state.Started)
             {
                 Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::ERR, fmt::format("Lua gameplay: {}", text[0] ? text : "backend activation failed"));

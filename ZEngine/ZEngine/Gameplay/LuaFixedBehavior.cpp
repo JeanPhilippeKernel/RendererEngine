@@ -14,15 +14,15 @@ extern "C"
 
 namespace ZEngine::Gameplay
 {
-    static constexpr int ParentTableIndex        = -2;
-    static constexpr int PositionFieldCount      = 3;
-    static constexpr int AxisBindingKeyCount     = 2;
-    static constexpr int PositiveAxisKeyIndex    = 2;
+    static constexpr int ParentTableIndex     = -2;
+    static constexpr int PositionFieldCount   = 3;
+    static constexpr int AxisBindingKeyCount  = 2;
+    static constexpr int PositiveAxisKeyIndex = 2;
 
     struct LuaActorKey
     {
-        ZE_ScriptCallToken    Token  = 0;
-        ZE_ScriptActorHandle  Entity = 0;
+        ZE_ScriptCallToken   Token  = 0;
+        ZE_ScriptActorHandle Entity = 0;
     };
 
     bool LuaBehaviorHeap::Initialize(size_t limit) noexcept
@@ -455,9 +455,9 @@ namespace ZEngine::Gameplay
     {
         void* context = nullptr;
         (void) lua_getallocf(state, &context);
-        auto*                 behavior = static_cast<LuaFixedBehavior*>(context);
-        auto*                 key      = static_cast<LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
-        const LuaActorInput*  input    = behavior->ActiveInput;
+        auto*                behavior = static_cast<LuaFixedBehavior*>(context);
+        auto*                key      = static_cast<LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
+        const LuaActorInput* input    = behavior->ActiveInput;
         if (!key || !input || input->Token != key->Token || !input->Host)
         {
             return luaL_error(state, "Actor handle has expired");
@@ -534,9 +534,9 @@ namespace ZEngine::Gameplay
     {
         void* context = nullptr;
         (void) lua_getallocf(state, &context);
-        auto*                 behavior = static_cast<LuaFixedBehavior*>(context);
-        auto*                 key      = static_cast<LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
-        const LuaActorInput*  input    = behavior->ActiveInput;
+        auto*                behavior = static_cast<LuaFixedBehavior*>(context);
+        auto*                key      = static_cast<LuaActorKey*>(lua_touserdata(state, lua_upvalueindex(1)));
+        const LuaActorInput* input    = behavior->ActiveInput;
         if (!key || !input || input->Token != key->Token || !input->Host || !input->Host->stage_position)
         {
             return luaL_error(state, "component handle has expired");

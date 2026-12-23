@@ -149,8 +149,8 @@ namespace ZEngine::ECS
                 {
                     m_input_blocked[i] = false;
                 }
-                m_input.ButtonStates[i] = {};
-                m_input.AxisStates[i]   = {};
+                m_input.ButtonStates[i]       = {};
+                m_input.AxisStates[i]         = {};
                 m_frame_input.ButtonStates[i] = {};
                 m_frame_input.AxisStates[i]   = {};
                 continue;

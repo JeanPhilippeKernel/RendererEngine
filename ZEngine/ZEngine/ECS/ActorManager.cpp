@@ -326,8 +326,8 @@ namespace ZEngine::ECS
             }
         }
         m_next_scene_manager = nullptr;
-        m_scene = nullptr;
-        m_arena = nullptr;
+        m_scene              = nullptr;
+        m_arena              = nullptr;
     }
 
     void ActorManager::DestroyAll()

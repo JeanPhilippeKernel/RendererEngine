@@ -1247,16 +1247,16 @@ namespace Tetragrama::Panels
             ZUIBeginScrollRegion(ctx, "##insp_empty_scroll", ZFill(), ZFill());
             ZUISpacer(ctx, 12.f);
             {
-                ZUIBox* lbl       = ZUIPushBox(ctx, "##no_sel", 8, ZUI_DrawText);
-                lbl->Size[0]      = ZFill();
-                lbl->Size[1]      = ZText();
-                lbl->TextAlign    = ZUITextAlign::Center;
+                ZUIBox* lbl                                = ZUIPushBox(ctx, "##no_sel", 8, ZUI_DrawText);
+                lbl->Size[0]                               = ZFill();
+                lbl->Size[1]                               = ZText();
+                lbl->TextAlign                             = ZUITextAlign::Center;
                 static constexpr char EmptySelectionText[] = "No Actor selected";
                 lbl->Label                                 = ZUIPushStr(&ctx->FrameArena, EmptySelectionText, sizeof(EmptySelectionText) - 1);
-                lbl->TextColor[0] = ctx->Theme.TextDim[0];
-                lbl->TextColor[1] = ctx->Theme.TextDim[1];
-                lbl->TextColor[2] = ctx->Theme.TextDim[2];
-                lbl->TextColor[3] = ctx->Theme.TextDim[3];
+                lbl->TextColor[0]                          = ctx->Theme.TextDim[0];
+                lbl->TextColor[1]                          = ctx->Theme.TextDim[1];
+                lbl->TextColor[2]                          = ctx->Theme.TextDim[2];
+                lbl->TextColor[3]                          = ctx->Theme.TextDim[3];
                 ZUIPopBox(ctx);
             }
             ZUIEndScrollRegion(ctx);

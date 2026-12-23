@@ -60,17 +60,17 @@ namespace ZEngine::Gameplay
     /// Borrowed, call-scoped Actor values and host services.
     struct LuaActorInput
     {
-        std::span<const LuaActionValue>        Actions        = {};
-        std::span<const LuaPosition>           Tracked        = {};
-        LuaPosition                            Self           = {};
-        const LuaActionMap*                    Bindings       = nullptr;
-        std::span<const LuaReferenceName>      TrackedNames   = {};
-        std::span<const LuaNumberValue>        Numbers        = {};
-        const ZE_ScriptHostAPI*                Host           = nullptr;
-        ZE_ScriptCallToken                     Token          = 0;
-        ZE_ScriptInstanceId                    Instance       = 0;
-        ZE_ScriptActorHandle                   SelfHandle     = 0;
-        std::span<const ZE_ScriptActorHandle>  TrackedHandles = {};
+        std::span<const LuaActionValue>       Actions        = {};
+        std::span<const LuaPosition>          Tracked        = {};
+        LuaPosition                           Self           = {};
+        const LuaActionMap*                   Bindings       = nullptr;
+        std::span<const LuaReferenceName>     TrackedNames   = {};
+        std::span<const LuaNumberValue>       Numbers        = {};
+        const ZE_ScriptHostAPI*               Host           = nullptr;
+        ZE_ScriptCallToken                    Token          = 0;
+        ZE_ScriptInstanceId                   Instance       = 0;
+        ZE_ScriptActorHandle                  SelfHandle     = 0;
+        std::span<const ZE_ScriptActorHandle> TrackedHandles = {};
     };
 
     inline constexpr size_t LuaStatusCapacity = 64;
@@ -88,31 +88,31 @@ namespace ZEngine::Gameplay
 
         ~LuaFixedBehavior();
 
-        [[nodiscard]] bool                             Prepare(std::string_view source) noexcept;
+        [[nodiscard]] bool         Prepare(std::string_view source) noexcept;
 
-        [[nodiscard]] bool                             PrepareAll(std::span<const std::string_view> sources) noexcept;
+        [[nodiscard]] bool         PrepareAll(std::span<const std::string_view> sources) noexcept;
 
-        [[nodiscard]] bool                             Start() noexcept;
+        [[nodiscard]] bool         Start() noexcept;
 
         /// Owner-thread snapshot; slab bytes are included in committed arena bytes.
-        [[nodiscard]] LuaHeapUsage                     MemoryUsage() const noexcept;
+        [[nodiscard]] LuaHeapUsage MemoryUsage() const noexcept;
 
-        [[nodiscard]] bool                             ActorCreated(size_t instance) const noexcept;
+        [[nodiscard]] bool         ActorCreated(size_t instance) const noexcept;
 
         /// Preserve the Actor lifecycle across a source-only script replacement.
-        void                                           InheritActorLifecycle(size_t instance, const LuaFixedBehavior& previous) noexcept;
+        void                       InheritActorLifecycle(size_t instance, const LuaFixedBehavior& previous) noexcept;
 
         /// Run an Actor's fixed-step callback, after creation if needed.
-        [[nodiscard]] bool                             FixedUpdate(float dt, size_t instance, LuaActorInput input) noexcept;
+        [[nodiscard]] bool         FixedUpdate(float dt, size_t instance, LuaActorInput input) noexcept;
 
         /// Run an Actor's variable-rate frame callback, after creation if needed.
-        [[nodiscard]] bool                             EvaluateActorFrame(float dt, size_t instance, LuaActorInput input) noexcept;
+        [[nodiscard]] bool         EvaluateActorFrame(float dt, size_t instance, LuaActorInput input) noexcept;
 
         /// Run an initialized Actor's destruction callback at most once.
-        [[nodiscard]] bool                             StopActor(size_t instance, LuaActorInput input) noexcept;
+        [[nodiscard]] bool         StopActor(size_t instance, LuaActorInput input) noexcept;
 
         /// Install a borrowed sink and context for Lua diagnostics and log messages.
-        void                                           SetLogSink(LogFn sink, void* context) noexcept
+        void                       SetLogSink(LogFn sink, void* context) noexcept
         {
             LogSink    = sink;
             LogContext = context;
@@ -138,58 +138,58 @@ namespace ZEngine::Gameplay
             bool ReloadPending = false;
         };
 
-        static void                                                PushPosition(lua_State* state, const LuaPosition& position) noexcept;
+        static void                                               PushPosition(lua_State* state, const LuaPosition& position) noexcept;
 
-        static void                                                PushActions(lua_State* state, std::span<const LuaActionValue> actions) noexcept;
+        static void                                               PushActions(lua_State* state, std::span<const LuaActionValue> actions) noexcept;
 
-        static void                                                PushBindings(lua_State* state, const LuaActionMap* bindings) noexcept;
+        static void                                               PushBindings(lua_State* state, const LuaActionMap* bindings) noexcept;
 
-        static int                                                 ValidateActorDescriptor(lua_State* state) noexcept;
+        static int                                                ValidateActorDescriptor(lua_State* state) noexcept;
 
-        static int                                                 InvokeActorCallback(lua_State* state) noexcept;
+        static int                                                InvokeActorCallback(lua_State* state) noexcept;
 
-        [[nodiscard]] bool                                         CallActorCallback(size_t instance, float dt, LuaActorInput& input, int callback) noexcept;
-        [[nodiscard]] bool                                         RunActorCallback(size_t instance, float dt, LuaActorInput& input, int callback) noexcept;
+        [[nodiscard]] bool                                        CallActorCallback(size_t instance, float dt, LuaActorInput& input, int callback) noexcept;
+        [[nodiscard]] bool                                        RunActorCallback(size_t instance, float dt, LuaActorInput& input, int callback) noexcept;
 
-        static int                                                 SetPrivateEnvironment(lua_State* state) noexcept;
+        static int                                                SetPrivateEnvironment(lua_State* state) noexcept;
 
-        static int                                                 LogMessage(lua_State* state) noexcept;
+        static int                                                LogMessage(lua_State* state) noexcept;
 
-        static void                                                AttachActorMethods(lua_State* state, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity) noexcept;
+        static void                                               AttachActorMethods(lua_State* state, ZE_ScriptCallToken token, ZE_ScriptActorHandle entity) noexcept;
 
-        static int                                                 GetComponent(lua_State* state) noexcept;
+        static int                                                GetComponent(lua_State* state) noexcept;
 
-        static int                                                 DestroyActor(lua_State* state) noexcept;
+        static int                                                DestroyActor(lua_State* state) noexcept;
 
-        static int                                                 SetActorStatus(lua_State* state) noexcept;
+        static int                                                SetActorStatus(lua_State* state) noexcept;
 
-        static int                                                 SetPosition(lua_State* state) noexcept;
+        static int                                                SetPosition(lua_State* state) noexcept;
 
-        void                                                       SetError(const char* message) noexcept;
+        void                                                      SetError(const char* message) noexcept;
 
-        static void*                                               Allocate(void* context, void* block, size_t old_size, size_t new_size) noexcept;
+        static void*                                              Allocate(void* context, void* block, size_t old_size, size_t new_size) noexcept;
 
-        static void                                                OnInstructionLimit(lua_State* state, lua_Debug*) noexcept;
+        static void                                               OnInstructionLimit(lua_State* state, lua_Debug*) noexcept;
 
-        [[nodiscard]] bool                                         ProtectedCall(int args, int results = 1) noexcept;
+        [[nodiscard]] bool                                        ProtectedCall(int args, int results = 1) noexcept;
 
-        void                                                       ReportError() noexcept;
+        void                                                      ReportError() noexcept;
 
         // Member order keeps the slab alive through lua_close, and destroys it
         // before the arena backing it.
-        LuaBehaviorHeap                                            LocalHeap           = {};
-        LuaBehaviorHeap*                                           Heap                = nullptr;
-        Core::Containers::FixedArray<ActorBehavior, MaxInstances>  ActorBehaviors      = {};
-        Core::Containers::FixedArray<char, 512>                    Error               = {};
-        const LuaBehaviorLimits                                    Limits              = {};
-        size_t                                                     UsedBytes           = 0;
-        lua_State*                                                 State               = nullptr;
-        LogFn                                                      LogSink             = nullptr;
-        void*                                                      LogContext          = nullptr;
-        const LuaActorInput*                                       ActiveInput         = nullptr;
-        int                                                        Count               = 0;
-        bool                                                       Started             = false;
-        bool                                                       Failed              = false;
-        bool                                                       InstructionLimitHit = false;
+        LuaBehaviorHeap                                           LocalHeap           = {};
+        LuaBehaviorHeap*                                          Heap                = nullptr;
+        Core::Containers::FixedArray<ActorBehavior, MaxInstances> ActorBehaviors      = {};
+        Core::Containers::FixedArray<char, 512>                   Error               = {};
+        const LuaBehaviorLimits                                   Limits              = {};
+        size_t                                                    UsedBytes           = 0;
+        lua_State*                                                State               = nullptr;
+        LogFn                                                     LogSink             = nullptr;
+        void*                                                     LogContext          = nullptr;
+        const LuaActorInput*                                      ActiveInput         = nullptr;
+        int                                                       Count               = 0;
+        bool                                                      Started             = false;
+        bool                                                      Failed              = false;
+        bool                                                      InstructionLimitHit = false;
     };
 } // namespace ZEngine::Gameplay

@@ -66,7 +66,7 @@ namespace ZEngine::Gameplay
     /// Owner-thread Lua world, including its backend and staged update state.
     struct LuaWorldState final : Core::Memory::NativePageObject<LuaWorldState>
     {
-        LuaWorldState()  = default;
+        LuaWorldState() = default;
         ~LuaWorldState();
         using TrackedIDs = Gameplay::LuaReferenceTargets;
         static_assert(Gameplay::MaxLuaEntityReferences == Gameplay::LuaFixedBehavior::MaxTrackedEntities);

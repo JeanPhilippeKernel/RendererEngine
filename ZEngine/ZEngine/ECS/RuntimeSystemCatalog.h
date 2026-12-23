@@ -18,12 +18,12 @@ namespace ZEngine::ECS
     struct RuntimeWorldBehavior
     {
         void* (*Prepare)(void* context, Scene&, ActorManager&, RuntimeBehaviorResources resources) noexcept = nullptr;
-        bool (*Update)(void*, Scene&, float, WorldCommands&) noexcept                        = nullptr;
-        void (*Release)(void*) noexcept                                                      = nullptr;
-        std::string_view (*StatusText)(const void*) noexcept                                 = nullptr;
-        void* Context                                                                        = nullptr;
+        bool (*Update)(void*, Scene&, float, WorldCommands&) noexcept                                       = nullptr;
+        void (*Release)(void*) noexcept                                                                     = nullptr;
+        std::string_view (*StatusText)(const void*) noexcept                                                = nullptr;
+        void* Context                                                                                       = nullptr;
         /// Optional owner-thread work between fixed steps, including while paused.
-        void (*Maintain)(void*, Scene&, void* request) noexcept                              = nullptr;
+        void (*Maintain)(void*, Scene&, void* request) noexcept                                             = nullptr;
         /// Optional once-per-frame gameplay phase while continuous Play is active.
         bool (*FrameUpdate)(void*, Scene&, float, WorldCommands&) noexcept                                  = nullptr;
 

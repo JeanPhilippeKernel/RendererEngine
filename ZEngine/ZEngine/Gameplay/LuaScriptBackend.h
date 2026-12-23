@@ -2,7 +2,7 @@
 
 #include <ZEngine/Gameplay/ScriptBackendABI.h>
 
-#define ZE_LUA_SCRIPT_FORMAT       "text/x-lua"
+#define ZE_LUA_SCRIPT_FORMAT "text/x-lua"
 
 #ifdef __cplusplus
 extern "C"

@@ -60,28 +60,28 @@ namespace ZEngine::ECS
 
         // Calls OnDestroy(), destroys the EntityID, frees the handle slot.
         // Stale handles are silently ignored.
-        void         Destroy(ActorHandle handle);
+        void                      Destroy(ActorHandle handle);
 
-        Actor*       Access(ActorHandle handle);
-        const Actor* Access(ActorHandle handle) const;
+        Actor*                    Access(ActorHandle handle);
+        const Actor*              Access(ActorHandle handle) const;
 
-        bool         IsLive(ActorHandle handle) const;
+        bool                      IsLive(ActorHandle handle) const;
 
         /// Find the Actor backed by this entity, or return an invalid handle.
         [[nodiscard]] ActorHandle Find(EntityID id) const;
 
         // Calls OnTick(dt) on all live Actors.
-        void         Tick(float dt);
+        void                      Tick(float dt);
 
         // Destroys all live Actors, then releases the handle array.
         // Must be called before Scene::Shutdown().
-        void         Shutdown();
+        void                      Shutdown();
 
         /// @brief Destroys all live Actors but keeps the manager usable afterward,
         ///        unlike Shutdown (m_scene/m_arena are left untouched).
-        void         DestroyAll();
+        void                      DestroyAll();
 
-        uint32_t     Count() const
+        uint32_t                  Count() const
         {
             return static_cast<uint32_t>(m_handles.Size());
         }
@@ -142,8 +142,8 @@ namespace ZEngine::ECS
             {
                 return {};
             }
-            T* actor                                   = ZPushStructCtor<T>(m_arena);
-            actor->m_entity_id                         = m_scene->CreateEntity();
+            T* actor           = ZPushStructCtor<T>(m_arena);
+            actor->m_entity_id = m_scene->CreateEntity();
             if (!actor->m_entity_id.IsValid())
             {
                 actor->~T();
@@ -176,13 +176,13 @@ namespace ZEngine::ECS
             }
             return handle;
         }
-        void                           AssertUniqueEntityID(EntityID id) const;
+        void                                AssertUniqueEntityID(EntityID id) const;
 
-        Helpers::HandleManager<Actor*> m_handles;
+        Helpers::HandleManager<Actor*>      m_handles;
         Core::Containers::Array<ActorOwner> m_owners             = {};
-        Core::Memory::ArenaAllocator*  m_arena              = nullptr;
-        Scene*                         m_scene              = nullptr;
+        Core::Memory::ArenaAllocator*       m_arena              = nullptr;
+        Scene*                              m_scene              = nullptr;
         ActorManager*                       m_next_scene_manager = nullptr;
-        uint32_t                       m_editor_proxy_count = 0;
+        uint32_t                            m_editor_proxy_count = 0;
     };
 } // namespace ZEngine::ECS
