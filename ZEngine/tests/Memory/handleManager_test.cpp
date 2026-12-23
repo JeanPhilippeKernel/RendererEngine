@@ -132,6 +132,62 @@ TEST_F(HandleManagerTest, ReuseSlot)
     EXPECT_EQ(*handle_manager[handle2], SecondValue);
 }
 
+TEST_F(HandleManagerTest, ReusesMultipleSlotsAndRejectsStaleHandles)
+{
+    auto       first        = handle_manager.Create();
+    auto       second       = handle_manager.Create();
+    const auto stale_first  = first;
+    const auto stale_second = second;
+
+    handle_manager.Remove(first);
+    handle_manager.Remove(second);
+    const auto reused_second = handle_manager.Create();
+    const auto reused_first  = handle_manager.Create();
+
+    EXPECT_EQ(reused_second.Index, stale_second.Index);
+    EXPECT_EQ(reused_first.Index, stale_first.Index);
+    EXPECT_FALSE(handle_manager.IsLive(stale_first));
+    EXPECT_FALSE(handle_manager.IsLive(stale_second));
+    EXPECT_TRUE(handle_manager.IsLive(reused_first));
+    EXPECT_TRUE(handle_manager.IsLive(reused_second));
+}
+
+TEST_F(HandleManagerTest, ReusesSlotsConcurrently)
+{
+    constexpr size_t  ThreadCount = 4;
+    constexpr size_t  Iterations  = 10000;
+    std::atomic<bool> collision   = false;
+    std::atomic<int>  owners[10]  = {};
+    std::thread       workers[ThreadCount];
+
+    for (auto& worker : workers)
+    {
+        worker = std::thread([&]() {
+            for (size_t i = 0; i < Iterations; ++i)
+            {
+                auto handle = handle_manager.Create();
+                if (!handle || handle.Index >= handle_manager.Capacity())
+                {
+                    collision.store(true);
+                    continue;
+                }
+                if (owners[handle.Index].fetch_add(1) != 0)
+                {
+                    collision.store(true);
+                }
+                owners[handle.Index].fetch_sub(1);
+                handle_manager.Remove(handle);
+            }
+        });
+    }
+    for (auto& worker : workers)
+    {
+        worker.join();
+    }
+    EXPECT_FALSE(collision.load());
+    EXPECT_EQ(handle_manager.Size(), 0);
+}
+
 TEST_F(HandleManagerTest, ConcurrentAccess)
 {
     MemoryManager concurrent_manager{};

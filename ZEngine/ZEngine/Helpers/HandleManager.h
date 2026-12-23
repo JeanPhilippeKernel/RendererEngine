@@ -3,7 +3,8 @@
 #include <ZEngine/Core/Memory/Allocator.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/ZEngineDef.h>
-#include <shared_mutex>
+#include <atomic>
+#include <new>
 
 #define INVALID_HANDLE_INDEX -1
 
@@ -37,16 +38,22 @@ namespace ZEngine::Helpers
     template <typename T>
     class HandleManager
     {
-        union FreeHead
+        static constexpr uint32_t EmptyFreeIndex = UINT32_MAX;
+
+        static constexpr uint64_t PackFreeHead(uint32_t index, uint32_t tag)
         {
-            struct
-            {
-                uint32_t index;
-                uint32_t tag;
-            };
-            uint64_t raw;
-        };
-        static_assert(sizeof(FreeHead) == 8, "FreeHead must be 8 bytes");
+            return (static_cast<uint64_t>(tag) << 32) | index;
+        }
+
+        static constexpr uint32_t FreeIndex(uint64_t head)
+        {
+            return static_cast<uint32_t>(head);
+        }
+
+        static constexpr uint32_t FreeTag(uint64_t head)
+        {
+            return static_cast<uint32_t>(head >> 32);
+        }
 
         uint32_t                                        m_count       = 0;
         PaddedAtomic<uint32_t>                          m_head        = {.value = 0};
@@ -54,7 +61,7 @@ namespace ZEngine::Helpers
         PaddedAtomic<uint64_t>                          m_free_head   = {}; // FreeHead packed
 
         Core::Containers::Array<T>                      m_memory      = {};
-        Core::Containers::Array<uint32_t>               m_next        = {}; // free-list next pointers
+        Core::Containers::Array<std::atomic<uint32_t>>  m_next        = {}; // free-list next pointers
         Core::Containers::Array<PaddedAtomic<uint64_t>> m_generations = {};
 
     public:
@@ -67,11 +74,11 @@ namespace ZEngine::Helpers
 
             for (uint32_t i = 0; i < count; ++i)
             {
-                m_generations[i].value.store(0, std::memory_order_relaxed);
+                new (&m_next[i]) std::atomic<uint32_t>{EmptyFreeIndex};
+                new (&m_generations[i]) PaddedAtomic<uint64_t>{};
             }
 
-            FreeHead empty{UINT32_MAX, 0};
-            m_free_head.value.store(empty.raw, std::memory_order_relaxed);
+            m_free_head.value.store(PackFreeHead(EmptyFreeIndex, 0), std::memory_order_relaxed);
             m_head.value.store(0, std::memory_order_relaxed);
             m_live_count.value.store(0, std::memory_order_relaxed);
         }
@@ -221,31 +228,30 @@ namespace ZEngine::Helpers
 
         void PushFree(uint64_t index)
         {
-            FreeHead expected{}, desired{};
-            expected.raw = m_free_head.value.load(std::memory_order_acquire);
+            uint64_t expected = m_free_head.value.load(std::memory_order_acquire);
+            uint64_t desired  = 0;
             do
             {
-                m_next[index] = expected.index;
-                desired.index = static_cast<uint32_t>(index);
-                desired.tag   = expected.tag + 1;
-            } while (!m_free_head.value.compare_exchange_weak(expected.raw, desired.raw, std::memory_order_release, std::memory_order_relaxed));
+                m_next[index].store(FreeIndex(expected), std::memory_order_relaxed);
+                desired = PackFreeHead(static_cast<uint32_t>(index), FreeTag(expected) + 1);
+            } while (!m_free_head.value.compare_exchange_weak(expected, desired, std::memory_order_release, std::memory_order_relaxed));
         }
 
         uint64_t TryPopFree()
         {
-            FreeHead expected{}, desired{};
-            expected.raw = m_free_head.value.load(std::memory_order_acquire);
+            uint64_t expected = m_free_head.value.load(std::memory_order_acquire);
+            uint64_t desired  = 0;
             do
             {
-                if (expected.index == UINT32_MAX)
+                const uint32_t index = FreeIndex(expected);
+                if (index == EmptyFreeIndex)
                 {
-                    return UINT64_MAX; // No free slots
+                    return UINT64_MAX;
                 }
-                desired.index = m_next[expected.index];
-                desired.tag   = expected.tag + 1;
-            } while (!m_free_head.value.compare_exchange_weak(expected.raw, desired.raw, std::memory_order_acquire, std::memory_order_relaxed));
+                desired = PackFreeHead(m_next[index].load(std::memory_order_relaxed), FreeTag(expected) + 1);
+            } while (!m_free_head.value.compare_exchange_weak(expected, desired, std::memory_order_acquire, std::memory_order_acquire));
 
-            return expected.index;
+            return FreeIndex(expected);
         }
 
         void Dispose() {}
