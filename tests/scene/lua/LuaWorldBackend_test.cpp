@@ -13,6 +13,7 @@
 #include <ZEngine/Logging/Logger.h>
 #include <ZEngine/Profiling/ProfilerBuffer.h>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -536,7 +537,22 @@ protected:
     ZEngine::Helpers::Scope<ZEngine::Core::VFS::VFSDiskBackend> Backend      = {};
     ZEngine::Gameplay::LuaProjectVFS                            Project      = {};
 
-    void                                                        SetUp() override
+    size_t                                                      LongScriptStemLength() const
+    {
+        constexpr size_t MaximumStemLength = 245;
+#ifdef _WIN32
+        // Windows disk VFS paths must also fit the UTF-8 native path buffer.
+        // Account for the separator, sidecar suffix, and terminating null.
+        constexpr size_t MaximumNativePathLength = MAX_FILE_PATH_COUNT - 1;
+        constexpr size_t SidecarSuffixLength     = sizeof(".lua.meta") - 1;
+        const size_t     overhead                = Root.generic_u8string().size() + 1 + SidecarSuffixLength;
+        return overhead < MaximumNativePathLength ? std::min(MaximumStemLength, MaximumNativePathLength - overhead) : 0;
+#else
+        return MaximumStemLength;
+#endif
+    }
+
+    void SetUp() override
     {
         LuaWorldBackendTest::SetUp();
         Root = std::filesystem::temp_directory_path() / ("zengine-live-reload-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -900,8 +916,9 @@ TEST_F(LuaLiveReloadTest, CookedEditorPlayUsesVerifiedProjectFilenameForErrors)
 
 TEST_F(LuaLiveReloadTest, EditorDiagnosticsKeepTheFullLongProjectFilename)
 {
-    constexpr size_t  LongNameLength = 245;
-    const std::string filename       = std::string(LongNameLength, 'a') + ".lua";
+    const size_t long_name_length = LongScriptStemLength();
+    ASSERT_GT(long_name_length, 64u);
+    const std::string filename = std::string(long_name_length, 'a') + ".lua";
     std::filesystem::rename(FirstPath, Root / filename);
     std::filesystem::rename(Root / "first.lua.meta", Root / (filename + ".meta"));
     const auto        entity = Entity(FirstId, 0.f, "first");
@@ -940,9 +957,10 @@ TEST_F(LuaLiveReloadTest, EditorDiagnosticsKeepTheFullLongProjectFilename)
 
 TEST_F(LuaLiveReloadTest, EditorReloadDiagnosticsKeepTheFullLongFilename)
 {
-    constexpr size_t  LongNameLength = 245;
-    const std::string filename       = std::string(LongNameLength, 'r') + ".lua";
-    const auto        source_path    = Root / filename;
+    const size_t long_name_length = LongScriptStemLength();
+    ASSERT_GT(long_name_length, 64u);
+    const std::string filename    = std::string(long_name_length, 'r') + ".lua";
+    const auto        source_path = Root / filename;
     std::filesystem::rename(FirstPath, source_path);
     std::filesystem::rename(Root / "first.lua.meta", Root / (filename + ".meta"));
     const auto                                                actor = Entity(FirstId, 0.f, "first");
