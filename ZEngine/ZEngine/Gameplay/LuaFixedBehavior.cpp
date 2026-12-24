@@ -50,9 +50,9 @@ namespace ZEngine::Gameplay
         }
     }
 
-    bool LuaFixedBehavior::Prepare(std::string_view source) noexcept
+    bool LuaFixedBehavior::Prepare(std::string_view source, const char* chunk_name) noexcept
     {
-        return PrepareAll({&source, 1});
+        return PrepareAll({&source, 1}, chunk_name);
     }
 
     LuaHeapUsage LuaFixedBehavior::MemoryUsage() const noexcept
@@ -70,7 +70,7 @@ namespace ZEngine::Gameplay
         };
     }
 
-    bool LuaFixedBehavior::PrepareAll(std::span<const std::string_view> sources) noexcept
+    bool LuaFixedBehavior::PrepareAll(std::span<const std::string_view> sources, const char* chunk_name) noexcept
     {
         if (State || sources.empty() || sources.size() > MaxInstances || Limits.InstructionsPerCall <= 0)
         {
@@ -90,7 +90,7 @@ namespace ZEngine::Gameplay
         }
         for (const auto source : sources)
         {
-            if (luaL_loadbufferx(State, source.data(), source.size(), "=gameplay.lua", "t") != LUA_OK)
+            if (luaL_loadbufferx(State, source.data(), source.size(), chunk_name ? chunk_name : "=script", "t") != LUA_OK)
             {
                 ReportError();
                 return false;

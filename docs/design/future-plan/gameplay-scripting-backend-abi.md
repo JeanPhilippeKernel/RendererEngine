@@ -291,7 +291,10 @@ Console receives the same events. The service validates the active call and
 instance, and logging is not undone if the update fails. Candidate initialization
 logs are bounded and held privately until the replacement is published; failed
 or discarded candidates emit none. Lua errors include their
-source line in the backend diagnostic and are also sent to that channel.
+source line in the backend diagnostic and are also sent to that channel. ABI 1.4
+adds optional source names for initial creation and reload. Editor Play uses the
+verified project filename; source-independent cooked runs fall back to the
+component identity when no filename is available.
 
 The Lua adapter exposes typed Transform and RigidBody reads on the attached
 Actor and declared Actor references:

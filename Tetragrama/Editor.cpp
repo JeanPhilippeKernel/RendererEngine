@@ -5,6 +5,7 @@
 #include <Tetragrama/Controllers/EditorCameraController.h>
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/EditorLuaAuthoring.h>
+#include <Tetragrama/EditorPlayCamera.h>
 #include <Tetragrama/EditorSceneIO.h>
 #include <Tetragrama/Gizmo/GizmoDebugFrame.h>
 #include <Tetragrama/Layers/ZUIWindowHost.h>
@@ -540,6 +541,22 @@ namespace Tetragrama
     ZEngine::Windows::CoreWindow* Editor::FrameInputWindow() const
     {
         return m_viewport_window ? m_viewport_window->Host.Window() : CurrentWindow;
+    }
+
+    ZEngine::Windows::CoreWindow* Editor::WindowForUIContext(const ZEngine::UI::ZUIContext* context) const
+    {
+        if (!context)
+        {
+            return nullptr;
+        }
+        for (auto* window : m_floating_dock_hosts)
+        {
+            if (window && window->Active && window->Shown && !window->Closing && context == &window->Context)
+            {
+                return window->Host.Window();
+            }
+        }
+        return !RenderPipeline || context == RenderPipeline->ZUICtx ? CurrentWindow : nullptr;
     }
 
     ZEngine::UI::ZUIContext* Editor::ViewportContext() const
@@ -3663,6 +3680,12 @@ namespace Tetragrama
     void Editor::PrepareScene(ZEngine::Applications::RenderFrameState& state)
     {
         GameApplication::PrepareScene(state);
+        m_play_uses_editor_camera = false;
+        if (!m_cooked_runtime_view && m_play_capture.RuntimeActive())
+        {
+            const auto* engine        = ZEngine::Engine::GetContext();
+            m_play_uses_editor_camera = !engine || !engine->Scene || !ApplyScenePlayCamera(*engine->Scene, state.RenderTargetW, state.RenderTargetH, state.Camera);
+        }
         if (m_cooked_runtime_view && m_loaded_scene && state.RenderTargetW && state.RenderTargetH && !ApplyCookedRuntimeCamera(m_loaded_scene->World(), state))
         {
             m_cooked_startup_failed = true;

@@ -3695,14 +3695,29 @@ namespace ZEngine::UI
             // Text insertion
             if (ctx->TextInputLen > 0)
             {
-                push_undo();
-                delete_sel();
-                len              = static_cast<uint32_t>(Helpers::secure_strlen(buf));
-                const auto bytes = UTF8CursorBoundary(ctx->TextInput, static_cast<int>(std::min(ctx->TextInputLen, buf_size - len - 1)));
+                // Native text input can include editing control characters as
+                // well as key events. Never insert those bytes into a
+                // single-line field (or replace a selection with them).
+                char     filtered[sizeof(ctx->TextInput)] = {};
+                uint32_t filtered_length                  = 0;
+                for (uint32_t i = 0; i < ctx->TextInputLen; ++i)
+                {
+                    const auto ch = static_cast<unsigned char>(ctx->TextInput[i]);
+                    if (ch >= ' ' && ch != '\x7f')
+                    {
+                        filtered[filtered_length++] = ctx->TextInput[i];
+                    }
+                }
+                len                 = static_cast<uint32_t>(Helpers::secure_strlen(buf));
+                const auto selected = has_sel() ? static_cast<uint32_t>(sel_hi() - sel_lo()) : 0u;
+                const auto bytes    = UTF8CursorBoundary(filtered, static_cast<int>(std::min(filtered_length, buf_size - (len - selected) - 1)));
                 if (bytes)
                 {
+                    push_undo();
+                    delete_sel();
+                    len = static_cast<uint32_t>(Helpers::secure_strlen(buf));
                     Helpers::secure_memmove(buf + cpos + bytes, buf_size - cpos - bytes, buf + cpos, len - cpos + 1);
-                    Helpers::secure_memcpy(buf + cpos, buf_size - cpos, ctx->TextInput, bytes);
+                    Helpers::secure_memcpy(buf + cpos, buf_size - cpos, filtered, bytes);
                     cpos    += bytes;
                     changed  = true;
                 }

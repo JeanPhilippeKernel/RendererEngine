@@ -5,6 +5,7 @@
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <string>
 
 using namespace ZEngine::UI;
 
@@ -25,6 +26,35 @@ TEST(ConsolePanelTest, ReceivesLogsBeforeItsTabIsDrawn)
         ZEngine::Logging::Logger::Log(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO, "script message");
         EXPECT_EQ(panel.m_count, 1);
         EXPECT_STREQ(panel.m_ring[0].Text, "script message");
+    }
+    ZEngine::Logging::Logger::Dispose();
+    arena.Shutdown();
+    memory.Shutdown();
+}
+
+TEST(ConsolePanelTest, PreservesLongScriptFilenameAndDiagnostic)
+{
+    constexpr size_t                     ArenaMegabytes       = 4;
+    constexpr size_t                     LoggerArenaMegabytes = 2;
+    constexpr size_t                     RingBufferEntries    = 16;
+    constexpr size_t                     FilenameBytes        = 245;
+    ZEngine::Core::Memory::MemoryManager memory               = {};
+    memory.Initialize(ZMega(ArenaMegabytes), {});
+    ZEngine::Core::Memory::ArenaAllocator arena = {};
+    memory.MainArena.CreateSubArena(ZMega(LoggerArenaMegabytes), &arena);
+    ZEngine::Logging::LoggerConfiguration config = {};
+    config.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    config.RingBufferSize                        = RingBufferEntries;
+    ZEngine::Logging::Logger::Initialize(&arena, config);
+    ZEngine::Logging::Logger::SetMinLevel(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO);
+    {
+        Tetragrama::Panels::ConsolePanel panel = {};
+        panel.Subscribe();
+        const std::string filename = std::string(FilenameBytes, 'a') + ".lua";
+        const std::string message  = "Lua gameplay: " + filename + ":1: syntax error near 'lua'";
+        ZEngine::Logging::Logger::Log(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::ERR, message);
+        ASSERT_EQ(panel.m_count, 1);
+        EXPECT_STREQ(panel.m_ring[0].Text, message.c_str());
     }
     ZEngine::Logging::Logger::Dispose();
     arena.Shutdown();

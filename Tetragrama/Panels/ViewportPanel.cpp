@@ -10,6 +10,7 @@
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 using namespace ZEngine::UI;
 using namespace ZEngine::Helpers;
@@ -296,7 +297,9 @@ namespace Tetragrama::Panels
             left->Gap        = 5.f;
             ZUIEditorControl(ctx, "##vp_menu", ZUIIcon::Menu, nullptr, false);
             BuildProjectionControl(ctx, app->Session, app->CameraController);
-            ZUIEditorControl(ctx, "##vp_lit", ZUIIcon::Sun, "Lit", true);
+            // Only lit rendering is currently available. Do not present a
+            // dropdown that accepts clicks but has no view-mode action.
+            ZUIEditorControl(ctx, "##vp_lit", ZUIIcon::Sun, "Lit", false, false, nullptr, true);
             ZUIEditorControl(ctx, "##vp_show", ZUIIcon::Count, "Show", true);
             ZUIEndRow(ctx);
 
@@ -345,6 +348,30 @@ namespace Tetragrama::Panels
             ZUIPopBox(ctx);
             ZUILabelTight(ctx, ms_buf, ctx->Theme.TextDefault, ZUIFontSize::Body);
             ZUIEndRow(ctx);
+        }
+
+        if (app->UsingEditorPlayCamera())
+        {
+            constexpr char  Key[]        = "##play_camera_fallback";
+            constexpr char  Message[]    = "Using editor camera (no valid main camera)";
+            constexpr float MaxWidth     = 350.f;
+            constexpr float Height       = 22.f;
+            constexpr float BottomOffset = 28.f;
+            constexpr float Center       = 0.5f;
+            auto*           notice       = ZUIPushBox(ctx, Key, sizeof(Key) - 1, ZUI_DrawText | ZUI_DrawBackground | ZUI_FloatX | ZUI_FloatY);
+            const float     notice_width = sw < MaxWidth ? sw : MaxWidth;
+            notice->Size[0]              = ZPx(notice_width);
+            notice->Size[1]              = ZPx(Height);
+            notice->FloatPos[0]          = (sw - notice_width) * Center;
+            notice->FloatPos[1]          = sh > BottomOffset ? sh - BottomOffset : 0.f;
+            notice->TextAlign            = ZUITextAlign::Center;
+            notice->Label                = ZUIPushStr(&ctx->FrameArena, Message, sizeof(Message) - 1);
+            ZUIBoxSetColorArr(notice, ctx->Theme.PanelBg);
+            for (size_t i = 0; i < std::size(notice->TextColor); ++i)
+            {
+                notice->TextColor[i] = ctx->Theme.TextDefault[i];
+            }
+            ZUIPopBox(ctx);
         }
 
         ZUIEndColumn(ctx);

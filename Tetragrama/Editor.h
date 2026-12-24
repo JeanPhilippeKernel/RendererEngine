@@ -129,6 +129,10 @@ namespace Tetragrama
         {
             return m_play_capture.Status();
         }
+        [[nodiscard]] bool UsingEditorPlayCamera() const noexcept
+        {
+            return m_play_capture.RuntimeActive() && m_play_uses_editor_camera;
+        }
         /// Opt-in authoring host configuration; set before Initialize with the Lua gameplay backend.
         [[nodiscard]] bool                                        ConfigureLuaAuthoring(const ZEngine::Core::VFS::VFSPath& manifest);
         [[nodiscard]] const ZEngine::Gameplay::LuaProjectCatalog* LuaAuthoringCatalog() const noexcept;
@@ -262,6 +266,8 @@ namespace Tetragrama
         virtual void                                              OnPostRender() override;
         virtual void                                              OnRenderUI() override;
         [[nodiscard]] ZEngine::Windows::CoreWindow*               FrameInputWindow() const override;
+        /// Resolve the native owner of a UI action, including floating docks.
+        [[nodiscard]] ZEngine::Windows::CoreWindow*               WindowForUIContext(const ZEngine::UI::ZUIContext* context) const;
         [[nodiscard]] bool                                        IsDetachedViewportContext(const ZEngine::UI::ZUIContext* context) const;
         [[nodiscard]] bool                                        IsDetachedViewportLiveResize(const ZEngine::UI::ZUIContext* context) const;
         void                                                      PrepareScene(ZEngine::Applications::RenderFrameState& state) override;
@@ -551,6 +557,7 @@ namespace Tetragrama
         uuids::uuid                                   m_cooked_current_scene            = {};
         uuids::uuid                                   m_cooked_runtime_camera           = {};
         bool                                          m_cooked_runtime_view             = false;
+        bool                                          m_play_uses_editor_camera         = false;
         uint32_t                                      m_cooked_runtime_width            = 0;
         uint32_t                                      m_cooked_runtime_height           = 0;
         uint32_t                                      m_cooked_reloads_remaining        = 0;

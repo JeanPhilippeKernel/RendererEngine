@@ -1,4 +1,5 @@
 #include <ZEngine/Core/Memory/NativePages.h>
+#include <ZEngine/Core/VFS/VFSPath.h>
 #include <ZEngine/Gameplay/LuaFixedBehavior.h>
 #include <ZEngine/Gameplay/LuaScriptBackend.h>
 #include <ZEngine/Gameplay/LuaSource.h>
@@ -7,13 +8,21 @@
 #include <ZEngine/Profiling/Profiling.h>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <limits>
 #include <new>
 #include <string_view>
 
+extern "C"
+{
+#include <lua.h>
+}
+
 namespace ZEngine::Gameplay
 {
     static constexpr size_t MaxLuaReloadLogEntries = LuaFixedBehavior::MaxInstances * 4;
+
+    using LuaSourceName                            = Core::Containers::FixedArray<char, Core::VFS::VFS_MAX_PATH>;
 
     struct LuaScriptInstanceRuntime final : Core::Memory::NativePageObject<LuaScriptInstanceRuntime>
     {
@@ -26,6 +35,8 @@ namespace ZEngine::Gameplay
         ZE_ScriptInstanceId                         Id          = 0;
         ZE_ScriptActorHandle                        Actor       = 0;
         ZE_ScriptAssetId                            Asset       = {};
+        LuaReferenceName                            Behavior    = {};
+        LuaSourceName                               SourceName  = {};
         Helpers::Scope<LuaScriptInstanceRuntime>    Runtime     = {};
         ZEngine::Gameplay::LuaEntityReferenceSchema References  = {};
         ZEngine::Gameplay::LuaNumberValues          Numbers     = {};
@@ -40,6 +51,7 @@ namespace ZEngine::Gameplay
         LuaScriptReloadPlan()                                                                        = default;
         LuaScriptBackendWorld*                                                            World      = nullptr;
         ZE_ScriptBytes                                                                    Source     = {};
+        LuaSourceName                                                                     SourceName = {};
         Core::Containers::FixedArray<size_t, LuaFixedBehavior::MaxInstances>              Indices    = {};
         Core::Containers::FixedArray<ZE_ScriptInstanceId, LuaFixedBehavior::MaxInstances> Ids        = {};
         uint64_t                                                                          Generation = 0;
@@ -51,15 +63,16 @@ namespace ZEngine::Gameplay
         LuaScriptReloadCandidate() = default;
         struct BufferedLog
         {
-            Core::Containers::FixedArray<char, ZE_SCRIPT_LOG_MAX_BYTES + 1> Text     = {};
             ZE_ScriptInstanceId                                             Instance = 0;
             size_t                                                          Size     = 0;
             uint32_t                                                        Level    = 0;
+            Core::Containers::FixedArray<char, ZE_SCRIPT_LOG_MAX_BYTES + 1> Text     = {};
         };
         LuaScriptBackendWorld*                                                                                 World           = nullptr;
         Core::Containers::FixedArray<Helpers::Scope<LuaScriptInstanceRuntime>, LuaFixedBehavior::MaxInstances> Runtimes        = {};
         Core::Containers::FixedArray<size_t, LuaFixedBehavior::MaxInstances>                                   Indices         = {};
         Core::Containers::FixedArray<BufferedLog, MaxLuaReloadLogEntries>                                      Logs            = {};
+        LuaSourceName                                                                                          SourceName      = {};
         ZE_ScriptInstanceId                                                                                    LoggingInstance = 0;
         uint64_t                                                                                               Generation      = 0;
         size_t                                                                                                 Count           = 0;
@@ -151,6 +164,38 @@ namespace ZEngine::Gameplay
         return status;
     }
 
+    // Lua truncates its short source label to LUA_IDSIZE - 1 bytes before
+    // adding the line number. Restore the full admitted filename only when
+    // the message has that exact generated prefix and a numeric line.
+    static ZE_ScriptStatus LuaSourceFailure(ZE_ScriptDiagnostic* diagnostic, ZE_ScriptStatus status, cstring message, const LuaSourceName& source) noexcept
+    {
+        constexpr size_t       ShortNameLength = LUA_IDSIZE - 1;
+        const std::string_view name{source.data()};
+        const std::string_view text{message};
+        if (name.size() <= ShortNameLength || !text.starts_with(name.substr(0, ShortNameLength)))
+        {
+            return LuaFailure(diagnostic, status, message);
+        }
+        const auto suffix   = text.substr(ShortNameLength);
+        size_t     position = 0;
+        if (suffix.empty() || suffix[position++] != ':')
+        {
+            return LuaFailure(diagnostic, status, message);
+        }
+        const auto digits = position;
+        while (position < suffix.size() && suffix[position] >= '0' && suffix[position] <= '9')
+        {
+            ++position;
+        }
+        if (position == digits || position == suffix.size() || suffix[position] != ':')
+        {
+            return LuaFailure(diagnostic, status, message);
+        }
+        char expanded[Core::VFS::VFS_MAX_PATH + LuaErrorCapacity] = {};
+        std::snprintf(expanded, sizeof(expanded), "%s%s", source.data(), suffix.data());
+        return LuaFailure(diagnostic, status, expanded);
+    }
+
     static bool ScriptText(ZE_ScriptText text, std::string_view& result) noexcept
     {
         if (text.size > MaxBehaviorNameBytes || (!text.data && text.size))
@@ -165,6 +210,35 @@ namespace ZEngine::Gameplay
     {
         std::string_view view = {};
         return ScriptText(text, view) && IsBehaviorName(view) && Helpers::secure_memcpy(name.data(), name.size(), view.data(), view.size()) == Helpers::MEMORY_OP_SUCCESS;
+    }
+
+    static bool CopySourceName(ZE_ScriptText text, LuaSourceName& output) noexcept
+    {
+        if (text.size >= output.size() || (!text.data && text.size))
+        {
+            return false;
+        }
+        if (!text.size)
+        {
+            return true;
+        }
+        if (!Helpers::IsValidUTF8(text.data, static_cast<size_t>(text.size), false))
+        {
+            return false;
+        }
+        return Helpers::secure_memcpy(output.data(), output.size(), text.data, static_cast<size_t>(text.size)) == Helpers::MEMORY_OP_SUCCESS;
+    }
+
+    static void MakeChunkName(char* output, size_t size, const LuaSourceName& source, const LuaReferenceName& behavior) noexcept
+    {
+        if (source[0])
+        {
+            std::snprintf(output, size, "=%s", source.data());
+        }
+        else
+        {
+            std::snprintf(output, size, "=component:%s", behavior[0] ? behavior.data() : "unknown");
+        }
     }
 
     static ZE_ScriptText BorrowText(std::string_view value) noexcept
@@ -241,8 +315,10 @@ namespace ZEngine::Gameplay
             instance.Id    = input.instance;
             instance.Actor = input.actor;
             instance.Asset = input.asset;
-            sources[i]     = {reinterpret_cast<const char*>(input.code.data), static_cast<size_t>(input.code.size)};
-            valid          = IsLuaSourceText(sources[i]);
+            (void) CopyScriptName(input.behavior, instance.Behavior);
+            valid      = !desc->source_names || CopySourceName(desc->source_names[i], instance.SourceName);
+            sources[i] = {reinterpret_cast<const char*>(input.code.data), static_cast<size_t>(input.code.size)};
+            valid      = valid && IsLuaSourceText(sources[i]);
             for (size_t j = 0; j < input.field_count && valid; ++j)
             {
                 const auto& field = input.fields[j];
@@ -287,11 +363,14 @@ namespace ZEngine::Gameplay
         }
         for (size_t i = 0; i < world->Count; ++i)
         {
-            auto& runtime = world->Instances[i].Runtime;
+            auto& instance                                                    = world->Instances[i];
+            auto& runtime                                                     = instance.Runtime;
+            char  chunk_name[Core::VFS::VFS_MAX_PATH + sizeof("=component:")] = {};
+            MakeChunkName(chunk_name, sizeof(chunk_name), instance.SourceName, instance.Behavior);
             runtime.reset(new (std::nothrow) LuaScriptInstanceRuntime{&world->Heap});
-            if (!runtime || !runtime->Script.Prepare(sources[i]))
+            if (!runtime || !runtime->Script.Prepare(sources[i], chunk_name))
             {
-                const auto status = LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, runtime && runtime->Script.LastError()[0] ? runtime->Script.LastError() : "Could not prepare Lua script");
+                const auto status = LuaSourceFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, runtime && runtime->Script.LastError()[0] ? runtime->Script.LastError() : "Could not prepare Lua script", instance.SourceName);
                 delete world;
                 return status;
             }
@@ -316,7 +395,7 @@ namespace ZEngine::Gameplay
             LuaLogLease lease{&script};
             if (!script.Start())
             {
-                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua script initialization failed");
+                return LuaSourceFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua script initialization failed", instance.SourceName);
             }
         }
         world->Activated = true;
@@ -407,7 +486,7 @@ namespace ZEngine::Gameplay
             .TrackedHandles = {tracked_handles.data(), instance.References.Count},
         };
         const bool updated = frame ? script.EvaluateActorFrame(step->delta_seconds, 0, input) : script.FixedUpdate(step->delta_seconds, 0, input);
-        return updated ? ZE_SCRIPT_OK : LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua Actor update failed");
+        return updated ? ZE_SCRIPT_OK : LuaSourceFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua Actor update failed", instance.SourceName);
     }
 
     static ZE_ScriptStatus ZE_SCRIPT_CALL UpdateLuaWorld(ZE_ScriptBackendWorld* world, const ZE_ScriptStepDesc* step, ZE_ScriptDiagnostic* diagnostic) noexcept
@@ -499,7 +578,7 @@ namespace ZEngine::Gameplay
         input.Token          = step->token;
         input.Instance       = instance.Id;
         input.SelfHandle     = instance.Actor;
-        return script.StopActor(0, input) ? ZE_SCRIPT_OK : LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua Actor destruction callback failed");
+        return script.StopActor(0, input) ? ZE_SCRIPT_OK : LuaSourceFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, script.LastError()[0] ? script.LastError() : "Lua Actor destruction callback failed", instance.SourceName);
     }
 
     static ZE_ScriptStatus ZE_SCRIPT_CALL PlanLuaReload(ZE_ScriptBackendWorld* opaque, const ZE_ScriptReloadRequest* request, ZE_ScriptReloadPlan** output, ZE_ScriptDiagnostic* diagnostic) noexcept
@@ -528,6 +607,10 @@ namespace ZEngine::Gameplay
         if (!plan)
         {
             return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not allocate Lua reload plan");
+        }
+        if (!CopySourceName(request->source_name, plan->SourceName))
+        {
+            return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_ARGUMENT, "Invalid Lua source name");
         }
         plan->World      = world;
         plan->Source     = request->code;
@@ -590,6 +673,7 @@ namespace ZEngine::Gameplay
         {
             return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, "Could not allocate Lua reload candidate");
         }
+        candidate->SourceName = plan->SourceName;
         candidate->World      = world;
         candidate->Generation = world->Generation;
         const std::string_view source{reinterpret_cast<const char*>(plan->Source.data), static_cast<size_t>(plan->Source.size)};
@@ -600,11 +684,15 @@ namespace ZEngine::Gameplay
             {
                 return LuaFailure(diagnostic, ZE_SCRIPT_INVALID_STATE, "Lua instance changed during reload");
             }
-            auto& replacement = candidate->Runtimes[i];
+            auto&       replacement                                                 = candidate->Runtimes[i];
+            char        chunk_name[Core::VFS::VFS_MAX_PATH + sizeof("=component:")] = {};
+            const auto& instance                                                    = world->Instances[index];
+            const auto& source_name                                                 = plan->SourceName[0] ? plan->SourceName : instance.SourceName;
+            MakeChunkName(chunk_name, sizeof(chunk_name), source_name, instance.Behavior);
             replacement.reset(new (std::nothrow) LuaScriptInstanceRuntime{&world->Heap});
-            if (!replacement || !replacement->Script.Prepare(source))
+            if (!replacement || !replacement->Script.Prepare(source, chunk_name))
             {
-                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, replacement && replacement->Script.LastError()[0] ? replacement->Script.LastError() : "Could not initialize Lua replacement");
+                return LuaSourceFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, replacement && replacement->Script.LastError()[0] ? replacement->Script.LastError() : "Could not initialize Lua replacement", source_name);
             }
             candidate->LoggingInstance = world->Instances[index].Id;
             replacement->Script.SetLogSink(BufferLuaReloadLog, candidate.get());
@@ -613,7 +701,7 @@ namespace ZEngine::Gameplay
             candidate->LoggingInstance = 0;
             if (!started)
             {
-                return LuaFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, replacement->Script.LastError()[0] ? replacement->Script.LastError() : "Could not initialize Lua replacement");
+                return LuaSourceFailure(diagnostic, ZE_SCRIPT_BACKEND_ERROR, replacement->Script.LastError()[0] ? replacement->Script.LastError() : "Could not initialize Lua replacement", source_name);
             }
             const auto& prior = world->Instances[index].Runtime->Script;
             replacement->Script.InheritActorLifecycle(0, prior);
@@ -633,7 +721,12 @@ namespace ZEngine::Gameplay
         world->Retired.reset(candidate);
         for (size_t i = 0; i < candidate->Count; ++i)
         {
-            world->Instances[candidate->Indices[i]].Runtime.swap(candidate->Runtimes[i]);
+            auto& instance = world->Instances[candidate->Indices[i]];
+            instance.Runtime.swap(candidate->Runtimes[i]);
+            if (candidate->SourceName[0])
+            {
+                instance.SourceName = candidate->SourceName;
+            }
         }
         ++world->Generation;
     }

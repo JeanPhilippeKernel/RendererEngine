@@ -9,7 +9,6 @@
 
 namespace ZEngine::Gameplay
 {
-    static constexpr size_t LuaBackendDiagnosticCapacity = 256;
     static_assert(static_cast<uint32_t>(ECS::Components::RigidBodyComponent::MotionType::Static) == ZE_SCRIPT_MOTION_STATIC);
     static_assert(static_cast<uint32_t>(ECS::Components::RigidBodyComponent::MotionType::Kinematic) == ZE_SCRIPT_MOTION_KINEMATIC);
     static_assert(static_cast<uint32_t>(ECS::Components::RigidBodyComponent::MotionType::Dynamic) == ZE_SCRIPT_MOTION_DYNAMIC);
@@ -560,9 +559,10 @@ namespace ZEngine::Gameplay
             return state;
         }
         const auto                                                      read_project      = [&]() { return project && project->Context ? ReadLuaProjectSources(*project->Context, project->Manifest) : LuaProjectSources{}; };
-        const auto                                                      authoring_sources = cooked_sources.empty() ? read_project() : LuaProjectSources{};
+        const auto                                                      authoring_sources = (cooked_sources.empty() || capture_reload) ? read_project() : LuaProjectSources{};
         Core::Containers::FixedArray<std::string_view, MaxLuaInstances> sources           = {};
         Core::Containers::FixedArray<uuids::uuid, MaxLuaInstances>      script_ids        = {};
+        Core::Containers::FixedArray<ZE_ScriptText, MaxLuaInstances>    source_names      = {};
         for (size_t i = 0; i < bindings.Count; ++i)
         {
             const auto& binding = bindings.Entries[i];
@@ -579,8 +579,10 @@ namespace ZEngine::Gameplay
                     delete state;
                     return nullptr;
                 }
-                script_ids[i] = declaration->Script;
-                sources[i]    = authoring_sources.Find(binding.Component->ManifestUUID, binding.Component->Behavior.data());
+                script_ids[i]   = declaration->Script;
+                sources[i]      = authoring_sources.Find(binding.Component->ManifestUUID, binding.Component->Behavior.data());
+                const auto name = authoring_sources.FindName(binding.Component->ManifestUUID, binding.Component->Behavior.data());
+                source_names[i] = {name.data(), name.size()};
             }
             else
             {
@@ -589,8 +591,14 @@ namespace ZEngine::Gameplay
                     delete state;
                     return nullptr;
                 }
-                script_ids[i] = cooked_sources[i].Script;
-                sources[i]    = cooked_sources[i].Source;
+                script_ids[i]           = cooked_sources[i].Script;
+                sources[i]              = cooked_sources[i].Source;
+                const auto* declaration = authoring_sources.Catalog.Manifest.Find(binding.Component->Behavior.data());
+                if (declaration && declaration->Script == script_ids[i] && authoring_sources.Find(binding.Component->ManifestUUID, binding.Component->Behavior.data()) == sources[i])
+                {
+                    const auto name = authoring_sources.FindName(binding.Component->ManifestUUID, binding.Component->Behavior.data());
+                    source_names[i] = {name.data(), name.size()};
+                }
             }
             if (sources[i].empty() || script_ids[i].is_nil())
             {
@@ -734,6 +742,7 @@ namespace ZEngine::Gameplay
         desc.instance_count                                    = state->Count;
         desc.actions                                           = state->Actions.Count ? actions.data() : nullptr;
         desc.action_count                                      = state->Actions.Count;
+        desc.source_names                                      = source_names.data();
         char                text[LuaBackendDiagnosticCapacity] = {};
         ZE_ScriptDiagnostic diagnostic                         = {.struct_size = sizeof(diagnostic), .data = text, .capacity = sizeof(text)};
         if (!desc.world || state->Script.Admit(ZE_QueryLuaScriptBackend) != ZE_SCRIPT_OK || state->Script.Prepare(LuaHostServices(state), desc, &diagnostic) != ZE_SCRIPT_OK)
@@ -745,15 +754,7 @@ namespace ZEngine::Gameplay
         state->WorldId = desc.world;
         if (capture_reload && project && project->Context && project->Manifest.IsValid())
         {
-            if (cooked_sources.empty())
-            {
-                Detail::CaptureLuaLiveReload(*state, authoring_sources, bindings, cooked_sources, {sources.data(), state->Count}, {script_ids.data(), state->Count});
-            }
-            else
-            {
-                const auto current_sources = read_project();
-                Detail::CaptureLuaLiveReload(*state, current_sources, bindings, cooked_sources, {sources.data(), state->Count}, {script_ids.data(), state->Count});
-            }
+            Detail::CaptureLuaLiveReload(*state, authoring_sources, bindings, cooked_sources, {sources.data(), state->Count}, {script_ids.data(), state->Count});
         }
         return state;
     }

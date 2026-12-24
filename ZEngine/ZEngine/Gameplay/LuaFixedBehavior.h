@@ -74,6 +74,7 @@ namespace ZEngine::Gameplay
     };
 
     inline constexpr size_t LuaStatusCapacity = 64;
+    inline constexpr size_t LuaErrorCapacity  = 512;
 
     /// Bounded Lua VM for trusted Actor scripts, without standard libraries.
     /// Compilation is private; gameplay runs only after world admission.
@@ -88,9 +89,9 @@ namespace ZEngine::Gameplay
 
         ~LuaFixedBehavior();
 
-        [[nodiscard]] bool         Prepare(std::string_view source) noexcept;
+        [[nodiscard]] bool         Prepare(std::string_view source, const char* chunk_name = "=script") noexcept;
 
-        [[nodiscard]] bool         PrepareAll(std::span<const std::string_view> sources) noexcept;
+        [[nodiscard]] bool         PrepareAll(std::span<const std::string_view> sources, const char* chunk_name = "=script") noexcept;
 
         [[nodiscard]] bool         Start() noexcept;
 
@@ -180,7 +181,7 @@ namespace ZEngine::Gameplay
         LuaBehaviorHeap                                           LocalHeap           = {};
         LuaBehaviorHeap*                                          Heap                = nullptr;
         Core::Containers::FixedArray<ActorBehavior, MaxInstances> ActorBehaviors      = {};
-        Core::Containers::FixedArray<char, 512>                   Error               = {};
+        Core::Containers::FixedArray<char, LuaErrorCapacity>      Error               = {};
         const LuaBehaviorLimits                                   Limits              = {};
         size_t                                                    UsedBytes           = 0;
         lua_State*                                                State               = nullptr;

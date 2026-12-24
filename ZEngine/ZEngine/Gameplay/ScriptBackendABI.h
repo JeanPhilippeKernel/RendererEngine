@@ -19,7 +19,7 @@ extern "C"
  * The first supported release is pending external loading and qualification.
  */
 #define ZE_SCRIPT_ABI_MAJOR        UINT32_C(1)
-#define ZE_SCRIPT_ABI_MINOR        UINT32_C(3)
+#define ZE_SCRIPT_ABI_MINOR        UINT32_C(4)
 
 #define ZE_SCRIPT_OK               INT32_C(0)
 #define ZE_SCRIPT_INVALID_ARGUMENT INT32_C(1)
@@ -204,6 +204,8 @@ extern "C"
         uint64_t                     instance_count;
         const ZE_ScriptActionDesc*   actions;
         uint64_t                     action_count;
+        /** Optional source names indexed like instances, borrowed during creation. */
+        const ZE_ScriptText*         source_names;
     } ZE_ScriptWorldDesc;
 
     /** Call-scoped fixed update identity, token and elapsed seconds. */
@@ -228,6 +230,8 @@ extern "C"
         ZE_ScriptAssetId asset;
         ZE_ScriptText    code_format;
         ZE_ScriptBytes   code;
+        /** Optional updated source name, borrowed for the reload transaction. */
+        ZE_ScriptText    source_name;
     } ZE_ScriptReloadRequest;
 
     /** Versioned backend lifecycle and optional transactional reload operations. */

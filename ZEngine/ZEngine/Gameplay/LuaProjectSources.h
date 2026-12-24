@@ -1,6 +1,7 @@
 #pragma once
 #include <ZEngine/Core/Memory/Allocator.h>
 #include <ZEngine/Core/VFS/VFSPath.h>
+#include <ZEngine/Core/VFS/VFSRelativePath.h>
 #include <ZEngine/Gameplay/LuaBehaviorManifest.h>
 #include <string>
 
@@ -44,11 +45,13 @@ namespace ZEngine::Gameplay
     struct LuaProjectSources
     {
         // Source views live in this bounded, move-only owner.
-        Core::Memory::ArenaAllocator                                    Storage = {};
-        LuaProjectCatalog                                               Catalog = {};
-        Core::Containers::FixedArray<std::string_view, MaxLuaBehaviors> Text    = {};
+        Core::Memory::ArenaAllocator                                              Storage = {};
+        LuaProjectCatalog                                                         Catalog = {};
+        Core::Containers::FixedArray<std::string_view, MaxLuaBehaviors>           Text    = {};
+        Core::Containers::FixedArray<Core::VFS::VFSRelativePath, MaxLuaBehaviors> Names   = {};
 
-        [[nodiscard]] std::string_view                                  Find(const uuids::uuid& manifest, std::string_view name) const noexcept;
+        [[nodiscard]] std::string_view                                            Find(const uuids::uuid& manifest, std::string_view name) const noexcept;
+        [[nodiscard]] std::string_view                                            FindName(const uuids::uuid& manifest, std::string_view name) const noexcept;
     };
 
     /// Borrowed project filesystem and manifest used during editor Play.

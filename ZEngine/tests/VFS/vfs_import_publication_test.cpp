@@ -6,6 +6,8 @@
 #include <ZEngine/Core/VFS/VFSScanner.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Helpers/ThreadPool.h>
+#include <ZEngine/Importers/GltfImporter.h>
+#include <ZEngine/Importers/ImportCoordinator.h>
 #include <gtest/gtest.h>
 #include <array>
 #include <chrono>
@@ -52,6 +54,11 @@ namespace ZEngine::Core::VFS
         static void SetRegistry(ZEngine::Core::VFS::VFSContext& context, ZEngine::Core::VFS::AssetRegistry* registry)
         {
             context.m_registry = registry;
+        }
+
+        static void SetCoordinator(VFSContext& context, ZEngine::Importers::ImportCoordinator* coordinator)
+        {
+            context.m_coordinator = coordinator;
         }
 
         static void SetScanner(ZEngine::Core::VFS::VFSContext& context, ZEngine::Core::VFS::VFSScanner* scanner, ZEngine::Core::VFS::VFSDirectoryCache* cache)
@@ -212,6 +219,41 @@ TEST(VFSImportPublicationTest, SuppressesArtifactEventDeliveredAfterPublicationE
         EXPECT_EQ(listener.LastPath, ZEngine::Core::VFS::VFSPath::Parse("/Assets/Meshes/other.zemesh").Value());
     }
 
+    manager.Shutdown();
+}
+
+TEST(VFSImportPublicationTest, SceneChangesNotifyListenersWithoutEnqueueingUnsupportedImports)
+{
+    constexpr size_t ArenaMegabytes = 16;
+    MemoryManager    manager{};
+    manager.Initialize(ZMega(ArenaMegabytes), {});
+    {
+        VFSContext      context{};
+        ListenerCounter listener{};
+        context.Initialize(&manager.MainArena);
+        VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+        ZEngine::Importers::ImportCoordinator coordinator{};
+        coordinator.Initialize(&manager.MainArena, &context, nullptr);
+        ZEngine::Importers::GltfImporter gltf{};
+        coordinator.RegisterImporter(&gltf);
+        coordinator.EnableImportDenialAudit();
+        VFSContextTestAccess::SetCoordinator(context, &coordinator);
+
+#if defined(_WIN32)
+        constexpr auto scene_path = "C:\\project\\Scenes\\Default.zescene";
+        constexpr auto mesh_path  = "C:\\project\\Assets\\source.glb";
+#else
+        constexpr auto scene_path = "/project/Scenes/Default.zescene";
+        constexpr auto mesh_path  = "/project/Assets/source.glb";
+#endif
+        VFSContextTestAccess::Deliver(context, MakeEvent(scene_path));
+        EXPECT_EQ(listener.Count, 1);
+        EXPECT_EQ(coordinator.DeniedImportCount(), 0u);
+        VFSContextTestAccess::Deliver(context, MakeEvent(mesh_path));
+        EXPECT_EQ(listener.Count, 2);
+        EXPECT_EQ(coordinator.DeniedImportCount(), 1u);
+        VFSContextTestAccess::SetCoordinator(context, nullptr);
+    }
     manager.Shutdown();
 }
 

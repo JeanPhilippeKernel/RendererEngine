@@ -6,6 +6,7 @@
 #include <ZEngine/ECS/Components/RigidBodyComponent.h>
 #include <ZEngine/ECS/Components/TransformComponent.h>
 #include <ZEngine/ECS/Components/UUIDComponent.h>
+#include <ZEngine/ECS/Systems/TransformSyncSystem.h>
 #include <ZEngine/Gameplay/LuaWorldBehavior.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
@@ -16,6 +17,18 @@
 #include <filesystem>
 #include <fstream>
 #include <string_view>
+
+namespace
+{
+    constexpr uint64_t FirstChangedRevision     = 2;
+    constexpr uint64_t SecondChangedRevision    = 3;
+    constexpr uint32_t ChangeOnValidationCall   = 5;
+    constexpr size_t   LogArenaMegabytes        = 2;
+    constexpr size_t   LogRingEntries           = 16;
+    constexpr size_t   CapturedLogCount         = 3;
+    constexpr size_t   CapturedLogTextCapacity  = 256;
+    constexpr size_t   ReloadDiagnosticCapacity = 512;
+} // namespace
 
 class LuaWorldBackendTest : public testing::Test
 {
@@ -168,10 +181,10 @@ TEST_F(LuaWorldBackendTest, ActorCallbacksUseIndependentFieldsAndComponents)
 TEST_F(LuaWorldBackendTest, ActorDestructionRunsCallbackBeforeEntityRetirement)
 {
     ZEngine::Core::Memory::ArenaAllocator arena = {};
-    Memory.MainArena.CreateSubArena(ZMega(2), &arena);
+    Memory.MainArena.CreateSubArena(ZMega(LogArenaMegabytes), &arena);
     ZEngine::Logging::LoggerConfiguration configuration = {};
     configuration.OutputDirectory                       = std::filesystem::temp_directory_path().string();
-    configuration.RingBufferSize                        = 16;
+    configuration.RingBufferSize                        = LogRingEntries;
     ZEngine::Logging::Logger::Initialize(&arena, configuration);
     ZEngine::Logging::Logger::SetMinLevel(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO);
     size_t callbacks = 0;
@@ -213,7 +226,10 @@ TEST_F(LuaWorldBackendTest, ActorDestructionRunsCallbackBeforeEntityRetirement)
 
 TEST_F(LuaWorldBackendTest, ActorCanRequestDeferredDestruction)
 {
-    const auto                        entity = Entity(FirstId, 3.f, "first");
+    const auto                              entity = Entity(FirstId, 3.f, "first");
+    ZEngine::Rendering::Scenes::RenderScene render = {};
+    render.Instances.init(&Memory.MainArena, 1);
+    render.Instances.push({.Entity = entity, .Id = 1});
     ZEngine::Gameplay::LuaWorldSource source = {};
     source.Target                            = entity;
     source.Script                            = FirstScript;
@@ -235,6 +251,8 @@ TEST_F(LuaWorldBackendTest, ActorCanRequestDeferredDestruction)
     EXPECT_FALSE(World.IsAlive(entity));
     EXPECT_EQ(Actors.Count(), 0u);
     EXPECT_TRUE(state->Retired[0]);
+    ZEngine::ECS::Systems::SyncECSToRenderScene(World, 1.f, render);
+    EXPECT_TRUE(render.Instances.empty());
     EXPECT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read, &commands));
 }
 
@@ -343,17 +361,17 @@ TEST_F(LuaWorldBackendTest, SeparateWorldLifetimesReceiveDistinctOpaqueHandles)
 TEST_F(LuaWorldBackendTest, ScriptMessagesAndErrorsReachLoggerEvents)
 {
     ZEngine::Core::Memory::ArenaAllocator arena = {};
-    Memory.MainArena.CreateSubArena(ZMega(2), &arena);
+    Memory.MainArena.CreateSubArena(ZMega(LogArenaMegabytes), &arena);
     ZEngine::Logging::LoggerConfiguration configuration = {};
-    configuration.OutputDirectory = std::filesystem::temp_directory_path().string();
-    configuration.RingBufferSize = 16;
+    configuration.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    configuration.RingBufferSize                        = LogRingEntries;
     ZEngine::Logging::Logger::Initialize(&arena, configuration);
     ZEngine::Logging::Logger::SetMinLevel(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO);
     struct Capture
     {
-        char Text[3][256] = {};
-        ZEngine::Logging::LogLevel Levels[3] = {};
-        size_t Count = 0;
+        char                       Text[CapturedLogCount][CapturedLogTextCapacity] = {};
+        ZEngine::Logging::LogLevel Levels[CapturedLogCount]                        = {};
+        size_t                     Count                                           = 0;
     } capture;
     const auto cookie = ZEngine::Logging::Logger::AddEventHandler({[](void* opaque, const ZEngine::Logging::LogMessage& message) {
         auto& result = *static_cast<Capture*>(opaque);
@@ -363,10 +381,10 @@ TEST_F(LuaWorldBackendTest, ScriptMessagesAndErrorsReachLoggerEvents)
             result.Levels[result.Count++] = message.Level;
         }
     }, &capture});
-    const auto entity = Entity(FirstId, 0.f, "first");
+    const auto                        entity = Entity(FirstId, 0.f, "first");
     ZEngine::Gameplay::LuaWorldSource source = {};
-    source.Target = entity;
-    source.Script = FirstScript;
+    source.Target                            = entity;
+    source.Script                            = FirstScript;
     source.Source                            = "log.info('initialized'); return {on_fixed_update = function(self) log.warn('hello'); local x = nil + 1 end}";
     {
         ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
@@ -384,21 +402,21 @@ TEST_F(LuaWorldBackendTest, ScriptMessagesAndErrorsReachLoggerEvents)
     EXPECT_EQ(capture.Levels[1], ZEngine::Logging::LogLevel::WARN);
     EXPECT_NE(std::string_view(capture.Text[1]).find("hello"), std::string_view::npos);
     EXPECT_EQ(capture.Levels[2], ZEngine::Logging::LogLevel::ERR);
-    EXPECT_NE(std::string_view(capture.Text[2]).find("gameplay.lua:1"), std::string_view::npos);
+    EXPECT_NE(std::string_view(capture.Text[2]).find("component:first:1"), std::string_view::npos);
 }
 
 TEST_F(LuaWorldBackendTest, ReadsComponentsAndStagesSelfPosition)
 {
-    const auto first = Entity(FirstId, 1.f, "first");
-    const auto second = Entity(SecondId, 10.f);
-    auto* binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
+    const auto first   = Entity(FirstId, 1.f, "first");
+    const auto second  = Entity(SecondId, 10.f);
+    auto*      binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(binding->References[0].Name.data(), binding->References[0].Name.size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
     binding->References[0].Target = SecondId;
     World.AddComponent<ZEngine::ECS::Components::RigidBodyComponent>(second, {.Mass = 3.f});
     ZEngine::Gameplay::LuaWorldSource source = {};
-    source.Target = first;
-    source.Script = FirstScript;
-    source.References.Count = 1;
+    source.Target                            = first;
+    source.Script                            = FirstScript;
+    source.References.Count                  = 1;
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(source.References.Names[0].data(), source.References.Names[0].size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
     source.Source = "return {on_fixed_update = function(self) local t = self:get_component('Transform'); local b = self.references.target:get_component('RigidBody'); if self:get_component('RigidBody') == nil then t:set_position(t.position.x + b.mass, t.rotation.y, t.scale.z) end end}";
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
@@ -415,10 +433,10 @@ TEST_F(LuaWorldBackendTest, ReadsComponentsAndStagesSelfPosition)
 
 TEST_F(LuaWorldBackendTest, RetainedComponentHandlesExpireAtEndOfCallback)
 {
-    const auto first = Entity(FirstId, 1.f, "first");
+    const auto                        first  = Entity(FirstId, 1.f, "first");
     ZEngine::Gameplay::LuaWorldSource source = {};
-    source.Target = first;
-    source.Script = FirstScript;
+    source.Target                            = first;
+    source.Script                            = FirstScript;
     source.Source                            = "local saved; return {on_fixed_update = function(self) saved = saved or self:get_component('Transform'); saved:set_position(7, 0, 0) end}";
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
     ASSERT_NE(state, nullptr);
@@ -432,15 +450,15 @@ TEST_F(LuaWorldBackendTest, RetainedComponentHandlesExpireAtEndOfCallback)
 
 TEST_F(LuaWorldBackendTest, RejectsWritesToReferencedEntities)
 {
-    const auto first = Entity(FirstId, 1.f, "first");
-    const auto second = Entity(SecondId, 10.f);
-    auto* binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
+    const auto first   = Entity(FirstId, 1.f, "first");
+    const auto second  = Entity(SecondId, 10.f);
+    auto*      binding = World.GetComponent<ZEngine::ECS::Components::LuaBehaviorComponent>(first);
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(binding->References[0].Name.data(), binding->References[0].Name.size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
-    binding->References[0].Target = SecondId;
+    binding->References[0].Target            = SecondId;
     ZEngine::Gameplay::LuaWorldSource source = {};
-    source.Target = first;
-    source.Script = FirstScript;
-    source.References.Count = 1;
+    source.Target                            = first;
+    source.Script                            = FirstScript;
+    source.References.Count                  = 1;
     ASSERT_EQ(ZEngine::Helpers::secure_strcpy(source.References.Names[0].data(), source.References.Names[0].size(), "target"), ZEngine::Helpers::MEMORY_OP_SUCCESS);
     source.Source = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(7, 0, 0); self.references.target:get_component('Transform'):set_position(9, 0, 0) end}";
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&source, 1})};
@@ -454,21 +472,19 @@ TEST_F(LuaWorldBackendTest, RejectsWritesToReferencedEntities)
 
 TEST_F(LuaWorldBackendTest, ReloadReadsFromMountedMemoryVFS)
 {
-    namespace VFS = ZEngine::Core::VFS;
+    namespace VFS                 = ZEngine::Core::VFS;
     VFS::VFSMemoryBackend backend = {};
     ASSERT_TRUE(backend.InitializeOwned(ZMega(8), 32).Succeeded());
     VFS::VFSContext files = {};
     files.Initialize(&Memory.MainArena);
     ASSERT_TRUE(files.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
-    const auto write = [&](cstring path, std::string_view text) {
-        return backend.WriteFile(VFS::VFSPath::Parse(path).Value(), {reinterpret_cast<const uint8_t*>(text.data()), text.size()}).Succeeded();
-    };
+    const auto write = [&](cstring path, std::string_view text) { return backend.WriteFile(VFS::VFSPath::Parse(path).Value(), {reinterpret_cast<const uint8_t*>(text.data()), text.size()}).Succeeded(); };
     ASSERT_TRUE(write("/gameplay.zegameplay", R"({"version":1,"behaviors":{"first":"00000000-0000-0000-0000-000000000011"}})"));
     ASSERT_TRUE(write("/gameplay.zegameplay.meta", R"({"uuid":"00000000-0000-0000-0000-000000000010","importer":"LuaGameplayManifestImporter","settings":[]})"));
     ASSERT_TRUE(write("/first.lua.meta", R"({"uuid":"00000000-0000-0000-0000-000000000011","importer":"LuaScriptImporter","settings":[]})"));
     ASSERT_TRUE(write("/first.lua", "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(1, 0, 0) end}"));
-    const auto entity = Entity(FirstId, 0.f, "first");
-    const ZEngine::Gameplay::LuaProjectVFS project = {&files, VFS::VFSPath::Parse("/gameplay.zegameplay").Value()};
+    const auto                                                entity  = Entity(FirstId, 0.f, "first");
+    const ZEngine::Gameplay::LuaProjectVFS                    project = {&files, VFS::VFSPath::Parse("/gameplay.zegameplay").Value()};
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
@@ -487,12 +503,12 @@ TEST_F(LuaWorldBackendTest, ReloadReadsFromMountedMemoryVFS)
 
 struct LuaLiveReloadWatch
 {
-    const std::filesystem::path* ReplacePath = nullptr;
-    const char* Replacement = nullptr;
-    uint64_t Revision = 1;
-    size_t Calls = 0;
-    size_t ChangeOnCall = 0;
-    size_t ReplaceOnCall = 0;
+    const std::filesystem::path* ReplacePath   = nullptr;
+    const char*                  Replacement   = nullptr;
+    uint64_t                     Revision      = 1;
+    size_t                       Calls         = 0;
+    size_t                       ChangeOnCall  = 0;
+    size_t                       ReplaceOnCall = 0;
 };
 
 static bool LuaLiveReloadCurrent(void* opaque, uint64_t expected) noexcept
@@ -513,20 +529,20 @@ static bool LuaLiveReloadCurrent(void* opaque, uint64_t expected) noexcept
 class LuaLiveReloadTest : public LuaWorldBackendTest
 {
 protected:
-    std::filesystem::path Root = {};
-    std::filesystem::path ManifestPath = {};
-    std::filesystem::path FirstPath = {};
-    ZEngine::Core::VFS::VFSContext Vfs = {};
-    ZEngine::Helpers::Scope<ZEngine::Core::VFS::VFSDiskBackend> Backend = {};
-    ZEngine::Gameplay::LuaProjectVFS Project = {};
+    std::filesystem::path                                       Root         = {};
+    std::filesystem::path                                       ManifestPath = {};
+    std::filesystem::path                                       FirstPath    = {};
+    ZEngine::Core::VFS::VFSContext                              Vfs          = {};
+    ZEngine::Helpers::Scope<ZEngine::Core::VFS::VFSDiskBackend> Backend      = {};
+    ZEngine::Gameplay::LuaProjectVFS                            Project      = {};
 
-    void SetUp() override
+    void                                                        SetUp() override
     {
         LuaWorldBackendTest::SetUp();
         Root = std::filesystem::temp_directory_path() / ("zengine-live-reload-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         ASSERT_TRUE(std::filesystem::create_directory(Root));
         ManifestPath = Root / "gameplay.zegameplay";
-        FirstPath = Root / "first.lua";
+        FirstPath    = Root / "first.lua";
         Vfs.Initialize(&Memory.MainArena);
         Backend.reset(new ZEngine::Core::VFS::VFSDiskBackend{});
         const auto native_root = Root.generic_u8string();
@@ -579,7 +595,7 @@ TEST_F(LuaLiveReloadTest, ActorReloadCallsReloadWithoutRecreatingActor)
             t:set_position(p.x + self.state.amount, p.y, p.z)
         end
     })lua";
-    LuaLiveReloadWatch                   watch = {.Revision = 2};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
     ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
@@ -589,10 +605,10 @@ TEST_F(LuaLiveReloadTest, ActorReloadCallsReloadWithoutRecreatingActor)
 
 TEST_F(LuaLiveReloadTest, ReconcilesSourceAndPreservesUnaffectedState)
 {
-    const auto first = Entity(FirstId, 0.f, "first");
-    const auto second = Entity(SecondId, 0.f, "second");
-    const auto third_id = uuids::uuid::from_string("00000000-0000-0000-0000-000000000003").value();
-    const auto third = Entity(third_id, 0.f, "first");
+    const auto                                                first    = Entity(FirstId, 0.f, "first");
+    const auto                                                second   = Entity(SecondId, 0.f, "second");
+    const auto                                                third_id = uuids::uuid::from_string("00000000-0000-0000-0000-000000000003").value();
+    const auto                                                third    = Entity(third_id, 0.f, "first");
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
@@ -601,8 +617,8 @@ TEST_F(LuaLiveReloadTest, ReconcilesSourceAndPreservesUnaffectedState)
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     std::ofstream(FirstPath, std::ios::trunc) << "local count = 100 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
-    LuaLiveReloadWatch watch = {.Revision = 2};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     EXPECT_EQ(state->Reload.SeenRevision, 2u);
     EXPECT_FLOAT_EQ(Position(first), 2.f);
@@ -633,23 +649,23 @@ TEST_F(LuaLiveReloadTest, RepeatedReplacementRetiresOldInstancesAndPreservesOthe
         ASSERT_TRUE(capture.Active);
     }
 #endif
-    const auto first = Entity(FirstId, 0.f, "first");
-    const auto second = Entity(SecondId, 0.f, "second");
-    const auto third_id = uuids::uuid::from_string("00000000-0000-0000-0000-000000000003").value();
-    const auto third = Entity(third_id, 0.f, "first");
+    const auto                                                first    = Entity(FirstId, 0.f, "first");
+    const auto                                                second   = Entity(SecondId, 0.f, "second");
+    const auto                                                third_id = uuids::uuid::from_string("00000000-0000-0000-0000-000000000003").value();
+    const auto                                                third    = Entity(third_id, 0.f, "first");
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
-    const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
-    LuaLiveReloadWatch watch = {};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    const auto                           read  = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+    LuaLiveReloadWatch                   watch = {};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     for (uint64_t generation = 1; generation <= 100; ++generation)
     {
         const bool alternate = generation % 2 == 0;
         std::ofstream(FirstPath, std::ios::trunc) << (alternate ? "local count = 10 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}" : "local count = 20 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}");
         ++watch.Revision;
-        poll.WatchRevision = watch.Revision;
+        poll.WatchRevision       = watch.Revision;
         state->Reload.RetryAfter = {};
         ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
         ASSERT_EQ(state->Reload.SeenRevision, watch.Revision) << generation;
@@ -680,15 +696,15 @@ TEST_F(LuaLiveReloadTest, SupersededCandidateLeavesRunningInstancesUntouched)
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(99, 0, 0) end}";
-    LuaLiveReloadWatch watch = {.Revision = 2, .ChangeOnCall = 5};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision, .ChangeOnCall = ChangeOnValidationCall};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     EXPECT_EQ(state->Reload.SeenRevision, 1u);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 2.f);
     state->Reload.RetryAfter = {};
-    watch.ChangeOnCall = 0;
-    poll.WatchRevision = watch.Revision;
+    watch.ChangeOnCall       = 0;
+    poll.WatchRevision       = watch.Revision;
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 99.f);
@@ -696,8 +712,8 @@ TEST_F(LuaLiveReloadTest, SupersededCandidateLeavesRunningInstancesUntouched)
 
 TEST_F(LuaLiveReloadTest, ChangedSourceBeforePublicationRejectsCandidateWithoutWatcherEvent)
 {
-    const auto first = Entity(FirstId, 0.f, "first");
-    const auto second = Entity(SecondId, 0.f, "second");
+    const auto                                                first  = Entity(FirstId, 0.f, "first");
+    const auto                                                second = Entity(SecondId, 0.f, "second");
     ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
     ASSERT_NE(state, nullptr);
     ASSERT_TRUE(state->Reload.Captured);
@@ -705,8 +721,8 @@ TEST_F(LuaLiveReloadTest, ChangedSourceBeforePublicationRejectsCandidateWithoutW
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(99, 0, 0) end}";
-    LuaLiveReloadWatch                   watch = {.ReplacePath = &FirstPath, .Replacement = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(42, 0, 0) end}", .Revision = 2, .ReplaceOnCall = 5};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.ReplacePath = &FirstPath, .Replacement = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(42, 0, 0) end}", .Revision = FirstChangedRevision, .ReplaceOnCall = ChangeOnValidationCall};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_GE(watch.Calls, 5u);
     EXPECT_EQ(state->Reload.SeenRevision, 1u);
@@ -733,16 +749,16 @@ TEST_F(LuaLiveReloadTest, InvalidEditKeepsOldCodeAndLaterSaveRecovers)
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     std::ofstream(FirstPath, std::ios::trunc) << "not valid lua !!!";
-    LuaLiveReloadWatch watch = {.Revision = 2};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     EXPECT_EQ(state->Reload.SeenRevision, 1u);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 2.f);
     std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     state->Reload.RetryAfter = {};
-    watch.Revision = 3;
-    poll.WatchRevision = watch.Revision;
+    watch.Revision           = SecondChangedRevision;
+    poll.WatchRevision       = watch.Revision;
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 9.f);
@@ -760,8 +776,8 @@ TEST_F(LuaLiveReloadTest, ManifestChangesRequireRestart)
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
     std::ofstream(ManifestPath, std::ios::trunc) << R"({"version":2,"actions":{"jump":"A"},"behaviors":{"first":"00000000-0000-0000-0000-000000000011","second":"00000000-0000-0000-0000-000000000012"}})";
-    LuaLiveReloadWatch watch = {.Revision = 2};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     EXPECT_EQ(state->Reload.SeenRevision, 2u);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
@@ -779,8 +795,8 @@ TEST_F(LuaLiveReloadTest, UnverifiedWatcherDoesNotPublishChanges)
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
-    LuaLiveReloadWatch watch = {.Revision = 2};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = false};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = false};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 2.f);
@@ -804,8 +820,8 @@ TEST_F(LuaLiveReloadTest, ReplacedComponentRequiresRestart)
     World.RemoveComponent<ZEngine::ECS::Components::TransformComponent>(first);
     World.AddComponent<ZEngine::ECS::Components::TransformComponent>(first, {});
     std::ofstream(FirstPath, std::ios::trunc) << "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
-    LuaLiveReloadWatch watch = {.Revision = 2};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     EXPECT_EQ(state->Reload.SeenRevision, 2u);
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
@@ -822,11 +838,143 @@ TEST_F(LuaLiveReloadTest, ComponentDeclarationChangesRequireRestart)
     ASSERT_TRUE(state->Reload.Captured);
     ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
     std::ofstream(FirstPath, std::ios::trunc) << "--[[zengine-component\n{\"name\":\"renamed\"}\n]]\nreturn {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
-    LuaLiveReloadWatch watch = {.Revision = 2};
-    ZEngine::Gameplay::LuaLiveReloadPoll poll = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
     ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
     EXPECT_EQ(state->Reload.SeenRevision, 2u);
     const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
     ASSERT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
     EXPECT_FLOAT_EQ(Position(first), 1.f);
+}
+
+TEST_F(LuaLiveReloadTest, ProjectNamesFollowSidecarIdentityAndRenames)
+{
+    const auto first = Entity(FirstId, 0.f, "first");
+    (void) first;
+    auto sources = ZEngine::Gameplay::ReadLuaProjectSources(Vfs, Project.Manifest);
+    EXPECT_EQ(sources.FindName(sources.Catalog.ManifestUUID, "first"), "first.lua");
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
+    ASSERT_NE(state, nullptr);
+    ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+    std::filesystem::rename(FirstPath, Root / "different.lua");
+    std::filesystem::rename(Root / "first.lua.meta", Root / "different.lua.meta");
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
+    EXPECT_EQ(state->Reload.SeenRevision, 2u);
+    EXPECT_STREQ(state->Reload.Names[0].CStr(), "different.lua");
+    sources = ZEngine::Gameplay::ReadLuaProjectSources(Vfs, Project.Manifest);
+    EXPECT_EQ(sources.FindName(sources.Catalog.ManifestUUID, "first"), "different.lua");
+}
+
+TEST_F(LuaLiveReloadTest, CookedEditorPlayUsesVerifiedProjectFilenameForErrors)
+{
+    const auto        entity = Entity(FirstId, 0.f, "first");
+    const std::string source = "invalid lua !!!";
+    std::ofstream(FirstPath, std::ios::trunc) << source;
+    ZEngine::Core::Memory::ArenaAllocator arena = {};
+    Memory.MainArena.CreateSubArena(ZMega(LogArenaMegabytes), &arena);
+    ZEngine::Logging::LoggerConfiguration configuration = {};
+    configuration.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    configuration.RingBufferSize                        = LogRingEntries;
+    ZEngine::Logging::Logger::Initialize(&arena, configuration);
+    char message[ReloadDiagnosticCapacity] = {};
+    const auto cookie = ZEngine::Logging::Logger::AddEventHandler({[](void* context, const ZEngine::Logging::LogMessage& entry) {
+        if (entry.Channel == ZEngine::Logging::LogChannel::GAME && entry.Level == ZEngine::Logging::LogLevel::ERR)
+        {
+            (void) ZEngine::Helpers::secure_strcpy(static_cast<char*>(context), ReloadDiagnosticCapacity, entry.Message);
+        }
+    }, message});
+    ZEngine::Gameplay::LuaWorldSource cooked = {};
+    cooked.Target                            = entity;
+    cooked.Source                            = source;
+    cooked.Script                            = FirstScript;
+    auto* state                              = ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&cooked, 1}, &Project, true);
+    EXPECT_EQ(state, nullptr);
+    delete state;
+    ZEngine::Logging::Logger::RemoveEventHandler(cookie);
+    ZEngine::Logging::Logger::Dispose();
+    arena.Shutdown();
+    EXPECT_NE(std::string_view(message).find("first.lua:1"), std::string_view::npos);
+}
+
+TEST_F(LuaLiveReloadTest, EditorDiagnosticsKeepTheFullLongProjectFilename)
+{
+    constexpr size_t  LongNameLength = 245;
+    const std::string filename       = std::string(LongNameLength, 'a') + ".lua";
+    std::filesystem::rename(FirstPath, Root / filename);
+    std::filesystem::rename(Root / "first.lua.meta", Root / (filename + ".meta"));
+    const auto        entity = Entity(FirstId, 0.f, "first");
+    const std::string source = "invalid lua !!!";
+    std::ofstream(Root / filename, std::ios::trunc) << source;
+    const auto project_sources = ZEngine::Gameplay::ReadLuaProjectSources(Vfs, Project.Manifest);
+    ASSERT_EQ(project_sources.Catalog.Status, ZEngine::Gameplay::LuaProjectStatus::Loaded);
+    EXPECT_EQ(project_sources.Find(project_sources.Catalog.ManifestUUID, "first"), source);
+    EXPECT_EQ(project_sources.FindName(project_sources.Catalog.ManifestUUID, "first"), filename);
+    ZEngine::Core::Memory::ArenaAllocator arena = {};
+    Memory.MainArena.CreateSubArena(ZMega(LogArenaMegabytes), &arena);
+    ZEngine::Logging::LoggerConfiguration configuration = {};
+    configuration.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    configuration.RingBufferSize                        = LogRingEntries;
+    ZEngine::Logging::Logger::Initialize(&arena, configuration);
+    char message[ZE_SCRIPT_LOG_MAX_BYTES + 1] = {};
+    const auto cookie = ZEngine::Logging::Logger::AddEventHandler({[](void* context, const ZEngine::Logging::LogMessage& entry) {
+        if (entry.Channel == ZEngine::Logging::LogChannel::GAME && entry.Level == ZEngine::Logging::LogLevel::ERR)
+        {
+            (void) ZEngine::Helpers::secure_strcpy(static_cast<char*>(context), ZE_SCRIPT_LOG_MAX_BYTES + 1, entry.Message);
+        }
+    }, message});
+    ZEngine::Gameplay::LuaWorldSource cooked = {};
+    cooked.Target                            = entity;
+    cooked.Source                            = source;
+    cooked.Script                            = FirstScript;
+    auto* state                              = ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {&cooked, 1}, &Project, true);
+    EXPECT_EQ(state, nullptr);
+    delete state;
+    ZEngine::Logging::Logger::RemoveEventHandler(cookie);
+    ZEngine::Logging::Logger::Dispose();
+    arena.Shutdown();
+    EXPECT_NE(std::string_view(message).find(filename + ":1:"), std::string_view::npos) << message;
+    EXPECT_NE(std::string_view(message).find("near 'lua'"), std::string_view::npos);
+}
+
+TEST_F(LuaLiveReloadTest, EditorReloadDiagnosticsKeepTheFullLongFilename)
+{
+    constexpr size_t  LongNameLength = 245;
+    const std::string filename       = std::string(LongNameLength, 'r') + ".lua";
+    const auto        source_path    = Root / filename;
+    std::filesystem::rename(FirstPath, source_path);
+    std::filesystem::rename(Root / "first.lua.meta", Root / (filename + ".meta"));
+    const auto                                                actor = Entity(FirstId, 0.f, "first");
+    ZEngine::Helpers::Scope<ZEngine::Gameplay::LuaWorldState> state{ZEngine::Gameplay::PrepareLuaWorld(World, Actors, {}, &Project, true)};
+    ASSERT_NE(state, nullptr);
+    ASSERT_TRUE(state->Reload.Captured);
+    ASSERT_TRUE(ZEngine::Gameplay::StartLuaWorld(*state, World));
+    ZEngine::Core::Memory::ArenaAllocator arena = {};
+    Memory.MainArena.CreateSubArena(ZMega(LogArenaMegabytes), &arena);
+    ZEngine::Logging::LoggerConfiguration configuration = {};
+    configuration.OutputDirectory                       = std::filesystem::temp_directory_path().string();
+    configuration.RingBufferSize                        = LogRingEntries;
+    ZEngine::Logging::Logger::Initialize(&arena, configuration);
+    ZEngine::Logging::Logger::SetMinLevel(ZEngine::Logging::LogChannel::GAME, ZEngine::Logging::LogLevel::INFO);
+    char message[ZE_SCRIPT_LOG_MAX_BYTES + 1] = {};
+    const auto cookie = ZEngine::Logging::Logger::AddEventHandler({[](void* context, const ZEngine::Logging::LogMessage& entry) {
+        if (entry.Channel == ZEngine::Logging::LogChannel::GAME && entry.Level == ZEngine::Logging::LogLevel::WARN)
+        {
+            (void) ZEngine::Helpers::secure_strcpy(static_cast<char*>(context), ZE_SCRIPT_LOG_MAX_BYTES + 1, entry.Message);
+        }
+    }, message});
+    std::ofstream(source_path, std::ios::trunc) << "invalid lua !!!";
+    LuaLiveReloadWatch                   watch = {.Revision = FirstChangedRevision};
+    ZEngine::Gameplay::LuaLiveReloadPoll poll  = {.Project = Project, .IsCurrent = LuaLiveReloadCurrent, .Context = &watch, .WatchRevision = watch.Revision, .WatchCovered = true};
+    ZEngine::Gameplay::MaintainLuaWorld(*state, World, poll);
+    EXPECT_NE(std::string_view(message).find(filename + ":1:"), std::string_view::npos) << message;
+    EXPECT_NE(std::string_view(message).find("near 'lua'"), std::string_view::npos);
+    const auto read = [](ZEngine::Gameplay::LuaKey) { return ZEngine::Input::InputButtonState{}; };
+    EXPECT_TRUE(ZEngine::Gameplay::StepLuaWorld(*state, World, 0.5f, read));
+    EXPECT_FLOAT_EQ(Position(actor), 1.f);
+    state.reset();
+    ZEngine::Logging::Logger::RemoveEventHandler(cookie);
+    ZEngine::Logging::Logger::Dispose();
+    arena.Shutdown();
 }

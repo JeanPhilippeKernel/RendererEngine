@@ -1,8 +1,22 @@
+#include <ZEngine/Core/VFS/VFSPath.h>
 #include <ZEngine/Gameplay/LuaScriptBackend.h>
 #include <ZEngine/Gameplay/ScriptBackendHost.h>
 #include <gtest/gtest.h>
 #include <cstddef>
+#include <iterator>
+#include <string>
 #include <string_view>
+
+namespace
+{
+    constexpr size_t              DiagnosticCapacity       = 256;
+    constexpr size_t              ReloadDiagnosticCapacity = 128;
+    constexpr size_t              LastUUIDByte             = ZE_SCRIPT_UUID_SIZE - 1;
+    constexpr size_t              ThirdInstanceIndex       = 2;
+    constexpr ZE_ScriptInstanceId SecondInstanceId         = 8;
+    constexpr ZE_ScriptInstanceId ThirdInstanceId          = 9;
+    constexpr uint8_t             OtherAssetTag            = 2;
+} // namespace
 
 struct LuaBackendTestContext
 {
@@ -146,7 +160,7 @@ static ZE_ScriptStatus ZE_SCRIPT_CALL LuaTestLog(void* opaque, ZE_ScriptCallToke
         context.LogText[i] = text.data[i];
     }
     context.LogText[text.size] = '\0';
-    context.LogLevel = level;
+    context.LogLevel           = level;
     ++context.LogCount;
     return ZE_SCRIPT_OK;
 }
@@ -254,8 +268,8 @@ TEST(LuaScriptBackendTest, ExecutesEntityScriptThroughTypedHostServices)
 TEST(LuaScriptBackendTest, RejectsShortHostTablesAndLegacyCallbacks)
 {
     static constexpr char source[]               = "return {}";
-    const auto instance = LuaTestInstance(source, sizeof(source) - 1);
-    const auto world = LuaTestWorld(&instance);
+    const auto            instance               = LuaTestInstance(source, sizeof(source) - 1);
+    const auto            world                  = LuaTestWorld(&instance);
     LuaBackendTestContext context                = {};
     auto                  host                   = LuaTestHost(context);
     host.struct_size                             = offsetof(ZE_ScriptHostAPI, read_rigid_body);
@@ -275,8 +289,8 @@ TEST(LuaScriptBackendTest, KeepsPerInstanceStateIndependentAcrossAbiCalls)
 {
     static constexpr char source[]               = "local count = 0 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
     ZE_ScriptInstanceDesc instances[]            = {LuaTestInstance(source, sizeof(source) - 1), LuaTestInstance(source, sizeof(source) - 1)};
-    instances[1].instance                        = 8;
-    instances[1].actor                           = 8;
+    instances[1].instance                        = SecondInstanceId;
+    instances[1].actor                           = SecondInstanceId;
     ZE_ScriptActionDesc action                   = {};
     action.struct_size                           = sizeof(action);
     action.name                                  = LuaTestText("move");
@@ -315,7 +329,7 @@ TEST(LuaScriptBackendTest, InvalidScriptDoesNotPublishAWorld)
     ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
     EXPECT_EQ(backend.Prepare(host, world, &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
     EXPECT_GT(diagnostic.size, 0u);
-    EXPECT_NE(std::string_view(message).find("gameplay.lua:1"), std::string_view::npos);
+    EXPECT_NE(std::string_view(message).find("component:move:1"), std::string_view::npos);
     EXPECT_EQ(backend.Activate(), ZE_SCRIPT_INVALID_STATE);
     EXPECT_EQ(context.PositionWrites, 0u);
 }
@@ -323,10 +337,10 @@ TEST(LuaScriptBackendTest, InvalidScriptDoesNotPublishAWorld)
 TEST(LuaScriptBackendTest, MissingLogServiceFailsClearly)
 {
     static constexpr char source[]               = "return {on_fixed_update = function(self) log.info('hello') end}";
-    const auto instance = LuaTestInstance(source, sizeof(source) - 1);
-    const auto world = LuaTestWorld(&instance);
-    LuaBackendTestContext context = {};
-    auto host = LuaTestHost(context);
+    const auto            instance               = LuaTestInstance(source, sizeof(source) - 1);
+    const auto            world                  = LuaTestWorld(&instance);
+    LuaBackendTestContext context                = {};
+    auto                  host                   = LuaTestHost(context);
     host.log                                     = nullptr;
     ZEngine::Gameplay::ScriptBackendHost backend = {};
     ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
@@ -349,29 +363,29 @@ TEST(LuaScriptBackendTest, EmptyWorldCanActivateAndRelease)
 TEST(LuaScriptBackendTest, LogsThroughHostAndRetainsLuaFailureDiagnostic)
 {
     static constexpr char                source[] = "return {on_fixed_update = function(self) log.warn('pickup ready'); local x = nil + 1 end}";
-    const auto instance = LuaTestInstance(source, sizeof(source) - 1);
-    const auto world = LuaTestWorld(&instance);
-    LuaBackendTestContext context = {};
-    const auto host = LuaTestHost(context);
-    ZEngine::Gameplay::ScriptBackendHost backend = {};
+    const auto                           instance = LuaTestInstance(source, sizeof(source) - 1);
+    const auto                           world    = LuaTestWorld(&instance);
+    LuaBackendTestContext                context  = {};
+    const auto                           host     = LuaTestHost(context);
+    ZEngine::Gameplay::ScriptBackendHost backend  = {};
     ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
-    char message[256] = {};
-    ZE_ScriptDiagnostic diagnostic = {.struct_size = sizeof(diagnostic), .data = message, .capacity = sizeof(message)};
+    char                message[DiagnosticCapacity] = {};
+    ZE_ScriptDiagnostic diagnostic                  = {.struct_size = sizeof(diagnostic), .data = message, .capacity = sizeof(message)};
     EXPECT_EQ(backend.Update(LuaTestStep(), &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
     EXPECT_EQ(context.LogCount, 1u);
     EXPECT_EQ(context.LogLevel, ZE_SCRIPT_LOG_WARN);
     EXPECT_STREQ(context.LogText, "pickup ready");
-    EXPECT_NE(std::string_view(message).find("gameplay.lua:1"), std::string_view::npos);
+    EXPECT_NE(std::string_view(message).find("component:move:1"), std::string_view::npos);
     EXPECT_EQ(context.PositionWrites, 0u);
 }
 
 struct LuaReloadValidation
 {
-    ZEngine::Gameplay::ScriptBackendHost* ResetHost = nullptr;
-    uint32_t Calls = 0;
-    bool RejectPublication = false;
+    ZEngine::Gameplay::ScriptBackendHost* ResetHost         = nullptr;
+    uint32_t                              Calls             = 0;
+    bool                                  RejectPublication = false;
 };
 
 static bool ValidateLuaReload(void* opaque, const ZE_ScriptReloadRequest&) noexcept
@@ -387,35 +401,35 @@ static bool ValidateLuaReload(void* opaque, const ZE_ScriptReloadRequest&) noexc
 
 static ZE_ScriptReloadRequest LuaReloadRequest(const char* code, size_t size, uint64_t generation)
 {
-    ZE_ScriptReloadRequest request = {};
-    request.struct_size = sizeof(request);
-    request.world = 1;
-    request.request_generation = generation;
-    request.source_revision = generation;
-    request.asset.bytes[15] = 1;
-    request.code_format = LuaTestText(ZE_LUA_SCRIPT_FORMAT);
-    request.code = {reinterpret_cast<const uint8_t*>(code), size};
+    ZE_ScriptReloadRequest request    = {};
+    request.struct_size               = sizeof(request);
+    request.world                     = 1;
+    request.request_generation        = generation;
+    request.source_revision           = generation;
+    request.asset.bytes[LastUUIDByte] = 1;
+    request.code_format               = LuaTestText(ZE_LUA_SCRIPT_FORMAT);
+    request.code                      = {reinterpret_cast<const uint8_t*>(code), size};
     return request;
 }
 
 TEST(LuaScriptBackendTest, ReloadIsAtomicAndOnlyResetsAffectedInstances)
 {
-    static constexpr char original[]             = "local count = 0 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
-    static constexpr char invalid[] = "invalid lua !!!";
-    static constexpr char bad_start[]            = "local x = nil + 1 return {}";
-    static constexpr char changed_descriptor[] = "return function() return 0 end";
-    static constexpr char replacement[]          = "local count = 100 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
-    ZE_ScriptInstanceDesc instances[] = {LuaTestInstance(original, sizeof(original) - 1), LuaTestInstance(original, sizeof(original) - 1), LuaTestInstance(original, sizeof(original) - 1)};
-    instances[1].instance = 8;
-    instances[1].actor                           = 8;
-    instances[2].instance = 9;
-    instances[2].actor                           = 9;
-    instances[2].asset.bytes[15] = 2;
-    auto world = LuaTestWorld(instances);
-    world.instance_count = 3;
-    LuaBackendTestContext context = {};
-    const auto host = LuaTestHost(context);
-    ZEngine::Gameplay::ScriptBackendHost backend = {};
+    static constexpr char original[]                        = "local count = 0 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
+    static constexpr char invalid[]                         = "invalid lua !!!";
+    static constexpr char bad_start[]                       = "local x = nil + 1 return {}";
+    static constexpr char changed_descriptor[]              = "return function() return 0 end";
+    static constexpr char replacement[]                     = "local count = 100 return {on_fixed_update = function(self) count = count + 1; self:get_component('Transform'):set_position(count, 0, 0) end}";
+    ZE_ScriptInstanceDesc instances[]                       = {LuaTestInstance(original, sizeof(original) - 1), LuaTestInstance(original, sizeof(original) - 1), LuaTestInstance(original, sizeof(original) - 1)};
+    instances[1].instance                                   = SecondInstanceId;
+    instances[1].actor                                      = SecondInstanceId;
+    instances[ThirdInstanceIndex].instance                  = ThirdInstanceId;
+    instances[ThirdInstanceIndex].actor                     = ThirdInstanceId;
+    instances[ThirdInstanceIndex].asset.bytes[LastUUIDByte] = OtherAssetTag;
+    auto world                                              = LuaTestWorld(instances);
+    world.instance_count                                    = std::size(instances);
+    LuaBackendTestContext                context            = {};
+    const auto                           host               = LuaTestHost(context);
+    ZEngine::Gameplay::ScriptBackendHost backend            = {};
     ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
@@ -428,8 +442,11 @@ TEST(LuaScriptBackendTest, ReloadIsAtomicAndOnlyResetsAffectedInstances)
             ASSERT_EQ(backend.Update(step), ZE_SCRIPT_OK);
         }
     }
-    LuaReloadValidation validation = {};
-    EXPECT_EQ(backend.Reload(LuaReloadRequest(invalid, sizeof(invalid) - 1, 1), ValidateLuaReload, &validation), ZE_SCRIPT_BACKEND_ERROR);
+    LuaReloadValidation validation                               = {};
+    char                reload_message[ReloadDiagnosticCapacity] = {};
+    ZE_ScriptDiagnostic reload_diagnostic                        = {.struct_size = sizeof(reload_diagnostic), .data = reload_message, .capacity = sizeof(reload_message)};
+    EXPECT_EQ(backend.Reload(LuaReloadRequest(invalid, sizeof(invalid) - 1, 1), ValidateLuaReload, &validation, &reload_diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(reload_message).find("component:move:1"), std::string_view::npos);
     validation = {};
     EXPECT_EQ(backend.Reload(LuaReloadRequest(bad_start, sizeof(bad_start) - 1, 2), ValidateLuaReload, &validation), ZE_SCRIPT_BACKEND_ERROR);
     validation = {};
@@ -462,11 +479,11 @@ TEST(LuaScriptBackendTest, StopDuringCandidateValidationCancelsPublication)
 {
     static constexpr char                source[]      = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(1, 0, 0) end}";
     static constexpr char                replacement[] = "return {on_fixed_update = function(self) self:get_component('Transform'):set_position(9, 0, 0) end}";
-    const auto instance = LuaTestInstance(source, sizeof(source) - 1);
-    const auto world = LuaTestWorld(&instance);
-    LuaBackendTestContext context = {};
-    const auto host = LuaTestHost(context);
-    ZEngine::Gameplay::ScriptBackendHost backend = {};
+    const auto                           instance      = LuaTestInstance(source, sizeof(source) - 1);
+    const auto                           world         = LuaTestWorld(&instance);
+    LuaBackendTestContext                context       = {};
+    const auto                           host          = LuaTestHost(context);
+    ZEngine::Gameplay::ScriptBackendHost backend       = {};
     ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
@@ -481,11 +498,11 @@ TEST(LuaScriptBackendTest, StartupLogsArePublishedOnlyForAcceptedGenerations)
     static constexpr char                source[]      = "log.info('initial'); return {}";
     static constexpr char                replacement[] = "log.warn('replacement'); return {}";
     static constexpr char                failing[]     = "log.error('discarded'); local x = nil + 1; return {}";
-    const auto instance = LuaTestInstance(source, sizeof(source) - 1);
-    const auto world = LuaTestWorld(&instance);
-    LuaBackendTestContext context = {};
-    const auto host = LuaTestHost(context);
-    ZEngine::Gameplay::ScriptBackendHost backend = {};
+    const auto                           instance      = LuaTestInstance(source, sizeof(source) - 1);
+    const auto                           world         = LuaTestWorld(&instance);
+    LuaBackendTestContext                context       = {};
+    const auto                           host          = LuaTestHost(context);
+    ZEngine::Gameplay::ScriptBackendHost backend       = {};
     ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
     ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
@@ -502,4 +519,95 @@ TEST(LuaScriptBackendTest, StartupLogsArePublishedOnlyForAcceptedGenerations)
     EXPECT_EQ(context.LogCount, 2u);
     EXPECT_EQ(context.LogLevel, ZE_SCRIPT_LOG_WARN);
     EXPECT_STREQ(context.LogText, "replacement");
+}
+
+TEST(LuaScriptBackendTest, ActualSourceNameSurvivesErrorsAndReload)
+{
+    static constexpr char invalid[]                                  = "not valid lua !!!";
+    static constexpr char original[]                                 = "return {}";
+    auto                  instance                                   = LuaTestInstance(invalid, sizeof(invalid) - 1);
+    auto                  world                                      = LuaTestWorld(&instance);
+    const ZE_ScriptText   initial_name                               = LuaTestText("player.lua");
+    world.source_names                                               = &initial_name;
+    LuaBackendTestContext                context                     = {};
+    const auto                           host                        = LuaTestHost(context);
+    char                                 message[DiagnosticCapacity] = {};
+    ZE_ScriptDiagnostic                  diagnostic                  = {.struct_size = sizeof(diagnostic), .data = message, .capacity = sizeof(message)};
+    ZEngine::Gameplay::ScriptBackendHost backend                     = {};
+    ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
+    EXPECT_EQ(backend.Prepare(host, world, &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(message).find("player.lua:1"), std::string_view::npos);
+    instance = LuaTestInstance(original, sizeof(original) - 1);
+    ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
+    LuaReloadValidation validation = {};
+    auto                request    = LuaReloadRequest(invalid, sizeof(invalid) - 1, 1);
+    request.source_name            = LuaTestText("renamed.lua");
+    EXPECT_EQ(backend.Reload(request, ValidateLuaReload, &validation, &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(message).find("renamed.lua:1"), std::string_view::npos);
+}
+
+TEST(LuaScriptBackendTest, LongUtf8FilenameIsPreservedForLoadAndRuntimeErrors)
+{
+    constexpr size_t  PrefixBeforeSplitCodepoint = 58;
+    constexpr size_t  SuffixLength               = 191;
+    const std::string filename                   = std::string(PrefixBeforeSplitCodepoint, 'a') + "é" + std::string(SuffixLength, 'b') + ".lua";
+    ASSERT_EQ(filename.size() + 1, ZEngine::Core::VFS::VFS_MAX_PATH);
+    static constexpr char invalid[]                                           = "not valid lua !!!";
+    static constexpr char runtime_error[]                                     = "return {on_fixed_update = function(self)\n local x = nil + 1\nend}";
+    auto                  instance                                            = LuaTestInstance(invalid, sizeof(invalid) - 1);
+    auto                  world                                               = LuaTestWorld(&instance);
+    const ZE_ScriptText   source_name                                         = {filename.data(), filename.size()};
+    world.source_names                                                        = &source_name;
+    LuaBackendTestContext                context                              = {};
+    const auto                           host                                 = LuaTestHost(context);
+    char                                 message[ZE_SCRIPT_LOG_MAX_BYTES + 1] = {};
+    ZE_ScriptDiagnostic                  diagnostic                           = {.struct_size = sizeof(diagnostic), .data = message, .capacity = sizeof(message)};
+    ZEngine::Gameplay::ScriptBackendHost backend                              = {};
+    ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
+    EXPECT_EQ(backend.Prepare(host, world, &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(message).find(filename + ":1:"), std::string_view::npos);
+    EXPECT_EQ(diagnostic.size, diagnostic.required);
+    constexpr size_t    SmallDiagnosticCapacity                = 8;
+    char                small_message[SmallDiagnosticCapacity] = {};
+    ZE_ScriptDiagnostic small                                  = {.struct_size = sizeof(small), .data = small_message, .capacity = sizeof(small_message)};
+    EXPECT_EQ(backend.Prepare(host, world, &small), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_EQ(small.required, diagnostic.required);
+    EXPECT_EQ(small.size, sizeof(small_message) - 1);
+    instance = LuaTestInstance(runtime_error, sizeof(runtime_error) - 1);
+    ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
+    EXPECT_EQ(backend.Update(LuaTestStep(), &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(message).find(filename + ":2:"), std::string_view::npos);
+}
+
+TEST(LuaScriptBackendTest, LongRenamedFilenameIsPreservedForReloadAndLaterErrors)
+{
+    constexpr size_t                     LongNameLength                       = 230;
+    constexpr uint64_t                   SuccessfulReloadGeneration           = 2;
+    const std::string                    filename                             = std::string(LongNameLength, 'r') + ".lua";
+    static constexpr char                original[]                           = "return {}";
+    static constexpr char                invalid[]                            = "invalid lua !!!";
+    static constexpr char                runtime_error[]                      = "return {on_fixed_update = function(self)\n local x = nil + 1\nend}";
+    const auto                           instance                             = LuaTestInstance(original, sizeof(original) - 1);
+    const auto                           world                                = LuaTestWorld(&instance);
+    LuaBackendTestContext                context                              = {};
+    const auto                           host                                 = LuaTestHost(context);
+    char                                 message[ZE_SCRIPT_LOG_MAX_BYTES + 1] = {};
+    ZE_ScriptDiagnostic                  diagnostic                           = {.struct_size = sizeof(diagnostic), .data = message, .capacity = sizeof(message)};
+    ZEngine::Gameplay::ScriptBackendHost backend                              = {};
+    ASSERT_EQ(backend.Admit(ZE_QueryLuaScriptBackend), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Prepare(host, world), ZE_SCRIPT_OK);
+    ASSERT_EQ(backend.Activate(), ZE_SCRIPT_OK);
+    LuaReloadValidation validation = {};
+    auto                request    = LuaReloadRequest(invalid, sizeof(invalid) - 1, 1);
+    request.source_name            = {filename.data(), filename.size()};
+    EXPECT_EQ(backend.Reload(request, ValidateLuaReload, &validation, &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(message).find(filename + ":1:"), std::string_view::npos);
+    validation          = {};
+    request             = LuaReloadRequest(runtime_error, sizeof(runtime_error) - 1, SuccessfulReloadGeneration);
+    request.source_name = {filename.data(), filename.size()};
+    ASSERT_EQ(backend.Reload(request, ValidateLuaReload, &validation, &diagnostic), ZE_SCRIPT_OK);
+    EXPECT_EQ(backend.Update(LuaTestStep(), &diagnostic), ZE_SCRIPT_BACKEND_ERROR);
+    EXPECT_NE(std::string_view(message).find(filename + ":2:"), std::string_view::npos);
 }

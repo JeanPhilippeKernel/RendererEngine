@@ -148,6 +148,7 @@ namespace ZEngine::Gameplay
                 snapshot.Sizes[i] = text.size();
             }
             snapshot.Catalog  = project.Catalog;
+            snapshot.Names    = project.Names;
             snapshot.Captured = true;
         }
     } // namespace Detail
@@ -160,6 +161,7 @@ namespace ZEngine::Gameplay
         const ECS::Scene*            World    = nullptr;
         uuids::uuid                  Asset    = {};
         std::string_view             Source   = {};
+        std::string_view             Name     = {};
     };
 
     static bool LiveWorldIntact(const LuaWorldState& state, const ECS::Scene& world) noexcept
@@ -208,7 +210,7 @@ namespace ZEngine::Gameplay
         }
         for (size_t i = 0; i < current.Catalog.Manifest.Count; ++i)
         {
-            if (current.Catalog.Manifest.Behaviors[i].Script == validation.Asset && current.Text[i] != validation.Source)
+            if (current.Catalog.Manifest.Behaviors[i].Script == validation.Asset && (current.Text[i] != validation.Source || std::string_view(current.Names[i].CStr(), current.Names[i].Length()) != validation.Name))
             {
                 return false;
             }
@@ -300,7 +302,9 @@ namespace ZEngine::Gameplay
             const size_t           index  = static_cast<size_t>(declaration - snapshot.Catalog.Manifest.Behaviors.data());
             const auto             source = project.Text[index];
             const std::string_view previous{snapshot.Sources[index], snapshot.Sizes[index]};
-            if (source == previous)
+            const std::string_view name{project.Names[index].CStr(), project.Names[index].Length()};
+            const std::string_view previous_name{snapshot.Names[index].CStr(), snapshot.Names[index].Length()};
+            if (source == previous && name == previous_name)
             {
                 continue;
             }
@@ -329,14 +333,15 @@ namespace ZEngine::Gameplay
             {
                 request.asset.bytes[j] = static_cast<uint8_t>(bytes[j]);
             }
-            request.code_format            = {ZE_LUA_SCRIPT_FORMAT, sizeof(ZE_LUA_SCRIPT_FORMAT) - 1};
-            request.code                   = {reinterpret_cast<const uint8_t*>(source.data()), source.size()};
-            LuaReloadValidation validation = {&poll, &snapshot, &state, &world, declaration->Script, source};
-            char                text[512]  = {};
-            ZE_ScriptDiagnostic diagnostic = {.struct_size = sizeof(diagnostic), .data = text, .capacity = sizeof(text)};
-            state.LifecycleLogging         = true;
-            const auto result              = state.Script.Reload(request, ValidateLuaReload, &validation, &diagnostic);
-            state.LifecycleLogging         = false;
+            request.code_format                                    = {ZE_LUA_SCRIPT_FORMAT, sizeof(ZE_LUA_SCRIPT_FORMAT) - 1};
+            request.code                                           = {reinterpret_cast<const uint8_t*>(source.data()), source.size()};
+            request.source_name                                    = {name.data(), name.size()};
+            LuaReloadValidation validation                         = {&poll, &snapshot, &state, &world, declaration->Script, source, name};
+            char                text[LuaBackendDiagnosticCapacity] = {};
+            ZE_ScriptDiagnostic diagnostic                         = {.struct_size = sizeof(diagnostic), .data = text, .capacity = sizeof(text)};
+            state.LifecycleLogging                                 = true;
+            const auto result                                      = state.Script.Reload(request, ValidateLuaReload, &validation, &diagnostic);
+            state.LifecycleLogging                                 = false;
             if (result != ZE_SCRIPT_OK)
             {
                 ReportLuaReload(snapshot, poll.WatchRevision, Logging::LogLevel::WARN, fmt::format("Script {}: {} The running version remains active.", declaration->Name.data(), text[0] ? text : "The source changed during preparation."));
@@ -354,6 +359,7 @@ namespace ZEngine::Gameplay
                         (void) Helpers::secure_memcpy(snapshot.Sources[j], MaxLuaSourceBytes, text_source.data(), text_source.size());
                     }
                     snapshot.Sizes[j] = text_source.size();
+                    snapshot.Names[j] = project.Names[j];
                 }
             }
             Logging::Logger::Log(Logging::LogChannel::GAME, Logging::LogLevel::INFO, fmt::format("Lua script {} reloaded; affected script-local state was reset.", declaration->Name.data()));

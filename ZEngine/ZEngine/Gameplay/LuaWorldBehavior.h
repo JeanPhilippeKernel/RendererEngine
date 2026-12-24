@@ -16,7 +16,9 @@
 namespace ZEngine::Gameplay
 {
     static_assert(MaxLuaInstances == LuaFixedBehavior::MaxInstances);
-    inline constexpr size_t MaxLuaWorldHandles = MaxLuaInstances * (MaxLuaEntityReferences + 1);
+    inline constexpr size_t MaxLuaWorldHandles           = MaxLuaInstances * (MaxLuaEntityReferences + 1);
+    // Full source name plus Lua's bounded error text and terminator.
+    inline constexpr size_t LuaBackendDiagnosticCapacity = Core::VFS::VFS_MAX_PATH + LuaErrorCapacity;
 
     struct LuaWorldActorHandle
     {
@@ -41,16 +43,17 @@ namespace ZEngine::Gameplay
     /// Owns the last admitted project snapshot and reload reconciliation state.
     struct LuaLiveReloadSnapshot
     {
-        Core::Memory::ArenaAllocator                          Storage           = {};
-        LuaProjectCatalog                                     Catalog           = {};
-        Core::Containers::FixedArray<char*, MaxLuaBehaviors>  Sources           = {};
-        Core::Containers::FixedArray<size_t, MaxLuaBehaviors> Sizes             = {};
-        std::chrono::steady_clock::time_point                 RetryAfter        = {};
-        uint64_t                                              SeenRevision      = 1;
-        uint64_t                                              RequestGeneration = 0;
-        uint64_t                                              ReportedRevision  = 0;
-        bool                                                  Captured          = false;
-        bool                                                  CoverageReported  = false;
+        Core::Memory::ArenaAllocator                                              Storage           = {};
+        LuaProjectCatalog                                                         Catalog           = {};
+        Core::Containers::FixedArray<Core::VFS::VFSRelativePath, MaxLuaBehaviors> Names             = {};
+        Core::Containers::FixedArray<char*, MaxLuaBehaviors>                      Sources           = {};
+        Core::Containers::FixedArray<size_t, MaxLuaBehaviors>                     Sizes             = {};
+        std::chrono::steady_clock::time_point                                     RetryAfter        = {};
+        uint64_t                                                                  SeenRevision      = 1;
+        uint64_t                                                                  RequestGeneration = 0;
+        uint64_t                                                                  ReportedRevision  = 0;
+        bool                                                                      Captured          = false;
+        bool                                                                      CoverageReported  = false;
     };
 
     /// Borrowed editor watch observation used to validate one maintenance pass.

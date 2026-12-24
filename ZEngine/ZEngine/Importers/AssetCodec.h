@@ -8,6 +8,8 @@
 #include <ZEngine/Importers/AssetByteSource.h>
 #include <ZEngine/Importers/AssetTypes.h>
 #include <ZEngine/Rendering/Buffers/Bitmap.h>
+#include <string>
+#include <string_view>
 
 namespace ZEngine::Importers::AssetCodec
 {
@@ -39,8 +41,8 @@ namespace ZEngine::Importers::AssetCodec
     {
         float   UniformScale    = 1.0f;
         bool    AxisUpIsZ       = false;
-        bool    FlipUVs         = false;
-        uint8_t NormalsMode     = 1; // 0 = off, 1 = flat, 2 = smooth
+        bool    FlipUVs         = false; // Additional flip after format-specific UV normalization.
+        uint8_t NormalsMode     = 1;     // 0 = off, 1 = flat, 2 = smooth
         bool    MergeVertices   = true;
         bool    ImportMaterials = true;
         bool    ImportTextures  = true;
@@ -65,6 +67,11 @@ namespace ZEngine::Importers::AssetCodec
         void (*OnArtifactPublished)(void* context, AssetFileType type, const char* path) = nullptr;
         ImportOptions Options                                                            = {};
     };
+
+    /// Store sources within the workspace as project:// paths; retain external native paths.
+    [[nodiscard]] std::string                              SourceProvenancePath(std::string_view workspace, std::string_view source);
+    /// Resolve a stored project:// path against a workspace, or accept a legacy absolute path.
+    [[nodiscard]] bool                                     ResolveSourceProvenance(std::string_view workspace, std::string_view stored, std::string& native);
 
     // Validate before parsing a source or accessing VFS metadata; returns the mesh destination.
     [[nodiscard]] Core::VFS::VFSResult<Core::VFS::VFSPath> ValidateImportConfiguration(const ImportConfiguration& config);

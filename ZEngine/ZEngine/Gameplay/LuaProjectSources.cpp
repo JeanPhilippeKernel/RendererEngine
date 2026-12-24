@@ -169,6 +169,16 @@ namespace ZEngine::Gameplay
         return Text[static_cast<size_t>(Catalog.Manifest.Find(name) - Catalog.Manifest.Behaviors.data())];
     }
 
+    std::string_view LuaProjectSources::FindName(const uuids::uuid& manifest, std::string_view name) const noexcept
+    {
+        if (Catalog.BindingError(manifest, name))
+        {
+            return {};
+        }
+        const auto& path = Names[static_cast<size_t>(Catalog.Manifest.Find(name) - Catalog.Manifest.Behaviors.data())];
+        return {path.CStr(), path.Length()};
+    }
+
     struct LuaProjectVisit
     {
         VFS::VFSReadRootLease*      Root    = nullptr;
@@ -198,8 +208,9 @@ namespace ZEngine::Gameplay
                 auto& source = result.Text[i];
                 if (status != LuaProjectScriptStatus::Missing)
                 {
-                    status = LuaProjectScriptStatus::Ambiguous;
-                    source = {};
+                    status          = LuaProjectScriptStatus::Ambiguous;
+                    source          = {};
+                    result.Names[i] = {};
                     continue;
                 }
                 if (!result.Storage.m_memory)
@@ -221,8 +232,9 @@ namespace ZEngine::Gameplay
                 const std::string_view text = read ? std::string_view(data, size) : std::string_view{};
                 if (IsLuaSourceText(text))
                 {
-                    source = text;
-                    status = LuaProjectScriptStatus::Available;
+                    source          = text;
+                    result.Names[i] = entry.Path;
+                    status          = LuaProjectScriptStatus::Available;
                 }
                 else
                 {

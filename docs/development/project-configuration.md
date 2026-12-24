@@ -26,6 +26,12 @@ its component name or create one with **Create & Attach Lua Script**. You can
 also drag a script from `Assets/Gameplay` to the drop target in Details. Save
 the scene to persist the attachment and its per-Actor values.
 
+During editor Play, a single valid main scene camera supplies the game view. If
+none is available, Play keeps the editor camera and shows a fallback notice.
+This is an editor convenience: Zodiac does not yet provide Unreal-style player
+controllers, possessed pawns, or Player Start spawning. The standalone runtime
+still requires a valid main camera (or an explicitly selected camera).
+
 For a script written outside the editor, start the `.lua` file with a component
 declaration. The `name` is a stable ID; renaming the file does not change it.
 Plain Lua files without the header are not attachable components.

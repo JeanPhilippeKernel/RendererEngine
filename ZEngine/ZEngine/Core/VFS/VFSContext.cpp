@@ -764,11 +764,12 @@ namespace ZEngine::Core::VFS
                     {
                         m_registry->OnAssetModified(file_path);
                     }
-                    // Gameplay sources are read directly by the Lua catalog and cooker.
-                    // Keep invalidation and change notification, but do not enqueue a binary import.
+                    // Gameplay and scene sources are read directly by their
+                    // owners. Notify watchers, but only enqueue formats with
+                    // registered binary importers.
                     const auto extension       = file_path.Extension();
                     const bool gameplay_source = (extension.Equals(".lua") || extension.Equals(".zegameplay")) && file_path.ComponentCount() == 3 && file_path.ComponentAt(0).Equals("Assets") && file_path.ComponentAt(1).Equals("Gameplay");
-                    if (m_coordinator && !gameplay_source)
+                    if (m_coordinator && !gameplay_source && m_coordinator->SupportsImport(file_path))
                     {
                         m_coordinator->Enqueue(file_path, Importers::ImportPriority::Immediate);
                     }
