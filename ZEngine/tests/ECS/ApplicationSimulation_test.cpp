@@ -354,7 +354,7 @@ TEST_F(ApplicationSimulationTest, FailedWorldBehaviorDiscardsCommandsAndReleases
     static constexpr uint32_t  InitialBehaviorState = 41;
     uint32_t                   initial              = InitialBehaviorState;
     const RuntimeWorldBehavior behavior{
-        .Prepare = +[](void* context, Scene&, RuntimeBehaviorResources) noexcept -> void* { return new (std::nothrow) uint32_t{*static_cast<const uint32_t*>(context)}; },
+        .Prepare = +[](void* context, Scene&, ActorManager&, RuntimeBehaviorResources) noexcept -> void* { return new (std::nothrow) uint32_t{*static_cast<const uint32_t*>(context)}; },
         .Update =
             +[](void* state, Scene&, float, WorldCommands& commands) noexcept {
                 ++*static_cast<uint32_t*>(state);
@@ -396,7 +396,7 @@ TEST_F(ApplicationSimulationTest, FailedWorldBehaviorDiscardsCommandsAndReleases
 TEST_F(ApplicationSimulationTest, RejectedWorldBehaviorDoesNotBindTheCandidate)
 {
     const RuntimeWorldBehavior behavior{
-        .Prepare = +[](void*, Scene&, RuntimeBehaviorResources) noexcept -> void* { return nullptr; },
+        .Prepare = +[](void*, Scene&, ActorManager&, RuntimeBehaviorResources) noexcept -> void* { return nullptr; },
         .Update  = +[](void*, Scene&, float, WorldCommands&) noexcept { return true; },
         .Release = +[](void*) noexcept {},
     };
@@ -406,6 +406,86 @@ TEST_F(ApplicationSimulationTest, RejectedWorldBehaviorDoesNotBindTheCandidate)
     EXPECT_FALSE(Runtime->Commands().IsBounded());
     EXPECT_EQ(Context->Scene, &World);
     EXPECT_FALSE(Services.Release());
+}
+
+TEST_F(ApplicationSimulationTest, FrameCallbacksRunOnceWhilePlayingAndNotDuringPausedStep)
+{
+    struct Probe
+    {
+        uint32_t Frames         = 0;
+        uint32_t FixedSteps     = 0;
+        float    LastFrameDelta = 0.f;
+    } probe;
+    const RuntimeWorldBehavior behavior{
+        .Prepare = +[](void* context, Scene&, ActorManager&, RuntimeBehaviorResources) noexcept -> void* { return context; },
+        .Update =
+            +[](void* state, Scene&, float, WorldCommands&) noexcept {
+                ++static_cast<Probe*>(state)->FixedSteps;
+                return true;
+            },
+        .Release = +[](void*) noexcept {},
+        .Context = &probe,
+        .FrameUpdate =
+            +[](void* state, Scene&, float dt, WorldCommands&) noexcept {
+                auto& value = *static_cast<Probe*>(state);
+                ++value.Frames;
+                value.LastFrameDelta = dt;
+                return true;
+            },
+    };
+    ASSERT_TRUE(CreateRuntime());
+    ASSERT_TRUE(Context->RuntimeSystems.Seal({}, 0, behavior));
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, {}, 0));
+    ASSERT_TRUE(ActivateRuntime());
+    ASSERT_TRUE(Services.Frame(*Context, 0.012f));
+    EXPECT_EQ(probe.Frames, 1u);
+    EXPECT_FLOAT_EQ(probe.LastFrameDelta, 0.012f);
+
+    App.Enabled       = false;
+    App.StepRequested = true;
+    (void) Advance(0.f);
+    ASSERT_TRUE(Services.Frame(*Context, 0.02f));
+    EXPECT_EQ(probe.Frames, 1u);
+    EXPECT_EQ(probe.FixedSteps, 1u);
+    EXPECT_EQ(App.CompletedSteps, 1u);
+
+    App.Enabled = true;
+    ASSERT_TRUE(Services.Frame(*Context, 0.02f));
+    EXPECT_EQ(probe.Frames, 2u);
+}
+
+TEST_F(ApplicationSimulationTest, BehaviorMaintenanceRunsOnlyBetweenSteps)
+{
+    struct Probe
+    {
+        RuntimeWorldServices* Services        = nullptr;
+        uint32_t              Calls           = 0;
+        bool                  ReleaseRejected = false;
+    } probe{.Services = &Services};
+    const RuntimeWorldBehavior behavior{
+        .Prepare = +[](void* context, Scene&, ActorManager&, RuntimeBehaviorResources) noexcept -> void* { return context; },
+        .Update  = +[](void*, Scene&, float, WorldCommands&) noexcept { return true; },
+        .Release = +[](void*) noexcept {},
+        .Context = &probe,
+        .Maintain =
+            +[](void* state, Scene&, void*) noexcept {
+                auto& value = *static_cast<Probe*>(state);
+                ++value.Calls;
+                value.ReleaseRejected = !value.Services->Release();
+            },
+    };
+    ASSERT_TRUE(CreateRuntime());
+    ASSERT_TRUE(Context->RuntimeSystems.Seal({}, 0, behavior));
+    ASSERT_TRUE(Services.Prepare(*Context, *Runtime, Context->ScenePublication.Generation() + 1, {}, 0));
+    EXPECT_FALSE(Services.Maintain(*Context, nullptr));
+    ASSERT_TRUE(ActivateRuntime());
+    Context->SimulationInProgress = true;
+    EXPECT_FALSE(Services.Maintain(*Context, nullptr));
+    Context->SimulationInProgress = false;
+    EXPECT_TRUE(Services.Maintain(*Context, nullptr));
+    EXPECT_EQ(probe.Calls, 1u);
+    EXPECT_TRUE(probe.ReleaseRejected);
+    EXPECT_EQ(App.CompletedSteps, 0u);
 }
 
 TEST_F(ApplicationSimulationTest, RuntimeServiceRejectsInvalidPreparationWithoutRunningCallbacks)

@@ -131,7 +131,7 @@ TEST(GameplayScheduleTest, MalformedSchedulesNeverPublishAPartialCatalog)
     EXPECT_EQ(InstallFixedSchedule(catalog, invalid_system, 0), ScheduleInstallResult::InvalidSystem);
     EXPECT_EQ(InstallFixedSchedule(catalog, invalid_phase, 0), ScheduleInstallResult::InvalidPhase);
     EXPECT_EQ(InstallFixedSchedule(catalog, {}, WorldCommands::DEFAULT_COMMAND_CAPACITY + 1), ScheduleInstallResult::InvalidCommandCapacity);
-    EXPECT_EQ(InstallFixedSchedule(catalog, {}, 0, {.Prepare = +[](void*, Scene&, ZEngine::ECS::RuntimeBehaviorResources) noexcept -> void* { return nullptr; }}), ScheduleInstallResult::InvalidWorldBehavior);
+    EXPECT_EQ(InstallFixedSchedule(catalog, {}, 0, {.Prepare = +[](void*, Scene&, ZEngine::ECS::ActorManager&, ZEngine::ECS::RuntimeBehaviorResources) noexcept -> void* { return nullptr; }}), ScheduleInstallResult::InvalidWorldBehavior);
     EXPECT_FALSE(catalog.Sealed());
     ASSERT_EQ(InstallFixedSchedule(catalog, {}, 0), ScheduleInstallResult::Installed);
     EXPECT_TRUE(catalog.Matches({}, 0));

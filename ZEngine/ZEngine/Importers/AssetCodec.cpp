@@ -2,8 +2,11 @@
 #include <ZEngine/Core/Containers/UnorderedHashMap.h>
 #include <ZEngine/Core/VFS/IVFSFile.h>
 #include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
+#include <ZEngine/Core/VFS/VFSRelativePath.h>
+#include <ZEngine/Helpers/Filesystem.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Helpers/SerializerCommonHelper.h>
+#include <ZEngine/Helpers/UTF8.h>
 #include <ZEngine/Importers/AssetCodec.h>
 #include <ZEngine/Importers/MaterialAssetDocument.h>
 #include <ZEngine/Logging/LoggerDefinition.h>
@@ -33,6 +36,87 @@ using ZEngine::Core::VFS::VFSResult;
 
 namespace ZEngine::Importers::AssetCodec
 {
+    static constexpr std::string_view ProjectSourcePrefix = Core::VFS::VFS_PROJECT_SOURCE_PREFIX;
+
+    static std::string                PathUTF8(const std::filesystem::path& path)
+    {
+        const auto text = path.generic_u8string();
+        return {text.begin(), text.end()};
+    }
+
+    std::string SourceProvenancePath(std::string_view workspace, std::string_view source)
+    {
+        std::error_code error;
+        const auto      root_input   = Helpers::PathFromUTF8(workspace);
+        const auto      source_input = Helpers::PathFromUTF8(source);
+        if (!root_input.is_absolute() || !source_input.is_absolute())
+        {
+            return std::string(source);
+        }
+        const auto root = std::filesystem::weakly_canonical(root_input, error);
+        if (error)
+        {
+            return std::string(source);
+        }
+        const auto resolved = std::filesystem::weakly_canonical(source_input, error);
+        if (error)
+        {
+            return std::string(source);
+        }
+        const auto relative = PathUTF8(resolved.lexically_relative(root));
+        if (Core::VFS::VFSRelativePath::Validate(relative.data(), relative.size()).Failed())
+        {
+            return std::string(source);
+        }
+        return std::string(ProjectSourcePrefix) + relative;
+    }
+
+    bool ResolveSourceProvenance(std::string_view workspace, std::string_view stored, std::string& native)
+    {
+        if (stored.empty() || !Helpers::IsValidUTF8(stored.data(), stored.size(), false))
+        {
+            return false;
+        }
+        if (!stored.starts_with(ProjectSourcePrefix))
+        {
+            const auto path = Helpers::PathFromUTF8(stored);
+            if (!path.is_absolute())
+            {
+                return false;
+            }
+            native = std::string(stored);
+            return true;
+        }
+        const auto relative = stored.substr(ProjectSourcePrefix.size());
+        if (Core::VFS::VFSRelativePath::Validate(relative.data(), relative.size()).Failed())
+        {
+            return false;
+        }
+        const auto root_input = Helpers::PathFromUTF8(workspace);
+        if (!root_input.is_absolute())
+        {
+            return false;
+        }
+        std::error_code error;
+        const auto      root = std::filesystem::weakly_canonical(root_input, error);
+        if (error)
+        {
+            return false;
+        }
+        const auto resolved = std::filesystem::weakly_canonical(root / Helpers::PathFromUTF8(relative), error);
+        if (error)
+        {
+            return false;
+        }
+        const auto contained = PathUTF8(resolved.lexically_relative(root));
+        if (Core::VFS::VFSRelativePath::Validate(contained.data(), contained.size()).Failed())
+        {
+            return false;
+        }
+        native = PathUTF8(resolved);
+        return true;
+    }
+
     namespace
     {
         VFSResult<void> MaterializeMaterialDocument(Core::Memory::ArenaAllocator* arena, const MaterialAssetDocument& document, AssetMaterial& material)

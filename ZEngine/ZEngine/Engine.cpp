@@ -628,6 +628,11 @@ namespace ZEngine
             g_engine_ctx->App->OnSimulationInput(*g_engine_ctx);
             const float alpha = AdvanceSimulation(*g_engine_ctx, accumulator, raw_dt);
 
+            if (g_engine_ctx->RuntimeServices && g_engine_ctx->App->ShouldSimulate())
+            {
+                (void) g_engine_ctx->RuntimeServices->Frame(*g_engine_ctx, raw_dt);
+            }
+
             // Import coordinator (up to JOBS_PER_TICK jobs per frame)
             {
                 ZENGINE_PROFILE_SCOPE("SceneLoad.Main.ImportTick");

@@ -89,9 +89,10 @@ namespace Tetragrama
         size_t                                                                                             Count   = 0;
     };
 
-    [[nodiscard]] LuaComponentSources DiscoverLuaComponents(const std::filesystem::path& workspace) noexcept;
+    /// Discover Lua script assets in the mounted project through the VFS.
+    [[nodiscard]] LuaComponentSources DiscoverLuaComponents(ZEngine::Core::VFS::IVFSContext& vfs) noexcept;
 
-    // Edits the conventional catalog under the workspace mounted at /. A null
-    // message indicates success. Never executes Lua or edits a scene attachment.
-    [[nodiscard]] cstring             ApplyLuaAuthoringEdit(ZEngine::Core::VFS::IVFSContext&, const std::filesystem::path& workspace, const LuaAuthoringEdit&) noexcept;
+    /// Edit the conventional catalog under the project mounted at /.
+    /// Returns a null message on success; never executes Lua or edits a scene attachment.
+    [[nodiscard]] cstring             ApplyLuaAuthoringEdit(ZEngine::Core::VFS::IVFSContext&, const LuaAuthoringEdit&) noexcept;
 } // namespace Tetragrama

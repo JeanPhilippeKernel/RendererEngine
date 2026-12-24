@@ -127,6 +127,17 @@ namespace ZEngine::Core::VFS
         {
             return true;
         }
+        /// A read-only revision of deferred delivery; false means the lease or
+        /// its event history is no longer reliable. This does not drain events.
+        [[nodiscard]] virtual bool WatchDeferralRevision(uint64_t, uint64_t*) const noexcept
+        {
+            return false;
+        }
+        /// True only while the lease has reliable native watcher coverage.
+        [[nodiscard]] virtual bool WatchDeferralHasCoverage(uint64_t) const noexcept
+        {
+            return false;
+        }
         // Recovery observation defers delivered events while a known loss is
         // being reconciled. It does not fence native or debounced event queues.
         [[nodiscard]] virtual bool TryBeginWatchRecoveryObservation(uint64_t*) noexcept
@@ -193,6 +204,16 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] bool Overflowed() const noexcept
         {
             return !m_context || (m_recovery ? m_context->WatchRecoveryObservationOverflowed(m_id) : m_context->WatchDeferralOverflowed(m_id));
+        }
+        /// Read the deferred event revision without consuming queued events.
+        [[nodiscard]] bool Revision(uint64_t* revision) const noexcept
+        {
+            return m_context && !m_recovery && m_context->WatchDeferralRevision(m_id, revision);
+        }
+        /// Check whether this deferral still has reliable watcher coverage.
+        [[nodiscard]] bool HasCoverage() const noexcept
+        {
+            return m_context && !m_recovery && m_context->WatchDeferralHasCoverage(m_id);
         }
         [[nodiscard]] bool TryAcquireRecovery(IVFSContext* context) noexcept
         {

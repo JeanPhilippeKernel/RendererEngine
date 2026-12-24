@@ -140,9 +140,9 @@ def main():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["version"] = 3
         manifest["behaviors"] = {name: {"script": uuid} for name, uuid in manifest["behaviors"].items()}
-        manifest["behaviors"]["sample.move"]["entity_refs"] = ["player"]
+        manifest["behaviors"]["sample.move"]["actor_refs"] = ["player"]
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        rejected_cook(args.cooker, unassigned, env, args.timeout, "sample.move.player: assign an entity from the Outliner")
+        rejected_cook(args.cooker, unassigned, env, args.timeout, "sample.move.player: assign an Actor from the Outliner")
         missing = root / "missing-source"
         missing_source = install_gameplay(missing / "assets")
         (missing_source / "drift.lua").unlink()
@@ -199,7 +199,8 @@ def main():
         runtime_delta = movement(runtime_console, "standalone")[0]
         if not all(math.isclose(delta, 0.05, rel_tol=0, abs_tol=1e-5) for delta in [*editor_delta, runtime_delta]):
             raise RuntimeError(f"fixed-step displacement differed: editor={editor_delta}, standalone={runtime_delta}")
-        if (editor_console.count("Lua movement: instruction limit exceeded") != 1 or
+        editor_logs = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in evidence.glob("*.log"))
+        if (len(re.findall(r"\[Script sample\.drift #\d+\] instruction limit exceeded", editor_logs)) != 1 or
                 editor_console.count("gameplay parity: editor Lua fault paused without movement") != 1):
             raise RuntimeError("editor did not report and pause the injected Lua instruction-limit failure")
         print("Lua gameplay parity: editor and source-independent standalone both applied the 0.05-unit player step and the 2-unit drift step.")

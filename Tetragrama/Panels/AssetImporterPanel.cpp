@@ -213,12 +213,12 @@ namespace Tetragrama::Panels
         ZUIEndColumn(ctx);
         if (source_signal.Flags & ZUI_SignalClicked)
         {
-            BrowseFile();
+            BrowseFile(ctx);
         }
         const auto browse = PrimaryButton(ctx, "##imp_browse", "Import File", ZFill());
         if (browse.Flags & ZUI_SignalClicked)
         {
-            BrowseFile();
+            BrowseFile(ctx);
         }
         ZUIEndColumn(ctx);
         ZUISpacer(ctx, Metrics::Space12);
@@ -551,15 +551,17 @@ namespace Tetragrama::Panels
         return true;
     }
 
-    void AssetImporterPanel::BrowseFile()
+    void AssetImporterPanel::BrowseFile(ZUIContext* context)
     {
-        if (m_closed || m_browse_pending || m_state.value.load(std::memory_order_acquire) != ImporterState::Idle || !m_layer || !m_layer->CurrentApp || !m_layer->CurrentApp->CurrentWindow)
+        auto* app    = m_layer ? reinterpret_cast<EditorPtr>(m_layer->CurrentApp) : nullptr;
+        auto* window = app ? app->WindowForUIContext(context) : nullptr;
+        if (m_closed || m_browse_pending || m_state.value.load(std::memory_order_acquire) != ImporterState::Idle || !window)
         {
             return;
         }
         m_browse_pending           = true;
         std::string_view filters[] = {".glb", ".gltf", ".fbx", ".obj"};
-        m_file_picker              = m_layer->CurrentApp->CurrentWindow->OpenFileDialogAsync(filters, {}, "Select a 3D asset file");
+        m_file_picker              = window->OpenFileDialogAsync(filters, {}, "Select a 3D asset file");
         if (!m_file_picker.valid())
         {
             m_browse_pending = false;
@@ -1067,10 +1069,11 @@ namespace Tetragrama::Panels
                 OnImportError(&task, fmt::format("Failed to hash '{}' (VFS error {})", output.Path, static_cast<uint32_t>(hash.Error())));
                 return false;
             }
-            MetaFileData meta = previous.Succeeded() ? previous.Value() : MetaFileData{};
-            meta.AssetUUID    = identity.Value();
-            meta.SourceHash   = hash.Value();
-            if (secure_strcpy(meta.SourcePath, sizeof(meta.SourcePath), task.SourcePath) != MEMORY_OP_SUCCESS || secure_strcpy(meta.ArtifactPath, sizeof(meta.ArtifactPath), path.Value().CStr()) != MEMORY_OP_SUCCESS || secure_strcpy(meta.ImporterName, sizeof(meta.ImporterName), importer_name) != MEMORY_OP_SUCCESS)
+            MetaFileData meta      = previous.Succeeded() ? previous.Value() : MetaFileData{};
+            meta.AssetUUID         = identity.Value();
+            meta.SourceHash        = hash.Value();
+            const auto source_path = AssetCodec::SourceProvenancePath(task.Configuration.OutputWorkingSpacePath.empty() ? "" : task.Configuration.OutputWorkingSpacePath.c_str(), task.SourcePath);
+            if (secure_strcpy(meta.SourcePath, sizeof(meta.SourcePath), source_path.c_str()) != MEMORY_OP_SUCCESS || secure_strcpy(meta.ArtifactPath, sizeof(meta.ArtifactPath), path.Value().CStr()) != MEMORY_OP_SUCCESS || secure_strcpy(meta.ImporterName, sizeof(meta.ImporterName), importer_name) != MEMORY_OP_SUCCESS)
             {
                 OnImportError(&task, "Import metadata exceeds its storage capacity.");
                 return false;

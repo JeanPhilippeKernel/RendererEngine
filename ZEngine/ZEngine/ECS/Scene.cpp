@@ -1,3 +1,4 @@
+#include <ZEngine/ECS/ActorManager.h>
 #include <ZEngine/ECS/Components/ParentComponent.h>
 #include <ZEngine/ECS/Components/TransformComponent.h>
 #include <ZEngine/ECS/Reflection/ComponentReflectionRegistry.h>
@@ -43,6 +44,16 @@ namespace ZEngine::ECS
         if (!IsAlive(id))
         {
             return;
+        }
+
+        // Actor lifecycle owns the entity's retirement even when destruction
+        // originates from an ECS command or a direct Scene operation.
+        for (auto* manager = m_actor_managers; manager; manager = manager->m_next_scene_manager)
+        {
+            if (!manager->RetireEntity(id) || !IsAlive(id))
+            {
+                return;
+            }
         }
 
         // Remove all components for this entity across every registered storage

@@ -1,8 +1,10 @@
 # ZEngine — Game / Runtime Boundary
 
-**Status:** Design. The current repository builds one engine library, the
-Tetragrama editor library, and the Obelisk executable; it does not yet expose
-the proposed isolated game-DLL/plugin boundary.
+**Status:** Historical boundary proposal. The repository now also has an
+editor-free runtime target and an opt-in Lua gameplay prototype for editor Play
+and cooked standalone execution. It does not expose the proposed isolated
+game-DLL/plugin ABI. See the [script host and reload proposal](gameplay-script-host-and-reload.md) for current scripting work. The target
+boundary and migration notes below need review against the current codebase.
 
 ## Current boundary
 

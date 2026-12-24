@@ -15,12 +15,17 @@ namespace Tetragrama::Panels
         ConsolePanel();
         ~ConsolePanel();
 
+        // Fits a bounded Lua diagnostic, its full source name and Console context.
+        static constexpr size_t LogEntryTextCapacity = 1024;
+        static constexpr size_t ColorChannelCount    = 4;
+        static constexpr float  DefaultLogColor      = 0.9f;
+
         /// @brief Single log entry stored in the ring buffer.
         struct LogEntry
         {
-            char    Text[256] = {};
-            float   Color[4]  = {0.9f, 0.9f, 0.9f, 1.f};
-            uint8_t Level     = 0;
+            char    Text[LogEntryTextCapacity] = {};
+            float   Color[ColorChannelCount]   = {DefaultLogColor, DefaultLogColor, DefaultLogColor, 1.f};
+            uint8_t Level                      = 0;
         };
 
         // kLevels[0] = "All" (show everything); kLevels[1..5] map to LogLevel 0..4.
@@ -52,6 +57,9 @@ namespace Tetragrama::Panels
         /// @param e Entry to test.
         /// @returns True when the entry should be visible.
         bool                         PassesFilter(const LogEntry& e) const;
+
+        /// Subscribe while the panel manager is initialized, even if the tab is hidden.
+        void                         Subscribe();
 
         /// @brief Builds the console toolbar and scrollable log list for this frame.
         /// @param ctx ZUI context for the current frame.

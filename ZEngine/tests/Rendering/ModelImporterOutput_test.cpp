@@ -5,6 +5,7 @@
 #include <ZEngine/Importers/AssimpImporter.h>
 #include <ZEngine/Importers/FbxImporter.h>
 #include <ZEngine/Importers/GltfImporter.h>
+#include <ZEngine/Importers/MaterialAssetDocument.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -29,6 +30,13 @@ using ZEngine::Core::Memory::ArenaAllocator;
 
 namespace
 {
+    constexpr size_t TrianglePositionBytes  = 36;
+    constexpr int    GltfFloatComponentType = 5126;
+    constexpr int    TriangleVertexCount    = 3;
+    constexpr size_t FirstVertexV           = 7;
+    constexpr size_t SecondVertexV          = 15;
+    constexpr size_t ThirdVertexV           = 23;
+
     enum class FailurePoint
     {
         None,
@@ -343,6 +351,36 @@ protected:
         return filename;
     }
 
+    std::string WriteGltfWithUVs()
+    {
+        const auto                 filename = WriteGltf();
+        const std::array<float, 6> uv       = {0.f, 0.1f, 0.5f, 0.3f, 1.f, 0.6f};
+        {
+            std::ofstream file(TempDirectory / "triangle.bin", std::ios::binary | std::ios::app);
+            file.write(reinterpret_cast<const char*>(uv.data()), sizeof(uv));
+        }
+        nlohmann::json document;
+        {
+            std::ifstream file(filename);
+            file >> document;
+        }
+        document["buffers"][0]["byteLength"] = TrianglePositionBytes + sizeof(uv);
+        document["bufferViews"].push_back({
+            {    "buffer",                     0},
+            {"byteOffset", TrianglePositionBytes},
+            {"byteLength",            sizeof(uv)}
+        });
+        document["accessors"].push_back({
+            {   "bufferView",                      1},
+            {"componentType", GltfFloatComponentType},
+            {        "count",    TriangleVertexCount},
+            {         "type",                 "VEC2"}
+        });
+        document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = 1;
+        std::ofstream(filename) << document.dump();
+        return filename;
+    }
+
     void ChangeTriangleVertices()
     {
         const std::array<float, 9> vertices = {0.25f, 0, 0, 1, 0, 0, 0, 1, 0};
@@ -552,7 +590,8 @@ TEST_F(ModelImporterOutputTest, RuntimeSourcePathResolvesGeneratedInput)
 
 TEST_F(ModelImporterOutputTest, InvalidGltfNodeGraphsFailInEditorAndRuntimeWithoutPublication)
 {
-    for (int scenario = 0; scenario < 8; ++scenario)
+    constexpr int RootAlsoChildScenario = 8;
+    for (int scenario = 0; scenario <= RootAlsoChildScenario; ++scenario)
     {
         SCOPED_TRACE(scenario);
         Callbacks               = {};
@@ -593,11 +632,20 @@ TEST_F(ModelImporterOutputTest, InvalidGltfNodeGraphsFailInEditorAndRuntimeWitho
             case 7:
                 document["scenes"][0]["nodes"] = {0, 0};
                 break;
+            case RootAlsoChildScenario:
+                document["nodes"][0]["children"] = {1};
+                document["nodes"].push_back(nlohmann::json::object());
+                document["scenes"][0]["nodes"] = {0, 1};
+                break;
         }
         std::ofstream(filename) << document.dump();
         ImportGltf(filename);
         EXPECT_EQ(Callbacks.Completed, 0);
         EXPECT_EQ(Callbacks.Failed, 1);
+        if (scenario == RootAlsoChildScenario)
+        {
+            EXPECT_EQ(Callbacks.Error, "glTF scene root is also a child of another node");
+        }
         EXPECT_FALSE(Exists("/meshes/triangle.zemesh"));
         EXPECT_EQ(Importer.Import(Context, Path(filename.c_str()), {}).Error(), VFSError::Corrupted);
         EXPECT_EQ(Importer.Arena.m_current_offset, Importer.Arena.m_initial_current_offset);
@@ -843,6 +891,37 @@ TEST_F(ModelImporterOutputTest, MeshOnlyGltfArtifactRoundTrips)
     EXPECT_EQ(mesh.SubMeshes[0].VertexCount, 3u);
     EXPECT_EQ(mesh.SubMeshes[0].IndexCount, 3u);
     EXPECT_TRUE(hierarchy.MaterialNames.empty());
+}
+
+TEST_F(ModelImporterOutputTest, GltfUVsMatchBottomUpTextureUploadsByDefault)
+{
+    ImportGltf(WriteGltfWithUVs());
+    ASSERT_EQ(Callbacks.Completed, 1) << Callbacks.Error;
+    AssetMesh          mesh;
+    AssetNodeHierarchy hierarchy;
+    ReadCookedMesh(mesh, hierarchy);
+    ASSERT_EQ(mesh.Vertices.size(), 24u);
+    std::array v = {mesh.Vertices[FirstVertexV], mesh.Vertices[SecondVertexV], mesh.Vertices[ThirdVertexV]};
+    std::sort(v.begin(), v.end());
+    EXPECT_NEAR(v[0], 0.4f, 1e-6f);
+    EXPECT_NEAR(v[1], 0.7f, 1e-6f);
+    EXPECT_NEAR(v[2], 0.9f, 1e-6f);
+}
+
+TEST_F(ModelImporterOutputTest, GltfOptionalFlipInvertsNormalizedUVs)
+{
+    Config.Options.FlipUVs = true;
+    ImportGltf(WriteGltfWithUVs());
+    ASSERT_EQ(Callbacks.Completed, 1) << Callbacks.Error;
+    AssetMesh          mesh;
+    AssetNodeHierarchy hierarchy;
+    ReadCookedMesh(mesh, hierarchy);
+    ASSERT_EQ(mesh.Vertices.size(), 24u);
+    std::array v = {mesh.Vertices[FirstVertexV], mesh.Vertices[SecondVertexV], mesh.Vertices[ThirdVertexV]};
+    std::sort(v.begin(), v.end());
+    EXPECT_NEAR(v[0], 0.1f, 1e-6f);
+    EXPECT_NEAR(v[1], 0.3f, 1e-6f);
+    EXPECT_NEAR(v[2], 0.6f, 1e-6f);
 }
 
 TEST_F(ModelImporterOutputTest, MultiNodeGltfRuntimeBoxUsesTheSameFlattenedVertexSpaceAsDraws)
@@ -2090,11 +2169,54 @@ TEST_P(ModelImporterWriteFailureTest, TextureFailureStopsImportAndPreservesExist
 
 INSTANTIATE_TEST_SUITE_P(VFSStages, ModelImporterWriteFailureTest, ::testing::Values(FailurePoint::CreateDir, FailurePoint::Open, FailurePoint::Write, FailurePoint::ShortWrite, FailurePoint::Flush, FailurePoint::Close, FailurePoint::Rename));
 
+TEST_F(ModelImporterOutputTest, LongGltfSourceKeepsReadableMaterialProvenance)
+{
+    const auto       original       = WriteGltf(1);
+    const auto       parent         = std::filesystem::canonical(TempDirectory);
+    constexpr char   Filename[]     = "triangle.gltf";
+    constexpr size_t SeparatorCount = 2;
+    const auto       parent_path    = parent.generic_string();
+    ASSERT_LT(parent_path.size() + sizeof(Filename) + SeparatorCount, VFS_MAX_PATH);
+    const size_t folder_length = VFS_MAX_PATH - 1 - parent_path.size() - SeparatorCount - (sizeof(Filename) - 1);
+    const auto   folder        = parent / std::string(folder_length, 'd');
+    ASSERT_TRUE(std::filesystem::create_directory(folder));
+    std::filesystem::copy_file(original, folder / Filename);
+    std::filesystem::copy_file(TempDirectory / "triangle.bin", folder / "triangle.bin");
+    const auto native = (folder / Filename).generic_string();
+    ASSERT_EQ(native.size(), VFS_MAX_PATH - 1);
+    const auto root = parent.root_path().generic_string();
+    Config.OutputWorkingSpacePath.init(&Arena, root.c_str());
+    Config.Options.ImportMaterials = true;
+    ImportGltf(native);
+    ASSERT_EQ(Callbacks.Completed, 1) << Callbacks.Error;
+    size_t materials = 0;
+    for (const auto& output : Callbacks.Outputs)
+    {
+        if (output.Type != AssetFileType::MATERIAL)
+        {
+            continue;
+        }
+        const auto            bytes    = ReadFile(output.Path.c_str());
+        MaterialAssetDocument material = {};
+        ASSERT_TRUE(ReadMaterialAssetDocument({bytes.data(), bytes.size()}, &material).Succeeded());
+        ASSERT_TRUE(material.HasSource);
+        const auto expected = SourceProvenancePath(root, native);
+        EXPECT_GE(expected.size(), VFS_MAX_PATH);
+        EXPECT_STREQ(material.Source.Path, expected.c_str());
+        std::string resolved;
+        ASSERT_TRUE(ResolveSourceProvenance(root, expected, resolved));
+        EXPECT_EQ(resolved, native);
+        ++materials;
+    }
+    EXPECT_EQ(materials, 1u);
+}
+
 TEST_F(ModelImporterOutputTest, GltfAlphaModesCutoffAndBaseOpacitySurviveCookingAndRuntimeLoading)
 {
     using ZEngine::Rendering::Materials::AlphaMode;
     Config.Options.ImportMaterials = true;
-    const auto     filename        = WriteGltf(4);
+    Config.OutputWorkingSpacePath.init(&Arena, TempDirectory.string().c_str());
+    const auto     filename = WriteGltf(4);
     nlohmann::json document{};
     {
         std::ifstream input(filename);
@@ -2128,7 +2250,7 @@ TEST_F(ModelImporterOutputTest, GltfAlphaModesCutoffAndBaseOpacitySurviveCooking
         ASSERT_LT(count, 4u);
         EXPECT_EQ(json["material_version"], MATERIAL_FILE_VERSION);
         EXPECT_EQ(json["source_material"]["importer"], "GltfImporter");
-        EXPECT_EQ(json["source_material"]["path"], filename);
+        EXPECT_EQ(json["source_material"]["path"], SourceProvenancePath(TempDirectory.string(), filename));
         EXPECT_EQ(json["source_material"]["index"], count);
         EXPECT_EQ(json["alpha_mode"], modes[count]);
         EXPECT_FLOAT_EQ(json["alpha_cutoff"].get<float>(), cutoffs[count]);
@@ -2191,4 +2313,35 @@ TEST_F(ModelImporterOutputTest, GltfDefaultAlphaModeIsOpaqueNotInferredFromBaseO
             EXPECT_EQ(json["alpha_mode"], "OPAQUE");
             EXPECT_EQ(json["albedo_color"][3], 0);
         }
+}
+
+TEST(SourceProvenanceTest, ResolvesMovedProjectAndRejectsEscapes)
+{
+    const auto root    = std::filesystem::temp_directory_path() / ("source-provenance-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto project = root / "original";
+    const auto moved   = root / "moved";
+    ASSERT_TRUE(std::filesystem::create_directories(project / "SourceAssets"));
+    std::ofstream(project / "SourceAssets" / "tree.glb") << "source";
+    const auto original = (project / "SourceAssets" / "tree.glb").string();
+    const auto stored   = SourceProvenancePath(project.string(), original);
+    EXPECT_EQ(stored, "project://SourceAssets/tree.glb");
+    std::filesystem::rename(project, moved);
+    std::string resolved = "unchanged";
+    ASSERT_TRUE(ResolveSourceProvenance(moved.string(), stored, resolved));
+    EXPECT_EQ(std::filesystem::path(resolved), std::filesystem::weakly_canonical(moved / "SourceAssets" / "tree.glb"));
+    EXPECT_FALSE(ResolveSourceProvenance(moved.string(), "project://../outside.glb", resolved));
+    EXPECT_FALSE(ResolveSourceProvenance(moved.string(), "project:///outside.glb", resolved));
+    EXPECT_FALSE(ResolveSourceProvenance(moved.string(), "relative.glb", resolved));
+    EXPECT_FALSE(ResolveSourceProvenance(moved.string(), std::string_view("/bad\0name", 9), resolved));
+    const auto external = (root / "outside.glb").string();
+    EXPECT_EQ(SourceProvenancePath(moved.string(), external), external);
+    EXPECT_TRUE(ResolveSourceProvenance(moved.string(), external, resolved));
+    EXPECT_EQ(resolved, external);
+    std::error_code error;
+    std::filesystem::create_directory_symlink(root, moved / "escape", error);
+    if (!error)
+    {
+        EXPECT_FALSE(ResolveSourceProvenance(moved.string(), "project://escape/outside.glb", resolved));
+    }
+    std::filesystem::remove_all(root);
 }

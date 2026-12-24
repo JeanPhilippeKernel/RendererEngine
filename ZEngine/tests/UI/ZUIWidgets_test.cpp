@@ -187,6 +187,56 @@ TEST_F(ZUIBehaviorTest, NativeTextReplacementUsesUtf8OffsetsAndOneUndoEntry)
     EXPECT_STREQ(text, "bé日z");
 }
 
+TEST_F(ZUIBehaviorTest, SingleLineTextIgnoresControlCharactersWithoutSwallowingBackspace)
+{
+    constexpr char   field[]            = "filter";
+    constexpr size_t TextCapacity       = 32;
+    const auto       key                = ZUIHashStr(field, sizeof(field) - 1);
+    char             text[TextCapacity] = "test";
+    ctx.FocusKey                        = key;
+    auto* state                         = ZUIStateGetOrInsert(&ctx.StateStore, key);
+    ASSERT_NE(state, nullptr);
+    state->UserData    = static_cast<float>(sizeof("test") - 1);
+    state->SelectStart = -1;
+
+    ZUIFeedText(&ctx, "\x7f");
+    ctx.BackspacePressed = true;
+    Begin();
+    EXPECT_TRUE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "tes");
+
+    ZUIFeedText(&ctx, "\ré\nx");
+    Begin();
+    EXPECT_TRUE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "teséx");
+}
+
+TEST_F(ZUIBehaviorTest, ControlOnlyTextDoesNotDeleteSelectionAndReplacementWorksAtCapacity)
+{
+    constexpr char field[] = "filter";
+    const auto     key     = ZUIHashStr(field, sizeof(field) - 1);
+    char           text[]  = "test";
+    ctx.FocusKey           = key;
+    auto* state            = ZUIStateGetOrInsert(&ctx.StateStore, key);
+    ASSERT_NE(state, nullptr);
+    state->UserData              = static_cast<float>(sizeof(text) - 1);
+    constexpr int SelectionStart = 2;
+    state->SelectStart           = SelectionStart;
+    ZUIFeedText(&ctx, "\r\n");
+    Begin();
+    EXPECT_FALSE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "test");
+
+    ZUIFeedText(&ctx, "X");
+    Begin();
+    EXPECT_TRUE(ZUITextField(&ctx, field, text, sizeof(text), 100.f));
+    End();
+    EXPECT_STREQ(text, "teX");
+}
+
 TEST_F(ZUIBehaviorTest, NumericInputWithTheSameKeyKeepsADraftPerWindow)
 {
     ZEngine::Core::Memory::MemoryManager other_memory = {};

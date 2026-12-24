@@ -1212,7 +1212,7 @@ int main(int argc, char** argv)
     configuration.OutputDirectory                       = evidence.string();
     ZEngine::Logging::Logger::Initialize(&logging, configuration);
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
-    MovementFixture::AuthoringManifestPath = std::filesystem::absolute(project).parent_path() / "Assets" / "Gameplay" / "gameplay.zegameplay";
+    MovementFixture::AuthoringManifestPath = ZEngine::Core::VFS::VFSPath::Parse(ZEngine::Gameplay::DefaultLuaManifestPath).Value();
     if (author)
     {
         auto* editor                = ZPushStructCtor<LuaAuthoringEditor>(&memory.BootstrapArena);

@@ -43,6 +43,19 @@ namespace ZEngine::Core::VFS
         EXPECT_FALSE(output.Has(MetaFileField::None));
     }
 
+    TEST(MetaFileStrictReaderTest, MaximumProjectSourceReferenceIsPreserved)
+    {
+        const std::string source = std::string(VFS_PROJECT_SOURCE_PREFIX) + std::string(VFS_MAX_PATH - 1, 'a');
+        ASSERT_LT(source.size(), META_SOURCE_PATH_CAPACITY);
+        const auto         json   = std::string("{\"uuid\":\"") + Identity + "\",\"importer\":\"Mesh\",\"settings\":[],\"source_path\":\"" + source + "\"}";
+        StrictMetaFileData output = {};
+        ASSERT_TRUE(ParseMeta(json.c_str(), &output).Succeeded());
+        EXPECT_STREQ(output.Data.SourcePath, source.c_str());
+        const auto oversized_source = std::string(META_SOURCE_PATH_CAPACITY, 'a');
+        const auto oversized        = std::string("{\"uuid\":\"") + Identity + "\",\"importer\":\"Mesh\",\"settings\":[],\"source_path\":\"" + oversized_source + "\"}";
+        ExpectBadMeta(oversized.c_str(), VFSError::SizeLimitExceeded);
+    }
+
     TEST(MetaFileStrictReaderTest, UnicodeProvenanceAndExactIntegerBoundariesAreOwned)
     {
         constexpr cstring  source = R"({"uuid":"11111111-1111-4111-8111-111111111111","importer":"Env\u00e9","settings":[{"key":"exposure","value":"1.0"}],"source_path":"C:\\assets\\\uD834\uDD1E.hdr","source_hash":18446744073709551615,"import_time_ns":-9223372036854775808,"artifact_path":"cache/artifact.zenvmap"})";
@@ -173,15 +186,23 @@ namespace ZEngine::Core::VFS
         StrictMetaFileData output = {};
         ASSERT_TRUE(ParseMeta(text, &output).Succeeded());
         EXPECT_EQ(Helpers::secure_strlen(output.Data.ImporterName), 63u);
-        constexpr cstring fields[] = {"source_path", "artifact_path"};
-        for (cstring field : fields)
+        struct FieldLimit
         {
-            char path[257] = {};
-            ASSERT_EQ(Helpers::secure_memset(path, 'x', 256, sizeof(path)), Helpers::MEMORY_OP_SUCCESS);
-            ASSERT_GT(std::snprintf(text, sizeof(text), R"({"uuid":"%s","importer":"Mesh","settings":[],"%s":"%s"})", Identity, field, path), 0);
+            cstring Name;
+            size_t  Capacity;
+        };
+        constexpr FieldLimit fields[] = {
+            {  "source_path", META_SOURCE_PATH_CAPACITY},
+            {"artifact_path",              VFS_MAX_PATH}
+        };
+        for (const auto& field : fields)
+        {
+            char path[META_SOURCE_PATH_CAPACITY + 1] = {};
+            ASSERT_EQ(Helpers::secure_memset(path, 'x', field.Capacity, sizeof(path)), Helpers::MEMORY_OP_SUCCESS);
+            ASSERT_GT(std::snprintf(text, sizeof(text), R"({"uuid":"%s","importer":"Mesh","settings":[],"%s":"%s"})", Identity, field.Name, path), 0);
             ExpectBadMeta(text, VFSError::SizeLimitExceeded);
-            path[255] = '\0';
-            ASSERT_GT(std::snprintf(text, sizeof(text), R"({"uuid":"%s","importer":"Mesh","settings":[],"%s":"%s"})", Identity, field, path), 0);
+            path[field.Capacity - 1] = '\0';
+            ASSERT_GT(std::snprintf(text, sizeof(text), R"({"uuid":"%s","importer":"Mesh","settings":[],"%s":"%s"})", Identity, field.Name, path), 0);
             EXPECT_TRUE(ParseMeta(text, &output).Succeeded());
         }
     }
