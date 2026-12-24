@@ -2,12 +2,17 @@
 #include <ZEngine/Rendering/EnvironmentLighting.h>
 #include <ZEngine/Rendering/Renderers/Base/RenderPass.h>
 #include <ZEngine/Rendering/Renderers/RenderGraph.h>
+#include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/Rendering/Scenes/RenderScene.h>
 
 namespace ZEngine::Rendering::Renderers
 {
     struct LightingPass : public IRenderGraphCallbackPass
     {
+        void SetViewMode(SceneViewMode mode)
+        {
+            m_view_mode = mode;
+        }
         /// @brief Selects the immutable environment resources and presentation state for this frame.
         void         SetEnvironmentLighting(const EnvironmentLightingResources& lighting, const Rendering::Scenes::SkyConfig& config);
         bool         Register(Hardwares::VulkanDevicePtr const device, cstring name, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr res_inspector) override;
@@ -24,5 +29,6 @@ namespace ZEngine::Rendering::Renderers
     protected:
         EnvironmentLightingResources m_environment_lighting = {};
         Rendering::Scenes::SkyConfig m_sky_config           = {};
+        SceneViewMode                m_view_mode            = SceneViewMode::Lit;
     };
 } // namespace ZEngine::Rendering::Renderers

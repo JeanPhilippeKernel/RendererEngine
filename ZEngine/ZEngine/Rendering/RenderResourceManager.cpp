@@ -5466,7 +5466,7 @@ namespace ZEngine::Rendering
                     break;
                 }
                 case SceneInitialBufferStage::AllocateCullingInput:
-                    record.InitialCullingInputs[record.InitialBufferFrame] = allocator.TryAllocateBuffer(std::max(1u, record.InitialDrawCount) * sizeof(Scenes::FrustumCullingInput), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuMemoryDomain::HostUniform, "PreparedSceneCullingInput", &status);
+                    record.InitialCullingInputs[record.InitialBufferFrame] = allocator.TryAllocateBuffer(std::max(1u, record.InitialDrawCount) * sizeof(Scenes::FrustumCullingInput), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, GpuMemoryDomain::HostUniform, "PreparedSceneCullingInput", &status);
                     if (!record.InitialCullingInputs[record.InitialBufferFrame])
                     {
                         record.Error = SceneResourcePreparationError::InitialBufferAllocation;

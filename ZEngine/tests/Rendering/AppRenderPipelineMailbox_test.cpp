@@ -300,6 +300,25 @@ TEST_F(AppRenderSnapshotTest, GridVisibilityIsImmutableWhileTheConsumerRetainsIt
     pipeline.ReleaseFrameState();
 }
 
+TEST_F(AppRenderSnapshotTest, ViewModeRemainsCoherentWithThePublishedFrame)
+{
+    using ZEngine::Rendering::SceneViewMode;
+    RenderFrameState state = {};
+    EXPECT_EQ(state.SceneViewMode, SceneViewMode::Lit);
+    state.SceneViewMode = SceneViewMode::Unlit;
+    ASSERT_TRUE(pipeline.PublishFrameState(state, &source));
+    RenderFrameState retained = {};
+    ASSERT_TRUE(pipeline.TryReadFrameState(retained));
+    state.SceneViewMode = SceneViewMode::Lit;
+    ASSERT_TRUE(pipeline.PublishFrameState(state, &source));
+    EXPECT_EQ(retained.SceneViewMode, SceneViewMode::Unlit);
+    pipeline.ReleaseFrameState();
+    RenderFrameState next = {};
+    ASSERT_TRUE(pipeline.TryReadFrameState(next));
+    EXPECT_EQ(next.SceneViewMode, SceneViewMode::Lit);
+    pipeline.ReleaseFrameState();
+}
+
 TEST_F(AppRenderSnapshotTest, FullOrientedGridRemainsCoherentWithItsCameraAcrossRepublishingAndOwnerRetirement)
 {
     source.Grid.Origin         = {2.f, 3.f, 4.f};

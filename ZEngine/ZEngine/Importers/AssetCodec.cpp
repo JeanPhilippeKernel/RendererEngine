@@ -125,6 +125,7 @@ namespace ZEngine::Importers::AssetCodec
             AssetMaterial                 candidate = {};
             candidate.MaterialUUID                  = document.UUID;
             candidate.AlphaMode                     = document.AlphaMode;
+            candidate.Shading                       = document.Shading;
             String*      paths[]                    = {&candidate.AlbedoTexPath, &candidate.EmissiveTexPath, &candidate.NormalTexPath, &candidate.OpacityTexPath, &candidate.SpecularTexPath};
             uuids::uuid* ids[]                      = {&candidate.AlbedoTexUUID, &candidate.EmissiveTexUUID, &candidate.NormalTexUUID, &candidate.OpacityTexUUID, &candidate.SpecularTexUUID};
             if (!candidate.Name.try_init(arena, document.Name))
@@ -503,8 +504,13 @@ namespace ZEngine::Importers::AssetCodec
         j["factors"]              = nlohmann::json::array({material.Factors[0], material.Factors[1], material.Factors[2], material.Factors[3]});
         j["alpha_mode"]           = Rendering::Materials::AlphaModeName(material.AlphaMode);
         j["alpha_cutoff"]         = material.Factors[2];
+        if (material.Shading == Rendering::Materials::ShadingModel::Unlit)
+        {
+            j["shading_model"] = "UNLIT";
+        }
 
-        auto write                = WriteVFS(config.VFS, mat_path, j.dump(4));
+        constexpr int MaterialJsonIndent = 4;
+        auto          write              = WriteVFS(config.VFS, mat_path, j.dump(MaterialJsonIndent));
         if (write.Failed())
         {
             return VFSResult<AssetImporterOutput>::Fail(write.Error());

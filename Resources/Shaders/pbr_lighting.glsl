@@ -2,10 +2,24 @@ layout(set = 2, binding = 6) uniform textureCube DiffuseIrradiance;
 layout(set = 2, binding = 7) uniform textureCube SpecularEnvironment;
 layout(set = 2, binding = 8) uniform texture2D BrdfIntegrationLut;
 layout(set = 2, binding = 9) uniform sampler EnvironmentSampler;
+layout(set = 2, binding = 10) uniform texture2D ShadowMap0;
+layout(set = 2, binding = 11) uniform texture2D ShadowMap1;
+layout(set = 2, binding = 12) uniform texture2D ShadowMap2;
+layout(set = 2, binding = 13) uniform texture2D ShadowMap3;
+layout(set = 2, binding = 15) uniform sampler ShadowSampler;
+layout(std430, set = 2, binding = 14) readonly buffer ShadowSB
+{
+    mat4 LightViewProjection[4];
+    vec4 Splits;
+    uint Count;
+    uint Padding[3];
+}
+Shadows;
 
 layout(push_constant) uniform EnvironmentLightingPushConstants
 {
-    vec4  TintIntensity;
+    vec3  TintIntensity;
+    uint  ViewMode;
     float YawRadians;
     float SpecularMaxLod;
     float DiffuseIntensity;
@@ -114,13 +128,68 @@ vec3 pbr_point(GpuPointLight light, vec3 WorldPos, vec3 N, vec3 V, vec3 albedo, 
     return (kD * albedo / PI + spec) * radiance * max(dot(N, L), 0.0);
 }
 
-vec3 shadePbr(vec3 WorldPos, vec3 N, vec3 albedo, float roughness, float metallic, float ao, vec3 emissive)
+float sample_shadow_map(uint cascade, vec2 uv)
+{
+    if (cascade == 0u)
+        return texture(sampler2D(ShadowMap0, ShadowSampler), uv).r;
+    if (cascade == 1u)
+        return texture(sampler2D(ShadowMap1, ShadowSampler), uv).r;
+    if (cascade == 2u)
+        return texture(sampler2D(ShadowMap2, ShadowSampler), uv).r;
+    return texture(sampler2D(ShadowMap3, ShadowSampler), uv).r;
+}
+
+float directional_shadow(vec3 position, vec3 position_dx, vec3 position_dy, vec3 normal, vec3 light_direction)
+{
+    if (Shadows.Count == 0u)
+        return 1.0;
+    const float depth   = -(Camera.View * vec4(position, 1.0)).z;
+    uint        cascade = 0u;
+    while (cascade < min(Shadows.Count, 4u) && depth > Shadows.Splits[cascade])
+        ++cascade;
+    if (cascade >= min(Shadows.Count, 4u) || depth < 0.0)
+        return 1.0;
+    const vec4 clip      = Shadows.LightViewProjection[cascade] * vec4(position, 1.0);
+    const vec3 projected = clip.xyz / clip.w;
+    const vec2 uv        = projected.xy * 0.5 + 0.5;
+    if (projected.z <= 0.0 || projected.z >= 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+        return 1.0;
+    const float bias           = max(0.0008 * (1.0 - max(dot(normal, normalize(-light_direction)), 0.0)), 0.0002);
+    const vec2  texel          = 1.0 / vec2(textureSize(sampler2D(ShadowMap0, ShadowSampler), 0));
+    // Compare each PCF tap against the receiver plane at that tap, rather
+    // than against the centre depth. This avoids acne on sloped surfaces.
+    // Cascade projections are orthographic; transform derivatives computed before divergent branches.
+    const vec3  shadow_dx      = (Shadows.LightViewProjection[cascade] * vec4(position_dx, 0.0)).xyz;
+    const vec3  shadow_dy      = (Shadows.LightViewProjection[cascade] * vec4(position_dy, 0.0)).xyz;
+    const vec2  uv_dx          = shadow_dx.xy * 0.5;
+    const vec2  uv_dy          = shadow_dy.xy * 0.5;
+    const float determinant    = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
+    vec2        depth_gradient = vec2(0.0);
+    if (abs(determinant) > 1.0e-10)
+    {
+        const float depth_dx = shadow_dx.z;
+        const float depth_dy = shadow_dy.z;
+        depth_gradient       = vec2(depth_dx * uv_dy.y - depth_dy * uv_dx.y, depth_dy * uv_dx.x - depth_dx * uv_dy.x) / determinant;
+    }
+    float visibility = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            const vec2  offset          = vec2(x, y) * texel;
+            const vec2  sample_uv       = uv + offset;
+            const float receiver_depth  = projected.z + clamp(dot(depth_gradient, offset), -0.02, 0.02);
+            visibility                 += any(lessThan(sample_uv, vec2(0.0))) || any(greaterThan(sample_uv, vec2(1.0))) || receiver_depth - bias <= sample_shadow_map(cascade, sample_uv) ? 1.0 : 0.0;
+        }
+    return visibility / 9.0;
+}
+
+vec3 shadePbr(vec3 WorldPos, vec3 WorldPosDx, vec3 WorldPosDy, vec3 N, vec3 albedo, float roughness, float metallic, float ao, vec3 emissive)
 {
     vec3 V  = normalize(Camera.Position.xyz - WorldPos);
 
     vec3 Lo = vec3(0.0);
     for (uint i = 0; i < LightBuffer.DirectionalCount; ++i)
-        Lo += pbr_directional(LightBuffer.DirectionalLights[i], N, V, albedo, roughness, metallic);
+        Lo += pbr_directional(LightBuffer.DirectionalLights[i], N, V, albedo, roughness, metallic) * (i == 0u ? directional_shadow(WorldPos, WorldPosDx, WorldPosDy, N, LightBuffer.DirectionalLights[i].Direction.xyz) : 1.0);
     for (uint i = 0; i < LightBuffer.PointCount; ++i)
         Lo += pbr_point(LightBuffer.PointLights[i], WorldPos, N, V, albedo, roughness, metallic);
 
@@ -134,6 +203,6 @@ vec3 shadePbr(vec3 WorldPos, vec3 N, vec3 albedo, float roughness, float metalli
     vec2  brdf              = texture(sampler2D(BrdfIntegrationLut, EnvironmentSampler), vec2(ndot_view, roughness)).rg;
     vec3  diffuse           = (1.0 - F) * (1.0 - metallic) * albedo * irradiance;
     vec3  specular          = prefiltered * (F * brdf.x + brdf.y);
-    vec3  ambient           = (diffuse * Environment.DiffuseIntensity + specular * Environment.SpecularIntensity) * Environment.TintIntensity.rgb * ao;
+    vec3  ambient           = (diffuse * Environment.DiffuseIntensity + specular * Environment.SpecularIntensity) * Environment.TintIntensity * ao;
     return ambient + Lo + emissive;
 }

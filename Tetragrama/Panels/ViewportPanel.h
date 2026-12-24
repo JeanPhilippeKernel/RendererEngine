@@ -1,6 +1,7 @@
 #pragma once
 #include <Tetragrama/Layers/ZUILayer.h>
 #include <Tetragrama/Panels/PanelHelpers.h>
+#include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/Rendering/Textures/Texture.h>
 #include <ZEngine/UI/ZUIPanel.h>
 #include <cstdint>
@@ -40,6 +41,7 @@ namespace Tetragrama::Panels
     private:
         friend struct ViewportPanelTestAccess;
         void                                        BuildProjectionControl(ZEngine::UI::ZUIContext* ctx, const EditorSession& session, ZEngine::Controllers::ICameraController* controller);
+        void                                        BuildViewModeControl(ZEngine::UI::ZUIContext* ctx, ZEngine::Rendering::SceneViewMode& mode);
         void                                        BuildTransformToolbar(ZEngine::UI::ZUIContext* ctx, EditorSession& session);
         ZEngine::Rendering::Textures::TextureHandle m_scene_texture = {};
         uint32_t                                    m_last_w        = 0;

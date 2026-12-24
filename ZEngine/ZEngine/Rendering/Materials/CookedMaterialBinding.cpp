@@ -43,6 +43,7 @@ namespace ZEngine::Rendering::Materials
         candidate.SpecularColor        = vec(material->SpecularColor);
         candidate.Factors              = vec(material->Factors);
         candidate.AlphaMode            = material->AlphaMode;
+        candidate.Shading              = material->Shading;
         uint32_t* maps[]               = {&candidate.AlbedoMap, &candidate.EmissiveMap, &candidate.NormalMap, &candidate.OpacityMap, &candidate.SpecularMap};
         static_assert(std::size(maps) == static_cast<size_t>(Importers::AssetCodec::MaterialTextureSlot::Count));
         for (size_t i = 0; i < material->Textures.size(); ++i)

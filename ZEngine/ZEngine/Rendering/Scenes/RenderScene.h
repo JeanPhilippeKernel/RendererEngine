@@ -376,9 +376,11 @@ namespace ZEngine::Rendering::Scenes
         // Per-frame ownership prevents frame N + 1 compute from overwriting the
         // commands still consumed by graphics for frame N.
         Core::Memory::BufferView        CullingInputBuffers[MAX_FRAMES_IN_FLIGHT]        = {};
+        Core::Memory::BufferView        ShadowBuffers[MAX_FRAMES_IN_FLIGHT]              = {};
         Core::Memory::BufferView        CulledIndirectBuffers[MAX_FRAMES_IN_FLIGHT]      = {};
         // Selected by DrawScene alongside the graph import. Never owns storage.
         const Core::Memory::BufferView* ActiveCulledIndirectBuffer                       = nullptr;
+        const Core::Memory::BufferView* ActiveCullingInputBuffer                         = nullptr;
         const Core::Memory::BufferView& GetCulledIndirectBuffer(uint32_t frame) const
         {
             return ActiveCulledIndirectBuffer ? *ActiveCulledIndirectBuffer : CulledIndirectBuffers[frame];

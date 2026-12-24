@@ -579,6 +579,7 @@ namespace ZEngine::Importers
         dst.EmissiveColor[3]  = 1.f;
         using Rendering::Materials::AlphaMode;
         dst.AlphaMode  = src.alphaMode == fastgltf::AlphaMode::Blend ? AlphaMode::Blend : src.alphaMode == fastgltf::AlphaMode::Mask ? AlphaMode::Mask : AlphaMode::Opaque;
+        dst.Shading    = src.unlit ? Rendering::Materials::ShadingModel::Unlit : Rendering::Materials::ShadingModel::Lit;
         dst.Factors[2] = src.alphaCutoff;
     }
 
@@ -820,7 +821,7 @@ namespace ZEngine::Importers
             path.ToNative(native, sizeof(native));
         }
 
-        fastgltf::Parser parser;
+        fastgltf::Parser parser(fastgltf::Extensions::KHR_materials_unlit);
         auto             fs_path = std::filesystem::path(native);
         auto             buf     = fastgltf::GltfDataBuffer::FromPath(fs_path);
         if (buf.error() != fastgltf::Error::None)
@@ -953,7 +954,7 @@ namespace ZEngine::Importers
             on_progress(context, 0.1f);
         }
 
-        fastgltf::Parser parser;
+        fastgltf::Parser parser(fastgltf::Extensions::KHR_materials_unlit);
         auto             result = parser.loadGltf(buf.get(), fs_path.parent_path(), fastgltf::Options::LoadExternalBuffers | fastgltf::Options::LoadExternalImages);
 
         if (result.error() != fastgltf::Error::None)

@@ -34,6 +34,17 @@ glTF scene roots must not also be children of another node, and node
 hierarchies must not contain cycles or shared children. The importer reports
 these structural errors; repair the source file before importing it.
 
+## Material shading
+
+Right-click a material in the content browser and choose **Set material Lit** or
+**Set material Unlit**. This changes the material asset for every object that
+uses it, including in the game. Lit materials respond to scene lighting; Unlit
+materials display their base color independently of lighting. The content
+browser reports whether the change was applied or the project must be reopened.
+
+glTF materials using `KHR_materials_unlit` import as Unlit. The viewport's
+Lit/Unlit menu is a separate visualization setting and does not change assets.
+
 ## VFS paths and reimporting
 
 ZEngine 1.0.0 changed asset-importer and codec writes to VFS paths. This makes

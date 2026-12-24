@@ -108,6 +108,8 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->SetScissor(graphic_pass->GetRenderAreaWidth(), graphic_pass->GetRenderAreaHeight());
         command_buffer->BindPipeline(graphic_pass->Pipeline);
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
+        const uint32_t view_mode = static_cast<uint32_t>(m_view_mode);
+        command_buffer->PushConstants(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(view_mode), &view_mode);
         command_buffer->Draw(3, 1, 0, 0);
         return true;
     }

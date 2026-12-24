@@ -364,12 +364,19 @@ namespace Tetragrama::Panels
     {
         m_grid_listing.Close();
         m_folder_tree.Listings.Close();
+        m_material_shading.Close();
     }
 
     void ProjectViewPanel::ShutdownListingsAfterWorkersJoined()
     {
         m_grid_listing.ShutdownAfterWorkersJoined();
         m_folder_tree.Listings.ShutdownAfterWorkersJoined();
+        m_material_shading.ShutdownAfterWorkersJoined();
+    }
+
+    void ProjectViewPanel::TickMaterialShading()
+    {
+        m_material_shading_result = m_material_shading.Poll();
     }
 
     // VFS listing
@@ -1375,6 +1382,32 @@ namespace Tetragrama::Panels
             }
             ZUISeparator(ctx);
         }
+        else if (target.Extension().Equals(".zematerial"))
+        {
+            auto*      app     = m_layer && m_layer->CurrentApp ? reinterpret_cast<Tetragrama::EditorPtr>(m_layer->CurrentApp) : nullptr;
+            auto*      engine  = ZEngine::Engine::GetContext();
+            auto*      vfs     = engine ? engine->VFS : nullptr;
+            const bool enabled = app && vfs && app->PlayMode() == EditorPlayCoordinator::Mode::Edit && m_material_shading_result != MaterialShadingJob::Result::Pending;
+            if (!enabled)
+            {
+                ZUIBeginDisabled(ctx);
+            }
+            if (ZUIMenuItemEx(ctx, "Set material Lit", nullptr) && enabled)
+            {
+                (void) m_material_shading.Request(*vfs, target, ZEngine::Rendering::Materials::ShadingModel::Lit);
+                TickMaterialShading();
+            }
+            if (ZUIMenuItemEx(ctx, "Set material Unlit", nullptr) && enabled)
+            {
+                (void) m_material_shading.Request(*vfs, target, ZEngine::Rendering::Materials::ShadingModel::Unlit);
+                TickMaterialShading();
+            }
+            if (!enabled)
+            {
+                ZUIEndDisabled(ctx);
+            }
+            ZUISeparator(ctx);
+        }
         if (ZUIMenuItemEx(ctx, "Rename", "F2"))
         {
             OpenItemModal(Modal::RenameItem, target, is_dir);
@@ -1725,8 +1758,16 @@ namespace Tetragrama::Panels
         status->Gap                             = Metrics::Space10;
         status->CrossAlign                      = ZUIAlign::Center;
         status->Flags                           = status->Flags | ZUI_ClipChildren;
-        const bool has_selection                = m_selected_path[0] != '\0';
-        char       count[64]                    = {};
+        const char* material_status             = m_material_shading_result == MaterialShadingJob::Result::Pending ? "Saving material..." : m_material_shading_result == MaterialShadingJob::Result::Updated ? "Material updated" : m_material_shading_result == MaterialShadingJob::Result::SavedReloadRequired ? "Saved; reopen project to apply" : m_material_shading_result == MaterialShadingJob::Result::Failed ? "Could not update material" : nullptr;
+        if (material_status)
+        {
+            ZUILabelTight(ctx, material_status, m_material_shading_result == MaterialShadingJob::Result::Failed ? orange : kSecondary, ZUIFontSize::Small);
+            ZUIEndRow(ctx);
+            return;
+        }
+        const bool       has_selection             = m_selected_path[0] != '\0';
+        constexpr size_t CountLabelCapacity        = 64;
+        char             count[CountLabelCapacity] = {};
         if (m_truncated)
         {
             snprintf(count, sizeof(count), "%d+ items%s", kMaxEntries, has_selection ? " (1 selected)" : "");

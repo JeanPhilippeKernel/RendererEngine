@@ -2,6 +2,11 @@
 
 layout(set = 2, binding = 0) uniform texture2D SceneColor;
 layout(set = 2, binding = 1) uniform sampler LinearClampToEdgeSampler;
+layout(push_constant) uniform ToneMappingPushConstants
+{
+    uint ViewMode;
+}
+Push;
 
 layout(location = 0) in vec2 TexCoord;
 layout(location = 0) out vec4 OutColor;
@@ -27,6 +32,7 @@ float ordered_dither(ivec2 pixel)
 void main()
 {
     const vec3 hdr_colour     = texture(sampler2D(SceneColor, LinearClampToEdgeSampler), TexCoord).rgb;
-    const vec3 display_colour = pow(aces_fitted(hdr_colour), vec3(1.0 / 2.2));
+    const vec3 mapped_colour  = Push.ViewMode == 1u ? clamp(hdr_colour, vec3(0.0), vec3(1.0)) : aces_fitted(hdr_colour);
+    const vec3 display_colour = pow(mapped_colour, vec3(1.0 / 2.2));
     OutColor                  = vec4(clamp(display_colour + vec3(ordered_dither(ivec2(gl_FragCoord.xy)) / 255.0), vec3(0.0), vec3(1.0)), 1.0);
 }

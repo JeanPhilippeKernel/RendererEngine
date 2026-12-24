@@ -67,5 +67,5 @@ void main()
 
     OutAlbedoAO         = vec4(albedo, ao);
     OutNormalRoughness  = vec4(normal * 0.5 + 0.5, roughness);
-    OutMetallicEmissive = vec4(metallic, emissive, 0.0, 0.0);
+    OutMetallicEmissive = vec4(metallic, emissive, material.ShadingModel == 1u ? 1.0 : 0.0, 0.0);
 }

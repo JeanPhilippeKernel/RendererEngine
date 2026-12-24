@@ -85,9 +85,8 @@ namespace ZEngine::Hardwares
 
     inline constexpr uint32_t kMaxShaderReloadPathBytes       = 512;
 
-    // The forward material pass combines the bindless array with diffuse and
-    // specular environment maps plus the BRDF LUT in the same fragment stage.
-    inline constexpr uint32_t kMaterialPassLocalSampledImages = 3;
+    // The forward pass also samples three environment images and four shadow maps.
+    inline constexpr uint32_t kMaterialPassLocalSampledImages = 7;
     constexpr uint32_t        GlobalTextureCapacity(uint32_t requested, uint32_t per_stage_limit)
     {
         const uint32_t available = per_stage_limit > kMaterialPassLocalSampledImages ? per_stage_limit - kMaterialPassLocalSampledImages : 0;
@@ -241,7 +240,7 @@ namespace ZEngine::Hardwares
         void                              BindGraphicsPipeline(VkPipeline pipeline, VkPipelineLayout layout);
         void                              BindGraphicsDescriptorSets(uint32_t count, const VkDescriptorSet* sets);
         void                              BindPipeline(Rendering::Renderers::Pipelines::IPipeline* const pipeline);
-        void                              DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count);
+        void                              DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count, uint32_t stride = sizeof(VkDrawIndirectCommand));
         void                              DrawIndexedIndirect(VkBuffer buffer, uint32_t offset, uint32_t count);
         void                              Dispatch(uint32_t group_count_x, uint32_t group_count_y = 1, uint32_t group_count_z = 1);
         void                              DrawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance);

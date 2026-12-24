@@ -16,4 +16,5 @@ struct MaterialData
     uint NormalMap;
     uint OpacityMap;
     uint AlphaMode;
+    uint ShadingModel;
 };

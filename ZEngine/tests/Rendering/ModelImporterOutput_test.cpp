@@ -2270,6 +2270,35 @@ TEST_F(ModelImporterOutputTest, GltfAlphaModesCutoffAndBaseOpacitySurviveCooking
     EXPECT_EQ(count, 4u);
 }
 
+TEST_F(ModelImporterOutputTest, GltfUnlitExtensionSurvivesMaterialImport)
+{
+    using ZEngine::Rendering::Materials::ShadingModel;
+    Config.Options.ImportMaterials                                = true;
+    const auto     filename                                       = WriteGltf(1);
+    nlohmann::json document                                       = nlohmann::json::parse(std::ifstream(filename));
+    document["extensionsUsed"]                                    = {"KHR_materials_unlit"};
+    document["materials"][0]["extensions"]["KHR_materials_unlit"] = nlohmann::json::object();
+    std::ofstream(filename) << document.dump();
+    ImportGltf(filename);
+    ASSERT_EQ(Callbacks.Completed, 1) << Callbacks.Error;
+    bool found = false;
+    for (const auto& artifact : Callbacks.Outputs)
+    {
+        if (artifact.Type != AssetFileType::MATERIAL)
+        {
+            continue;
+        }
+        const auto bytes = ReadFile(artifact.Path.c_str());
+        const auto json  = nlohmann::json::parse(bytes.begin(), bytes.end());
+        EXPECT_EQ(json["shading_model"], "UNLIT");
+        ZEngine::Importers::AssetCodec::MaterialAssetDocument loaded = {};
+        ASSERT_TRUE(ZEngine::Importers::AssetCodec::ReadMaterialAssetDocument({bytes.data(), bytes.size()}, &loaded).Succeeded());
+        EXPECT_EQ(loaded.Shading, ShadingModel::Unlit);
+        found = true;
+    }
+    EXPECT_TRUE(found);
+}
+
 TEST_F(ModelImporterOutputTest, OldCookedMaterialsKeepLegacySemanticsWithoutSourceRewrites)
 {
     using ZEngine::Rendering::Materials::AlphaMode;

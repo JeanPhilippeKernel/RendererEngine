@@ -388,6 +388,11 @@ namespace ZEngine::Applications
         }
         const bool  use_initial_view = use_initial_frame && initial_frame.View.Captured;
         const auto& camera           = use_initial_view ? initial_frame.View.Camera : state.Camera;
+        SceneRenderer->SetViewMode(state.SceneViewMode);
+        if (!SceneRenderer->PrepareCascadeShadows(frame_index, camera, use_initial_frame ? initial_frame.Lights : scene.Lights))
+        {
+            return;
+        }
 
         if (!SceneRenderer->ApplySkyConfig(state.Sky, state.CelestialLight, state.SkyRevision, state.SceneGeneration, state.SceneResources))
         {

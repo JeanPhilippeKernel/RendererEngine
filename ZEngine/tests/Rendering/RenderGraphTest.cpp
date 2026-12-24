@@ -105,14 +105,19 @@ TEST(RenderGraphSceneTargetTest, SchemaUsesDistinctNamesAndExactStorage)
         mask                          |= SceneTargetMask(target);
         const bool atmosphere_storage  = target == SceneRenderTarget::SkyViewLut || target == SceneRenderTarget::AerialInscatter || target == SceneRenderTarget::AerialTransmittance;
         const bool aerial              = target == SceneRenderTarget::AerialInscatter || target == SceneRenderTarget::AerialTransmittance;
-        EXPECT_EQ(declaration.Spec.Width, atmosphere_storage ? (aerial ? SceneAerialResolution : SceneSkyViewWidth) : 640u);
-        EXPECT_EQ(declaration.Spec.Height, atmosphere_storage ? (aerial ? SceneAerialResolution : SceneSkyViewHeight) : 480u);
+        const bool shadow              = target >= SceneRenderTarget::Shadow0 && target <= SceneRenderTarget::Shadow3;
+        EXPECT_EQ(declaration.Spec.Width, shadow ? Rendering::Shadows::CascadeResolution : atmosphere_storage ? (aerial ? SceneAerialResolution : SceneSkyViewWidth) : 640u);
+        EXPECT_EQ(declaration.Spec.Height, shadow ? Rendering::Shadows::CascadeResolution : atmosphere_storage ? (aerial ? SceneAerialResolution : SceneSkyViewHeight) : 480u);
         EXPECT_EQ(declaration.Spec.Depth, aerial ? SceneAerialResolution : 1u);
         EXPECT_EQ(declaration.Spec.Is3D, aerial);
-        EXPECT_EQ(declaration.Spec.IsRenderTargetSized, !atmosphere_storage);
+        EXPECT_EQ(declaration.Spec.IsRenderTargetSized, !atmosphere_storage && !shadow);
         EXPECT_TRUE(declaration.Spec.IsAliasable);
         EXPECT_TRUE(declaration.Spec.IsUsageSampled);
         EXPECT_EQ(declaration.Spec.IsUsageStorage, atmosphere_storage);
+        if (shadow)
+        {
+            EXPECT_EQ(declaration.Spec.Format, Rendering::Specifications::ImageFormat::DEPTH_STENCIL_FROM_DEVICE);
+        }
         const bool atmosphere = atmosphere_storage || target == SceneRenderTarget::HdrComposited;
         EXPECT_EQ(declaration.Spec.IsUsageTransferSource, !atmosphere);
         EXPECT_EQ(declaration.Spec.IsUsageTransfert, !atmosphere);

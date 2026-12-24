@@ -1,6 +1,7 @@
 #pragma once
 #include <ZEngine/Rendering/Renderers/Base/RenderPass.h>
 #include <ZEngine/Rendering/Renderers/RenderGraph.h>
+#include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/Rendering/Scenes/SkyEnvironment.h>
 
 namespace ZEngine::Rendering::Renderers
@@ -13,7 +14,7 @@ namespace ZEngine::Rendering::Renderers
         float AerialMaxDistanceAndDepthClear[4] = {};
         /// @brief Planet centre relative to the camera, in kilometres.
         float PlanetCenterRelative[4]           = {};
-        /// @brief x=planet radius, y=atmosphere radius, both in kilometres.
+        /// @brief x=planet radius, y=atmosphere radius, z=unlit view flag.
         float AtmosphereRadiiAndPadding[4]      = {};
         /// @brief Direction to the sun and angular radius in radians.
         float SunDirectionAndRadius[4]          = {};
@@ -34,6 +35,10 @@ namespace ZEngine::Rendering::Renderers
         void SetCameraDepthConvention(bool uses_reverse_z);
         /// @brief Supplies the camera origin used to reconstruct stable LUT coordinates.
         void SetCameraPosition(const Core::Maths::Vec3f& position);
+        void SetViewMode(SceneViewMode mode)
+        {
+            m_view_mode = mode;
+        }
 
         bool Register(Hardwares::VulkanDevicePtr const device, cstring name, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr res_inspector) override;
         bool TryBuildGraphicsPipelineDescription(Core::Memory::ArenaAllocator* arena, Specifications::GraphicsPipelineDesc* out) const override;
@@ -53,6 +58,7 @@ namespace ZEngine::Rendering::Renderers
         Scenes::SkyCelestialLight         m_celestial      = {};
         Scenes::AtmosphereStaticResources m_atmosphere     = {};
         Core::Maths::Vec3f                m_camera_pos     = {};
+        SceneViewMode                     m_view_mode      = SceneViewMode::Lit;
         bool                              m_active         = false;
         bool                              m_uses_reverse_z = false;
     };

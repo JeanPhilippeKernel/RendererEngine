@@ -3,7 +3,9 @@
 #include <ZEngine/Rendering/Cameras/Camera.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
 #include <ZEngine/Rendering/Renderers/IRenderer.h>
+#include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/Rendering/Scenes/SkyEnvironment.h>
+#include <ZEngine/Rendering/Shadows/CascadeShadowData.h>
 #include <array>
 
 struct RRMTestHelper;
@@ -11,6 +13,7 @@ struct RRMTestHelper;
 namespace ZEngine::Rendering::Renderers
 {
     struct LightingPass;
+    struct CascadeShadowPass;
     struct TransparentPass;
     struct GbufferPass;
     struct ObjectIdPass;
@@ -91,6 +94,8 @@ namespace ZEngine::Rendering::Renderers
         [[nodiscard]] RenderResourceManager::SceneViewRefreshAdmission BeginSharedSceneViewRefresh(RenderResourceManager::SceneResourcePreparationId, const Scenes::SceneInitialView&);
         /// @brief Pins the published environment and selects it for this immutable camera frame.
         void                                                           BeginSkyFrame(const Cameras::CameraFrameData& camera);
+        void                                                           SetViewMode(SceneViewMode mode);
+        [[nodiscard]] bool                                             PrepareCascadeShadows(uint32_t frame_index, const Cameras::CameraFrameData& camera, const Scenes::LightArrayUBO& lights);
         void                                                           ApplyGridConfig(const Scenes::SceneGridRenderSnapshot& cfg);
         void                                                           ApplyGridLabels(const GridLabelFrameData& frame);
         void                                                           ApplyGizmo(const GizmoFrameData& frame);
@@ -199,6 +204,7 @@ namespace ZEngine::Rendering::Renderers
         bool                                                    m_sky_frame_acquired                       = false;
         ObjectIdPass*                                           m_object_id_pass                           = nullptr;
         LightingPass*                                           m_lighting_pass                            = nullptr;
+        Shadows::CascadeShadowData                              m_shadow_data                              = {};
         TransparentPass*                                        m_transparent_pass                         = nullptr;
         GridPass*                                               m_grid_pass                                = nullptr;
         GridLabelPass*                                          m_grid_label_pass                          = nullptr;

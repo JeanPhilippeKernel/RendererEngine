@@ -10,6 +10,7 @@
 #include <Tetragrama/Gizmo/GizmoDebugFrame.h>
 #include <Tetragrama/Layers/ZUIWindowHost.h>
 #include <Tetragrama/Panels/PanelHelpers.h>
+#include <Tetragrama/Panels/ProjectViewPanel.h>
 #include <Tetragrama/Panels/ZUIPanelManagerComponent.h>
 #include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/CoreEvent.h>
@@ -2688,6 +2689,10 @@ namespace Tetragrama
 
     void Editor::OnUpdate(float dt)
     {
+        if (ContentBrowser)
+        {
+            ContentBrowser->TickMaterialShading();
+        }
         ProcessDockWindowDrag();
         ProcessCrossWindowViewportDrop();
         for (auto* floating_host : m_floating_dock_hosts)
@@ -3680,6 +3685,7 @@ namespace Tetragrama
     void Editor::PrepareScene(ZEngine::Applications::RenderFrameState& state)
     {
         GameApplication::PrepareScene(state);
+        state.SceneViewMode = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
         m_play_uses_editor_camera = false;
         if (!m_cooked_runtime_view && m_play_capture.RuntimeActive())
         {

@@ -2566,6 +2566,10 @@ namespace ZEngine::Rendering::Renderers
                             {
                                 buffer = frame.LightBuffer;
                             }
+                            if ((pass.ScenePipelineProfile.Descriptors == RGSceneDescriptorProfile::Transparent || pass.ScenePipelineProfile.Descriptors == RGSceneDescriptorProfile::Lighting) && named("ShadowSB") && index < environment.ShadowBuffers.size())
+                            {
+                                buffer = &environment.ShadowBuffers[index];
+                            }
                         }
                         if (!buffer || !buffer->Handle || !buffer->Size || !(buffer->Usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) || binding.Count != 1)
                         {

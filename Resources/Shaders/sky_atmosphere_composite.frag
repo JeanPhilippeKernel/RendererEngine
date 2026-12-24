@@ -121,6 +121,12 @@ void main()
         return;
     }
 
+    if (Push.AtmosphereRadiiAndPadding.z > 0.5)
+    {
+        OutColor = vec4(texture(sampler2D(OpaqueSceneColor, LinearClampToEdgeSampler), TexCoord).rgb, 1.0);
+        return;
+    }
+
     float distance       = distance_from_depth(TexCoord, depth);
     float max_distance   = max(Push.AerialMaxDistanceAndDepthClear.x, 1.0e-3);
     float distance_slice = clamp(log2(1.0 + distance) / log2(1.0 + max_distance), 0.0, 1.0);

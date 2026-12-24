@@ -19,7 +19,9 @@ layout(location = 3) in vec3 WorldPos;
 layout(location = 0) out vec4 Color;
 void main()
 {
-    MaterialData material = FetchMaterial(MaterialIdx);
+    vec3         WorldPosDx = dFdx(WorldPos);
+    vec3         WorldPosDy = dFdy(WorldPos);
+    MaterialData material   = FetchMaterial(MaterialIdx);
     if (material.AlphaMode != AlphaBlend)
         discard;
     vec4 base = material.Albedo;
@@ -28,6 +30,11 @@ void main()
     float alpha = clamp(base.a, 0.0, 1.0);
     if (alpha <= 0.0)
         discard;
+    if (Environment.ViewMode == 1u || material.ShadingModel == 1u)
+    {
+        Color = vec4(base.rgb, alpha);
+        return;
+    }
     vec3 n = normalize(WorldNormal);
     if (!gl_FrontFacing)
         n = -n;
@@ -47,5 +54,5 @@ void main()
     vec3 emissive = material.Emissive.rgb;
     if (material.EmissiveMap != INVALID_MAP_HANDLE)
         emissive *= texture(sampler2D(TextureArray[nonuniformEXT(material.EmissiveMap)], LinearWrapSampler), TexCoord).rgb;
-    Color = vec4(shadePbr(WorldPos, n, base.rgb, clamp(roughness, 0.04, 1.0), clamp(metallic, 0.0, 1.0), ao, emissive), alpha);
+    Color = vec4(shadePbr(WorldPos, WorldPosDx, WorldPosDy, n, base.rgb, clamp(roughness, 0.04, 1.0), clamp(metallic, 0.0, 1.0), ao, emissive), alpha);
 }

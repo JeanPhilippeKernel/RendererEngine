@@ -14,6 +14,7 @@ TEST(MaterialAlphaTest, ExplicitModesRoundTripWithoutGuessingLegacy)
     EXPECT_EQ(ZEngine::Rendering::Materials::ParseAlphaMode(""), ZEngine::Rendering::Materials::AlphaMode::Legacy);
     EXPECT_EQ(ZEngine::Rendering::Materials::ParseAlphaMode("unknown"), ZEngine::Rendering::Materials::AlphaMode::Legacy);
     EXPECT_EQ(offsetof(ZEngine::Rendering::Meshes::MeshMaterial, AlphaMode), 116u);
+    EXPECT_EQ(offsetof(ZEngine::Rendering::Meshes::MeshMaterial, Shading), 120u);
     EXPECT_EQ(sizeof(ZEngine::Rendering::Meshes::MeshMaterial), 128u);
 }
 

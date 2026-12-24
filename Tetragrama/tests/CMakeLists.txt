@@ -13,6 +13,7 @@ target_sources(TetragramaTests PRIVATE EditorRenderHandoff_test.cpp)
 target_sources(TetragramaTests PRIVATE GizmoGrid_test.cpp)
 target_sources(TetragramaTests PRIVATE ThumbnailService_test.cpp)
 target_sources(TetragramaTests PRIVATE DirectoryListing_test.cpp)
+target_sources(TetragramaTests PRIVATE MaterialShadingJob_test.cpp)
 target_sources(TetragramaTests PRIVATE EditorLuaAuthoring_test.cpp)
 target_link_libraries(TetragramaTests PRIVATE Tetragrama GTest::gtest_main)
 

@@ -102,6 +102,7 @@ namespace ZEngine::Applications
         bool                                                         RenderWithoutPrimary     = false;
         bool                                                         RenderOverlay            = false;
         bool                                                         ShowGrid                 = true; // viewport preference, not an authored Grid setting mutation
+        Rendering::SceneViewMode                                     SceneViewMode            = Rendering::SceneViewMode::Lit;
     };
 
     struct AppRenderPipeline

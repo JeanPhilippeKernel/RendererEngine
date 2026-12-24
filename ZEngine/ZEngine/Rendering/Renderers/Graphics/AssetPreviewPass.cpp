@@ -48,6 +48,7 @@ namespace ZEngine::Rendering::Renderers
             }
             Meshes::MeshMaterial data = {};
             data.AlphaMode            = material.AlphaMode;
+            data.Shading              = material.Shading;
             for (uint32_t c = 0; c < 4; ++c)
             {
                 data.AlbedoColor[c]    = material.AlbedoColor[c];
@@ -63,6 +64,7 @@ namespace ZEngine::Rendering::Renderers
             const Core::Containers::String* paths[] = {&material.AlbedoTexPath, &material.EmissiveTexPath, &material.NormalTexPath, &material.OpacityTexPath, &material.SpecularTexPath};
             uint32_t*                       maps[]  = {&data.AlbedoMap, &data.EmissiveMap, &data.NormalMap, &data.OpacityMap, &data.SpecularMap};
             uint64_t                        hash    = Mix(Mix(14695981039346656037ull, AssetPreviewPass::EnvironmentRevision), static_cast<uint32_t>(material.AlphaMode));
+            hash                                    = Mix(hash, static_cast<uint32_t>(material.Shading));
             for (uint32_t c = 0; c < 4; ++c)
             {
                 hash = Mix(hash, std::bit_cast<uint32_t>(data.AlbedoColor[c]));
@@ -326,16 +328,18 @@ namespace ZEngine::Rendering::Renderers
             {
                 return false;
             }
-            material           = retained.Material;
-            m_uniform.Albedo   = material.AlbedoColor;
-            m_uniform.Emissive = material.EmissiveColor;
-            m_uniform.Surface  = {std::clamp(material.RoughnessColor.y, 0.04f, 1.f), std::clamp(material.RoughnessColor.x, 0.f, 1.f), material.Factors.z, 1};
-            m_uniform.Maps[5]  = static_cast<uint32_t>(material.AlphaMode);
-            m_uniform.Maps[0]  = material.AlbedoMap;
-            m_uniform.Maps[1]  = material.EmissiveMap;
-            m_uniform.Maps[2]  = material.NormalMap;
-            m_uniform.Maps[3]  = material.OpacityMap;
-            m_uniform.Maps[4]  = material.SpecularMap;
+            material                         = retained.Material;
+            m_uniform.Albedo                 = material.AlbedoColor;
+            m_uniform.Emissive               = material.EmissiveColor;
+            m_uniform.Surface                = {std::clamp(material.RoughnessColor.y, 0.04f, 1.f), std::clamp(material.RoughnessColor.x, 0.f, 1.f), material.Factors.z, 1};
+            m_uniform.Maps[5]                = static_cast<uint32_t>(material.AlphaMode);
+            constexpr size_t ShadingMapIndex = 6;
+            m_uniform.Maps[ShadingMapIndex]  = static_cast<uint32_t>(material.Shading);
+            m_uniform.Maps[0]                = material.AlbedoMap;
+            m_uniform.Maps[1]                = material.EmissiveMap;
+            m_uniform.Maps[2]                = material.NormalMap;
+            m_uniform.Maps[3]                = material.OpacityMap;
+            m_uniform.Maps[4]                = material.SpecularMap;
             return FrameBounds({}, 1, &m_uniform.ViewProjection);
         }
         const auto handle = resources->FindMeshBuffer(current.Record.UUID);

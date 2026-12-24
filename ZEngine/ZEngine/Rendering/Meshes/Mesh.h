@@ -1,6 +1,7 @@
 #pragma once
 #include <ZEngine/Core/Maths/Vec.h>
 #include <ZEngine/Rendering/Materials/MaterialAlpha.h>
+#include <ZEngine/Rendering/Materials/MaterialShading.h>
 #include <ZEngine/ZEngineDef.h>
 
 #define INVALID_MAP_HANDLE 0xFFFFFFFFu
@@ -63,6 +64,7 @@ namespace ZEngine::Rendering::Meshes
         uint32_t                    NormalMap      = INVALID_MAP_HANDLE;
         uint32_t                    OpacityMap     = INVALID_MAP_HANDLE;
         Materials::AlphaMode        AlphaMode      = Materials::AlphaMode::Legacy;
+        Materials::ShadingModel     Shading        = Materials::ShadingModel::Lit;
     };
     static_assert(sizeof(MeshMaterial) == 128, "Material arrays must match the std140 shader stride");
 

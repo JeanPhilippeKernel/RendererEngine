@@ -1130,7 +1130,8 @@ int main(int argc, char** argv)
     {
         std::fprintf(
             stderr,
-            "usage: PlayLifecycleProcess project.json evidence-directory measured-cycles warmup-cycles [trace|trace-visible|zero-retention|resources|resources-visible|immediate|shutdown-preparing|shutdown-playing|visual [expected-draws [expected-materials]]]\nRequires desktop Vulkan and ZENGINE_ASSET_ROOT; never saves the project. Trace is intended for short runs and fails if the bounded capture is incomplete. trace-visible and resources-visible wait for a visible window on macOS. Zero-retention requires at least eight warmup cycles and checks warmed "
+            "usage: PlayLifecycleProcess project.json evidence-directory measured-cycles warmup-cycles [trace|trace-visible|zero-retention|resources|resources-visible|immediate|shutdown-preparing|shutdown-playing|visual|visual-unlit [expected-draws [expected-materials]]]\nRequires desktop Vulkan and ZENGINE_ASSET_ROOT; never saves the project. Trace is intended for short runs and fails if the bounded capture is incomplete. trace-visible and resources-visible wait for a visible window on macOS. Zero-retention requires at least eight warmup cycles and checks "
+            "warmed "
             "allocation/pin baselines. Resources records "
             "process-lifetime allocator peaks and configured ceilings. Immediate starts as soon as the first scene is rendered. Shutdown modes terminate with submitted preparation work or an active runtime frame. Visual requires one measured cycle and no warmup.\n");
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
@@ -1146,7 +1147,8 @@ int main(int argc, char** argv)
     const bool immediate          = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "immediate";
     const bool shutdown_preparing = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "shutdown-preparing";
     const bool shutdown_playing   = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "shutdown-playing";
-    const bool visual             = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "visual";
+    const bool unlit_visual       = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "visual-unlit";
+    const bool visual             = argc > ModeArgumentIndex && (std::string_view(argv[ModeArgumentIndex]) == "visual" || unlit_visual);
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
     const bool lua_fault = argc > ModeArgumentIndex && std::string_view(argv[ModeArgumentIndex]) == "lua-last-step-fault";
 #else
@@ -1255,6 +1257,7 @@ int main(int argc, char** argv)
     app->ShutdownPreparing = shutdown_preparing;
     app->ShutdownPlaying   = shutdown_playing;
     app->Visual            = visual;
+    app->SceneViewMode     = unlit_visual ? ZEngine::Rendering::SceneViewMode::Unlit : ZEngine::Rendering::SceneViewMode::Lit;
     app->EvidenceDirectory = evidence;
     app->Samples           = std::move(samples);
     app->Samples << "cycle,phase,operation,elapsed_ms,generation_before,generation_after,start_ns,end_ns,cancel_worker_ready,first_submission_ns,first_gpu_completion_observed_ns\n";

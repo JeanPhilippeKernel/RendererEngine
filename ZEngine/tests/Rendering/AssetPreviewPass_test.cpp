@@ -380,9 +380,10 @@ TEST(AssetPreviewPassTest, ConcurrentDecodeWorkersDoNotLoseDeferredDescriptorReq
 
 TEST(AssetPreviewPassTest, BindlessCapacityLeavesRoomForTheForwardMaterialEnvironment)
 {
-    EXPECT_EQ(ZEngine::Hardwares::GlobalTextureCapacity(8192, 128), 125u);
+    EXPECT_EQ(ZEngine::Hardwares::GlobalTextureCapacity(8192, 128), 121u);
     EXPECT_EQ(ZEngine::Hardwares::GlobalTextureCapacity(32, 128), 32u);
     EXPECT_EQ(ZEngine::Hardwares::GlobalTextureCapacity(8192, 3), 0u);
+    EXPECT_EQ(ZEngine::Hardwares::GlobalTextureCapacity(8192, 7), 0u);
     EXPECT_EQ(ZEngine::Hardwares::GlobalTextureCapacity(8192, 0), 0u);
 }
 

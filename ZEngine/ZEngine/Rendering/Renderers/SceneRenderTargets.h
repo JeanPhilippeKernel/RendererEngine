@@ -1,5 +1,6 @@
 #pragma once
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
+#include <ZEngine/Rendering/Shadows/CascadeShadowData.h>
 #include <ZEngine/Rendering/Specifications/TextureSpecification.h>
 #include <cstdint>
 
@@ -19,6 +20,10 @@ namespace ZEngine::Rendering::Renderers
         AerialInscatter,
         AerialTransmittance,
         HdrComposited,
+        Shadow0,
+        Shadow1,
+        Shadow2,
+        Shadow3,
         Count
     };
 
@@ -109,6 +114,15 @@ namespace ZEngine::Rendering::Renderers
                 spec.Format                = Specifications::ImageFormat::R16G16B16A16_SFLOAT;
                 spec.BytePerPixel          = 8;
                 spec.ClearColor[3]         = 1.f;
+                break;
+            case SceneRenderTarget::Shadow0:
+            case SceneRenderTarget::Shadow1:
+            case SceneRenderTarget::Shadow2:
+            case SceneRenderTarget::Shadow3:
+                declaration.Name         = RendererResourceName::ShadowMapNames[static_cast<uint32_t>(target) - static_cast<uint32_t>(SceneRenderTarget::Shadow0)];
+                spec.Format              = Specifications::ImageFormat::DEPTH_STENCIL_FROM_DEVICE;
+                spec.IsRenderTargetSized = false;
+                spec.Width = spec.Height = Shadows::CascadeResolution;
                 break;
             case SceneRenderTarget::Count:
                 break;

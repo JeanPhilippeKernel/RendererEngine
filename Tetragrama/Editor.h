@@ -20,6 +20,7 @@
 #include <ZEngine/Gameplay/LuaProjectSources.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Managers/AssetManager.h>
+#include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/UI/ZUIDockWorkspace.h>
 #include <ZEngine/UI/ZUIKey.h>
 #include <array>
@@ -211,6 +212,7 @@ namespace Tetragrama
         bool                                  ConstrainCameraToAtmosphereGround = false;
         // Explicit WP2 fixture. Production authored dragging stays gated by M0.
         bool                                  EnableGizmoDebug                  = false;
+        ZEngine::Rendering::SceneViewMode     SceneViewMode                     = ZEngine::Rendering::SceneViewMode::Lit;
         float                                 GizmoLogicalViewportHeight        = 0.f;
 
         ZEngine::Core::VFS::VFSDiskBackend    WorkingSpaceBackend               = {};

@@ -1,5 +1,6 @@
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Importers/MaterialAssetDocument.h>
+#include <ZEngine/Importers/MaterialShadingEdit.h>
 #include <gtest/gtest.h>
 #include <bit>
 #include <limits>
@@ -388,6 +389,47 @@ namespace ZEngine::Importers::AssetCodec
         EXPECT_EQ(Core::Containers::StringView(decoded.Textures[0].Path), paths[0].View());
         EXPECT_FALSE(decoded.HasSource);
         EXPECT_EQ(decoded.Factors, document.Factors);
+    }
+
+    TEST(MaterialAssetDocumentTest, ShadingModelDefaultsToLitAndSurvivesCookedEmission)
+    {
+        using Rendering::Materials::ShadingModel;
+        MaterialAssetDocument document = {};
+        ASSERT_TRUE(ReadMaterialAssetDocument(MaterialBytes(MaterialFixture), &document).Succeeded());
+        EXPECT_EQ(document.Shading, ShadingModel::Lit);
+        const auto unlit = ChangedMaterial("\"alpha_cutoff\":0.5", "\"alpha_cutoff\":0.5,\"shading_model\":\"UNLIT\"");
+        ASSERT_TRUE(ReadMaterialAssetDocument(MaterialBytes(unlit), &document).Succeeded());
+        EXPECT_EQ(document.Shading, ShadingModel::Unlit);
+        const auto   paths = MaterialObjectPaths();
+        MaterialSink sink  = {};
+        ASSERT_TRUE(WriteCanonicalMaterialAsset(document, {paths.data(), paths.size()}, MaterialSink::Write, &sink).Succeeded());
+        MaterialAssetDocument decoded = {};
+        ASSERT_TRUE(ReadMaterialAssetDocument({reinterpret_cast<const uint8_t*>(sink.Bytes), sink.Count}, &decoded).Succeeded());
+        EXPECT_EQ(decoded.Shading, ShadingModel::Unlit);
+        const auto invalid = ChangedMaterial("\"alpha_cutoff\":0.5", "\"alpha_cutoff\":0.5,\"shading_model\":\"UNKNOWN\"");
+        ExpectBadMaterial(invalid);
+    }
+
+    TEST(MaterialAssetDocumentTest, ShadingEditPreservesUnrelatedSourceAndRejectsInvalidInputBeforeWriting)
+    {
+        using Rendering::Materials::ShadingModel;
+        const auto   source = ChangedMaterial("\"alpha_cutoff\":0.5", "\"alpha_cutoff\":0.5,\"custom_metadata\":{\"description\":\"untouched\"}");
+        MaterialSink first  = {};
+        ASSERT_TRUE(WriteMaterialShadingEdit(MaterialBytes(source), ShadingModel::Unlit, MaterialSink::Write, &first).Succeeded());
+        const std::string_view edited(first.Bytes, first.Count);
+        EXPECT_NE(edited.find("\"custom_metadata\":{\"description\":\"untouched\"}"), std::string_view::npos);
+        MaterialAssetReader reader = {};
+        const auto          unlit  = reader.Read({reinterpret_cast<const uint8_t*>(first.Bytes), first.Count}, {}, ZMega(1), MaterialReadPolicy::SourceCompatible);
+        ASSERT_TRUE(unlit.Succeeded());
+        EXPECT_EQ(unlit.Value()->Shading, ShadingModel::Unlit);
+        MaterialSink second = {};
+        ASSERT_TRUE(WriteMaterialShadingEdit({reinterpret_cast<const uint8_t*>(first.Bytes), first.Count}, ShadingModel::Lit, MaterialSink::Write, &second).Succeeded());
+        const auto lit = reader.Read({reinterpret_cast<const uint8_t*>(second.Bytes), second.Count}, {}, ZMega(1), MaterialReadPolicy::SourceCompatible);
+        ASSERT_TRUE(lit.Succeeded());
+        EXPECT_EQ(lit.Value()->Shading, ShadingModel::Lit);
+        MaterialSink invalid = {};
+        EXPECT_TRUE(WriteMaterialShadingEdit(MaterialBytes("{}"), ShadingModel::Unlit, MaterialSink::Write, &invalid).Failed());
+        EXPECT_EQ(invalid.Calls, 0u);
     }
 
     TEST(MaterialAssetDocumentTest, SemanticProjectionIgnoresSourceProvenanceAndEveryTextureLocationButRetainsUUIDs)

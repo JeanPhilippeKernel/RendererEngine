@@ -2811,12 +2811,12 @@ namespace ZEngine::Hardwares
         m_graphics_pipeline_layout = VK_NULL_HANDLE;
     }
 
-    void CommandBuffer::DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count)
+    void CommandBuffer::DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count, uint32_t stride)
     {
         ZENGINE_VALIDATE_ASSERT(m_command_buffer != nullptr, "Command buffer can't be null")
         if (m_active_pipeline && buffer != VK_NULL_HANDLE && draw_count > 0)
         {
-            vkCmdDrawIndirect(m_command_buffer, buffer, offset, draw_count, sizeof(VkDrawIndirectCommand));
+            vkCmdDrawIndirect(m_command_buffer, buffer, offset, draw_count, stride);
         }
     }
 

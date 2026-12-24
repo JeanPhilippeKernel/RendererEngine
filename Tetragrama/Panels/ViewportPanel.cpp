@@ -124,6 +124,30 @@ namespace Tetragrama::Panels
         }
     }
 
+    void ViewportPanel::BuildViewModeControl(ZUIContext* ctx, ZEngine::Rendering::SceneViewMode& mode)
+    {
+        using ZEngine::Rendering::SceneViewMode;
+        const bool unlit   = mode == SceneViewMode::Unlit;
+        const auto control = ZUIEditorControl(ctx, "##vp_lit", ZUIIcon::Sun, unlit ? "Unlit" : "Lit", true);
+        if (control.Flags & ZUI_SignalClicked)
+        {
+            const auto* bounds = ZUIStateGetOrInsert(&ctx->StateStore, control.Key);
+            ZUIOpenPopup(ctx, "##vp_view_mode_menu", bounds ? bounds->ScreenMinX : ctx->MousePos[0], bounds ? bounds->ScreenMaxY : ctx->MousePos[1]);
+        }
+        if (ZUIBeginPopup(ctx, "##vp_view_mode_menu"))
+        {
+            if (ZUIMenuItemEx(ctx, "Lit", nullptr, !unlit))
+            {
+                mode = SceneViewMode::Lit;
+            }
+            if (ZUIMenuItemEx(ctx, "Unlit", nullptr, unlit))
+            {
+                mode = SceneViewMode::Unlit;
+            }
+            ZUIEndPopup(ctx);
+        }
+    }
+
     void ViewportPanel::BuildTransformToolbar(ZUIContext* ctx, EditorSession& session)
     {
         const auto& state = session.GizmoSettings();
@@ -297,9 +321,7 @@ namespace Tetragrama::Panels
             left->Gap        = 5.f;
             ZUIEditorControl(ctx, "##vp_menu", ZUIIcon::Menu, nullptr, false);
             BuildProjectionControl(ctx, app->Session, app->CameraController);
-            // Only lit rendering is currently available. Do not present a
-            // dropdown that accepts clicks but has no view-mode action.
-            ZUIEditorControl(ctx, "##vp_lit", ZUIIcon::Sun, "Lit", false, false, nullptr, true);
+            BuildViewModeControl(ctx, app->SceneViewMode);
             ZUIEditorControl(ctx, "##vp_show", ZUIIcon::Count, "Show", true);
             ZUIEndRow(ctx);
 

@@ -5,6 +5,18 @@ an outliner, inspector, viewport, camera navigation, and the asset workflow.
 The underlying engine uses ECS entities and components, and synchronizes scene
 state to the renderer.
 
+## Viewport lighting
+
+The viewport's **Lit** menu switches between Lit and Unlit. Lit uses scene
+lighting; Unlit displays material base colors without lighting or cast shadows.
+This is a viewport preference and does not modify the scene or its materials.
+
+The first directional light casts cascaded shadows in Lit view. The current
+implementation covers 200 world units from the camera, uses four 1024-pixel
+maps, and includes opaque and masked casters. Point and spot lights, blended
+casters, and objects more than 100 units upstream of the visible cascade are
+not included. Shadow quality and range are not yet configurable.
+
 ## Current boundary
 
 Persistent, cross-machine scene documents are an active production program.

@@ -8,6 +8,7 @@
 #include <ZEngine/Rendering/Renderers/Compute/SkyEnvironmentBakePass.h>
 #include <ZEngine/Rendering/Renderers/GraphicRenderer.h>
 #include <ZEngine/Rendering/Renderers/Graphics/AssetPreviewPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/CascadeShadowPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/DepthPrePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/EnvironmentBackgroundPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GbufferPass.h>
@@ -164,7 +165,8 @@ namespace ZEngine::Rendering::Renderers
             RenderSceneData->MaterialBuffers[i]            = Device->GpuMem.AllocateBuffer(DefaultBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, material_names[i]);
             RenderSceneData->LightBuffers[i]               = Device->GpuMem.AllocateBuffer(sizeof(Scenes::LightArrayUBO), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, light_names[i]);
             RenderSceneData->SelectionTokenStateBuffers[i] = Device->GpuMem.AllocateBuffer((Scenes::SceneData::MAX_DRAW_COMMANDS + 1) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, selection_token_names[i]);
-            RenderSceneData->CullingInputBuffers[i]        = Device->GpuMem.AllocateBuffer(culling_input_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, culling_input_names[i]);
+            RenderSceneData->CullingInputBuffers[i]        = Device->GpuMem.AllocateBuffer(culling_input_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, culling_input_names[i]);
+            RenderSceneData->ShadowBuffers[i]              = Device->GpuMem.AllocateBuffer(sizeof(Shadows::CascadeShadowData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "CascadeShadowData");
             RenderSceneData->CulledIndirectBuffers[i]      = Device->GpuMem.AllocateBuffer(culled_indirect_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Core::Memory::GpuMemoryDomain::DeviceGeometry, culled_indirect_names[i]);
         }
 
@@ -196,6 +198,7 @@ namespace ZEngine::Rendering::Renderers
         RenderGraph->ImportBuffer(RendererBufferName::RenderData, &RenderSceneData->RenderDataBuffers[0]);
         RenderGraph->ImportBuffer(RendererBufferName::Material, &RenderSceneData->MaterialBuffers[0]);
         RenderGraph->ImportBuffer(RendererBufferName::Light, &RenderSceneData->LightBuffers[0]);
+        RenderGraph->ImportBuffer(RendererBufferName::Shadows, &RenderSceneData->ShadowBuffers[0]);
         RenderGraph->ImportBuffer(RendererBufferName::SelectionTokenState, &RenderSceneData->SelectionTokenStateBuffers[0]);
         // Setup needs one valid imported view to establish declarations. DrawScene
         // updates both pointers to the active frame's views before Execute(),
@@ -269,6 +272,13 @@ namespace ZEngine::Rendering::Renderers
         RenderGraph->AddCallbackPass("Sky Atmosphere Source Mip Generation", m_sky_atmosphere_mip_generation_pass, {.Usage = RGScenePipelineUsage::Atmosphere});
         RenderGraph->AddCallbackPass("Sky Diffuse Irradiance", m_sky_diffuse_irradiance_pass, {.Usage = RGScenePipelineUsage::EnvironmentLighting});
         RenderGraph->AddCallbackPass("Sky Specular Prefilter", m_sky_specular_prefilter_pass, {.Usage = RGScenePipelineUsage::EnvironmentLighting});
+        for (uint32_t cascade = 0; cascade < Shadows::CascadeCount; ++cascade)
+        {
+            auto* pass = ZPushStructCtorArgs<CascadeShadowPass>(Device->Arena, cascade);
+            pass->SetData(&m_shadow_data);
+            const auto target = static_cast<SceneRenderTarget>(static_cast<uint32_t>(SceneRenderTarget::Shadow0) + cascade);
+            RenderGraph->AddCallbackPass(RendererResourceName::ShadowMapNames[cascade], pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(target), .AttachmentTargets = {{target, LoadOperation::CLEAR}}});
+        }
         RenderGraph->AddCallbackPass("Depth Pre-Pass", scene_depth_prepass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(SceneRenderTarget::Depth), .AttachmentTargets = {{SceneRenderTarget::Depth, LoadOperation::CLEAR}}});
         RenderGraph->AddCallbackPass(
             "G-Buffer Pass",
@@ -333,6 +343,7 @@ namespace ZEngine::Rendering::Renderers
         if (RenderSceneData)
         {
             RenderSceneData->ActiveCulledIndirectBuffer = nullptr;
+            RenderSceneData->ActiveCullingInputBuffer   = nullptr;
         }
         ReleaseSceneEnvironmentPreparation();
         ReleaseSharedSceneEnvironmentPreparation();
@@ -394,6 +405,7 @@ namespace ZEngine::Rendering::Renderers
                 Device->GpuMem.FreeBuffer(RenderSceneData->LightBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->SelectionTokenStateBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->CullingInputBuffers[i]);
+                Device->GpuMem.FreeBuffer(RenderSceneData->ShadowBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->CulledIndirectBuffers[i]);
             }
         }
@@ -446,11 +458,13 @@ namespace ZEngine::Rendering::Renderers
         const auto* indirect                        = initial_frame && frame_index < initial_frame->CulledIndirectBuffers.size() ? &initial_frame->CulledIndirectBuffers[frame_index] : &RenderSceneData->CulledIndirectBuffers[frame_index];
         const auto* selection                       = initial_frame && frame_index < initial_frame->SelectionTokenBuffers.size() ? &initial_frame->SelectionTokenBuffers[frame_index] : &RenderSceneData->SelectionTokenStateBuffers[frame_index];
         RenderSceneData->ActiveCulledIndirectBuffer = indirect;
+        RenderSceneData->ActiveCullingInputBuffer   = culling;
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Transform, transforms), "Transform buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::RenderData, draws), "Render data buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::SelectionTokenState, selection), "Selection token state buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Material, materials), "Material buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Light, lights), "Light buffer is not imported into the render graph")
+        ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Shadows, &RenderSceneData->ShadowBuffers[frame_index]), "Shadow buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::CullingInput, culling), "Culling input buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::CulledIndirect, indirect), "Culled indirect buffer is not imported into the render graph")
 
@@ -958,7 +972,17 @@ namespace ZEngine::Rendering::Renderers
             const auto                       view_class  = Scenes::ClassifyAtmosphereView(atmosphere, frame.View.Camera.Position);
             const bool                       composited  = m_atmosphere_view_resources_supported && snapshot->Config.IsAtmosphere() && snapshot->Atmosphere.Valid() && snapshot->CelestialLight.IsAvailable && snapshot->CelestialLight.IsValid() && (view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere);
             const SceneDescriptorEnvironment environment = {
-                .SourceRadiance = &m_shared_scene_texture_sources[0], .DiffuseIrradiance = &m_shared_scene_texture_sources[3], .SpecularEnvironment = &m_shared_scene_texture_sources[4], .BrdfIntegrationLut = &m_shared_scene_texture_sources[5], .AtmosphereTransmittance = &m_shared_scene_texture_sources[1], .AtmosphereMultiscattering = &m_shared_scene_texture_sources[2], .UseCompositedSceneColor = composited, .GridLabelFont = &m_shared_scene_grid_font_source, .SelectionTokenBuffers = frame.SelectionTokenBuffers, .GridLabelsEnabled = labels_enabled};
+                .SourceRadiance            = &m_shared_scene_texture_sources[0],
+                .DiffuseIrradiance         = &m_shared_scene_texture_sources[3],
+                .SpecularEnvironment       = &m_shared_scene_texture_sources[4],
+                .BrdfIntegrationLut        = &m_shared_scene_texture_sources[5],
+                .AtmosphereTransmittance   = &m_shared_scene_texture_sources[1],
+                .AtmosphereMultiscattering = &m_shared_scene_texture_sources[2],
+                .UseCompositedSceneColor   = composited,
+                .GridLabelFont             = &m_shared_scene_grid_font_source,
+                .SelectionTokenBuffers     = frame.SelectionTokenBuffers,
+                .GridLabelsEnabled         = labels_enabled,
+                .ShadowBuffers             = RenderSceneData ? std::span<const Core::Memory::BufferView>(RenderSceneData->ShadowBuffers) : std::span<const Core::Memory::BufferView>{}};
             const auto descriptors = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
             if (descriptors == RGScenePipelinePreparationState::Preparing)
             {
@@ -1148,8 +1172,19 @@ namespace ZEngine::Rendering::Renderers
                     const auto                       atmosphere     = Scenes::MakeAtmosphereViewSettings(prepared_snapshot->Config.Atmosphere, preparation.Input.Sky.Atmosphere);
                     const auto                       view_class     = Scenes::ClassifyAtmosphereView(atmosphere, frame.View.Camera.Position);
                     const bool                       use_composited = m_atmosphere_view_resources_supported && prepared_snapshot->Config.IsAtmosphere() && prepared_snapshot->Atmosphere.Valid() && prepared_snapshot->CelestialLight.IsAvailable && prepared_snapshot->CelestialLight.IsValid() && (view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere);
-                    const SceneDescriptorEnvironment environment    = {.SourceRadiance = &m_scene_texture_sources[0], .DiffuseIrradiance = &m_scene_texture_sources[3], .SpecularEnvironment = &m_scene_texture_sources[4], .BrdfIntegrationLut = &m_scene_texture_sources[5], .AtmosphereTransmittance = &m_scene_texture_sources[1], .AtmosphereMultiscattering = &m_scene_texture_sources[2], .UseCompositedSceneColor = use_composited, .GridLabelFont = &m_scene_grid_font_source, .SelectionTokenBuffers = frame.SelectionTokenBuffers, .GridLabelsEnabled = grid_labels_enabled};
-                    const auto                       descriptors    = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
+                    const SceneDescriptorEnvironment environment    = {
+                        .SourceRadiance            = &m_scene_texture_sources[0],
+                        .DiffuseIrradiance         = &m_scene_texture_sources[3],
+                        .SpecularEnvironment       = &m_scene_texture_sources[4],
+                        .BrdfIntegrationLut        = &m_scene_texture_sources[5],
+                        .AtmosphereTransmittance   = &m_scene_texture_sources[1],
+                        .AtmosphereMultiscattering = &m_scene_texture_sources[2],
+                        .UseCompositedSceneColor   = use_composited,
+                        .GridLabelFont             = &m_scene_grid_font_source,
+                        .SelectionTokenBuffers     = frame.SelectionTokenBuffers,
+                        .GridLabelsEnabled         = grid_labels_enabled,
+                        .ShadowBuffers             = RenderSceneData ? std::span<const Core::Memory::BufferView>(RenderSceneData->ShadowBuffers) : std::span<const Core::Memory::BufferView>{}};
+                    const auto descriptors = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
                     if (descriptors == RGScenePipelinePreparationState::Preparing)
                     {
                         return;
@@ -1330,6 +1365,47 @@ namespace ZEngine::Rendering::Renderers
         }
         PollSkyBake();
         return true;
+    }
+
+    bool GraphicRenderer::PrepareCascadeShadows(uint32_t frame_index, const Cameras::CameraFrameData& camera, const Scenes::LightArrayUBO& lights)
+    {
+        if (!Device || !RenderSceneData || frame_index >= Scenes::SceneData::MAX_FRAMES_IN_FLIGHT)
+        {
+            return false;
+        }
+        m_shadow_data = {};
+        if (lights.DirectionalCount > 0)
+        {
+            const auto& direction = lights.DirectionalLights[0].Direction;
+            (void) Shadows::BuildCascadeShadowData(camera, {direction.x, direction.y, direction.z}, &m_shadow_data);
+        }
+        VkResult status = VK_SUCCESS;
+        if (!Device->GpuMem.WriteHostBuffer(RenderSceneData->ShadowBuffers[frame_index], &m_shadow_data, sizeof(m_shadow_data), 0, &status))
+        {
+            Device->CheckDeviceLost(status, "Cascade shadow frame upload");
+            return false;
+        }
+        return true;
+    }
+
+    void GraphicRenderer::SetViewMode(SceneViewMode mode)
+    {
+        if (m_lighting_pass)
+        {
+            m_lighting_pass->SetViewMode(mode);
+        }
+        if (m_transparent_pass)
+        {
+            m_transparent_pass->SetViewMode(mode);
+        }
+        if (m_tone_mapping_pass)
+        {
+            m_tone_mapping_pass->SetViewMode(mode);
+        }
+        if (m_sky_composite_pass)
+        {
+            m_sky_composite_pass->SetViewMode(mode);
+        }
     }
 
     void GraphicRenderer::BeginSkyFrame(const Cameras::CameraFrameData& camera)

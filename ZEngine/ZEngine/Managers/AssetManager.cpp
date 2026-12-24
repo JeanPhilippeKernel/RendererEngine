@@ -1073,6 +1073,7 @@ namespace ZEngine::Managers
         gpu_mat.AmbientColor                    = {mat.AmbientColor[0], mat.AmbientColor[1], mat.AmbientColor[2], mat.AmbientColor[3]};
         gpu_mat.Factors                         = {mat.Factors[0], mat.Factors[1], mat.Factors[2], mat.Factors[3]};
         gpu_mat.AlphaMode                       = mat.AlphaMode;
+        gpu_mat.Shading                         = mat.Shading;
 
         // Resolve handle for each texture slot: UUID lookup first, then fall back to
         // uploading from the stored path — handles scene-reload and dragged-.zmesh cases
@@ -1632,7 +1633,7 @@ namespace ZEngine::Managers
                 }
             }
         }
-        if (source.AlphaMode != gpu.AlphaMode)
+        if (source.AlphaMode != gpu.AlphaMode || source.Shading != gpu.Shading)
         {
             return false;
         }
