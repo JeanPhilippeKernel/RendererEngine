@@ -19,7 +19,7 @@ namespace Tetragrama::Panels
     ZUIPanelManagerComponent::ZUIPanelManagerComponent()
     {
         // Keep the exact keys already written by workspace snapshots, including the importer's alias.
-        ZUIPanelView* const built_ins[BuiltInCount] = {&viewport, &hierarchy, &output, &inspector, &project, &profiler, &importer};
+        ZUIPanelView* const built_ins[BuiltInCount] = {&viewport, &hierarchy, &output, &inspector, &project, &profiler, &importer, &settings};
         profiler.MenuTitle                          = "Memory Profiler";
         for (auto* view : built_ins)
         {
@@ -79,6 +79,8 @@ namespace Tetragrama::Panels
         hierarchy.m_layer            = parent;
         inspector.m_layer            = parent;
         project.m_layer              = parent;
+        settings.ParentLayer         = parent;
+        settings.ShellPanelManager   = &Manager;
         if (auto* engine = ZEngine::Engine::GetContext())
         {
             if (auto* assets = ZEngine::Managers::AssetManager::Instance())
@@ -167,10 +169,12 @@ namespace Tetragrama::Panels
         viewport.Closeable  = false; // Main viewport is permanent — no close button
         profiler.Visible    = false; // Hidden by default; opened from status bar
         importer.Visible    = false; // Hidden by default; opened from status bar
+        settings.Visible    = false; // Opened from the toolbar or Tools menu
         auto* p_vp          = Manager.AddPanel(ZUIDockHashName("Viewport"));
         Manager.AddView(p_vp, &viewport);
         Manager.AddView(p_vp, &profiler); // Tabs on the Viewport dock slot
         Manager.AddView(p_vp, &importer);
+        Manager.AddView(p_vp, &settings);
 
         auto* p_insp = Manager.AddPanel(ZUIDockHashName("Details"));
         Manager.AddView(p_insp, &inspector);

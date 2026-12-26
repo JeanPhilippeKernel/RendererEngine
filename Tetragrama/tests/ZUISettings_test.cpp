@@ -1,12 +1,18 @@
 #include <Tetragrama/Components/ZUI/ZUIDockspaceComponent.h>
 #include <Tetragrama/Components/ZUI/ZUIRecentScenes.h>
 #include <Tetragrama/Editor.h>
+#include <Tetragrama/Panels/SettingsPanel.h>
+#include <ZEngine/Applications/AppRenderPipeline.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
+#include <ZEngine/Core/VFS/VFSContext.h>
+#include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/ECS/Components/LightComponent.h>
 #include <ZEngine/ECS/Components/NameComponent.h>
 #include <ZEngine/ECS/Components/UUIDComponent.h>
 #include <ZEngine/Engine.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Helpers/ThreadPool.h>
+#include <ZEngine/Rendering/RendererSettingsFile.h>
 #include <ZEngine/UI/ZUIInput.h>
 #include <ZEngine/UI/ZUIWidgets.h>
 #include <gtest/gtest.h>
@@ -16,54 +22,67 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
+#include "../../ZEngine/tests/TemporaryDirectory.h"
 
 using namespace ZEngine::UI;
 using ZEngine::Helpers::secure_strlen;
 
-namespace Tetragrama::Components
+namespace Tetragrama::Panels
 {
-    struct ZUISettingsTestAccess
+    struct SettingsPanelTestAccess
     {
-        static void Open(ZUIDockspaceComponent& component, int page)
+        static void Open(SettingsPanel& component, int page)
         {
-            component.m_settings_open = true;
+            component.Visible         = true;
             component.m_settings_page = page;
         }
-        static void Close(ZUIDockspaceComponent& component)
+        static void Close(SettingsPanel& component)
         {
-            component.m_settings_open = false;
+            component.Visible = false;
         }
-        static void OpenAll(ZUIDockspaceComponent& component)
+        static void OpenAll(SettingsPanel& component)
         {
             for (auto& open : component.m_sky_sections)
             {
                 open = true;
             }
         }
-        static bool Section(const ZUIDockspaceComponent& component, int index)
+        static bool Section(const SettingsPanel& component, int index)
         {
             return component.m_sky_sections[index];
         }
+        static void BindRendererProject(Tetragrama::Editor& editor, ZEngine::Core::VFS::IVFSContext* project)
+        {
+            editor.m_renderer_settings_project = project;
+        }
     };
-} // namespace Tetragrama::Components
+} // namespace Tetragrama::Panels
 
 class ZUISettingsTest : public testing::Test
 {
 protected:
-    using Access                                                = Tetragrama::Components::ZUISettingsTestAccess;
-    ZEngine::Core::Memory::MemoryManager          memory        = {};
-    ZUIContext                                    ctx           = {};
-    ZUIGlyph                                      glyphs[96]    = {};
-    ZUIFont                                       font          = {};
-    ZUIFontAtlas                                  atlas         = {};
-    Tetragrama::EditorScene                       scene         = {};
-    Tetragrama::EditorConfiguration               configuration = {};
-    std::unique_ptr<Tetragrama::Editor>           editor        = {};
-    Tetragrama::Layers::ZUILayer                  layer         = {};
-    Tetragrama::Components::ZUIDockspaceComponent component     = {};
-    ZUIPanelManager                               panels        = {};
-    ZEngine::ECS::Scene                           world         = {};
-    std::unique_ptr<ZEngine::EngineContext>       engine        = {};
+    using Access                                                     = Tetragrama::Panels::SettingsPanelTestAccess;
+    static constexpr float                        SettingsWidth      = 760.f;
+    static constexpr float                        SettingsHeight     = 520.f;
+    static constexpr int                          RendererPage       = 2;
+    static constexpr int                          ThemePage          = 3;
+    static constexpr size_t                       GlyphCount         = 96;
+    static constexpr int                          LayoutPage         = 4;
+    ZEngine::Core::Memory::MemoryManager          memory             = {};
+    ZUIContext                                    ctx                = {};
+    ZUIGlyph                                      glyphs[GlyphCount] = {};
+    ZUIFont                                       font               = {};
+    ZUIFontAtlas                                  atlas              = {};
+    Tetragrama::EditorScene                       scene              = {};
+    Tetragrama::EditorConfiguration               configuration      = {};
+    std::unique_ptr<Tetragrama::Editor>           editor             = {};
+    Tetragrama::Layers::ZUILayer                  layer              = {};
+    Tetragrama::Components::ZUIDockspaceComponent component          = {};
+    ZUIPanelManager                               panels             = {};
+    Tetragrama::Panels::SettingsPanel             settings           = {};
+    ZEngine::ECS::Scene                           world              = {};
+    std::unique_ptr<ZEngine::EngineContext>       engine             = {};
 
     void                                          SetUp() override
     {
@@ -77,7 +96,7 @@ protected:
             glyph.AdvanceX = 5.5f;
         }
         font.Glyphs     = glyphs;
-        font.GlyphCount = 96;
+        font.GlyphCount = GlyphCount;
         font.LineHeight = 13.f;
         atlas.Body = atlas.Small = atlas.Large = atlas.Header = atlas.Heading = atlas.Tiny = &font;
         ctx.Atlas                                                                          = &atlas;
@@ -98,9 +117,11 @@ protected:
         editor->Configuration = &configuration;
         layer.CurrentApp      = editor.get();
         component.Initialize(&layer);
-        Access::Open(component, 1);
+        Access::Open(settings, 1);
         panels.Init(&memory.MainArena);
         component.ShellPanelManager = &panels;
+        settings.ParentLayer        = &layer;
+        settings.ShellPanelManager  = &panels;
     }
     void TearDown() override
     {
@@ -159,6 +180,13 @@ protected:
     {
         ZUIBeginFrame(&ctx, 1.f / 60.f);
         component.BuildUI(&ctx);
+        if (settings.Visible)
+        {
+            ZUIBeginColumn(&ctx, "##settings_test_host", ZPx(SettingsWidth), ZPx(SettingsHeight));
+            float rect[] = {0.f, 0.f, SettingsWidth, SettingsHeight};
+            settings.BuildContent(&ctx, rect);
+            ZUIEndColumn(&ctx);
+        }
         ZUIEndFrame(&ctx);
     }
     void Toggle(const char* key, bool space = false)
@@ -195,7 +223,7 @@ TEST_F(ZUISettingsTest, ShellUsesSceneTerminologyAndPreservesDirtySceneTitles)
         }
         void BuildContent(ZUIContext*, float[4]) override {}
     } view = {};
-    Access::Close(component);
+    Access::Close(settings);
     auto* panel = panels.AddPanel(100);
     panels.AddView(panel, &view);
     configuration.ProjectName.init(&memory.MainArena, "Terminology");
@@ -224,7 +252,7 @@ TEST_F(ZUISettingsTest, ShellUsesTheCurrentDocumentNameAfterSceneReplacement)
         }
         void BuildContent(ZUIContext*, float[4]) override {}
     } view = {};
-    Access::Close(component);
+    Access::Close(settings);
     auto* panel = panels.AddPanel(100);
     panels.AddView(panel, &view);
     configuration.ActiveSceneName.init(&memory.MainArena, "Startup Scene");
@@ -236,7 +264,7 @@ TEST_F(ZUISettingsTest, ShellUsesTheCurrentDocumentNameAfterSceneReplacement)
 
 TEST_F(ZUISettingsTest, FileAndRecentMenusUseSceneTerminology)
 {
-    Access::Close(component);
+    Access::Close(settings);
     component.Initialize(nullptr); // No workspace or file-system interaction is needed for these labels.
     Toggle("File##menu_File");
     ctx.EnterPressed = false;
@@ -493,19 +521,28 @@ TEST(RecentScenesTest, ExtremeTimestampsCannotOverflowAgeLabels)
     RecentScenes::Age(0, nullptr, 0);
 }
 
+TEST_F(ZUISettingsTest, SettingsContentIsAnOrdinaryPanelWithoutAModalFocusTrap)
+{
+    Frame();
+    ASSERT_NE(Find("##stg_win"), nullptr);
+    EXPECT_EQ(Find("##stg_dim"), nullptr);
+    EXPECT_EQ(ctx.ModalBox, nullptr);
+    EXPECT_FALSE(Find("##stg_win")->Flags & (ZUI_FloatX | ZUI_FloatY));
+}
+
 TEST_F(ZUISettingsTest, DefaultsAndModeSwitchesPreserveEverySectionFlag)
 {
     Frame();
     for (int i = 0; i < 11; ++i)
     {
-        EXPECT_EQ(Access::Section(component, i), i == 0 || i == 1 || i == 10);
+        EXPECT_EQ(Access::Section(settings, i), i == 0 || i == 1 || i == 10);
     }
     EXPECT_NE(Find("##sky_mode_r"), nullptr);
     EXPECT_EQ(Find("##sky_atm_planet_center_r"), nullptr);
     EXPECT_EQ(Find("##ch_Gradient"), nullptr);
     Toggle("##ch_Planet");
     EXPECT_NE(Find("##sky_atm_planet_center_r"), nullptr);
-    EXPECT_TRUE(Access::Section(component, 2));
+    EXPECT_TRUE(Access::Section(settings, 2));
     scene.Sky.Mode = ZEngine::Rendering::Scenes::SkyMode::SkySphere;
     Frame();
     EXPECT_EQ(Find("##ch_Planet"), nullptr);
@@ -519,14 +556,14 @@ TEST_F(ZUISettingsTest, DefaultsAndModeSwitchesPreserveEverySectionFlag)
     scene.Sky.Mode = ZEngine::Rendering::Scenes::SkyMode::Atmosphere;
     Frame();
     EXPECT_NE(Find("##sky_atm_planet_center_r"), nullptr);
-    EXPECT_TRUE(Access::Section(component, 8));
+    EXPECT_TRUE(Access::Section(settings, 8));
     Toggle("##ch_Planet", true);
     EXPECT_EQ(Find("##sky_atm_planet_center_r"), nullptr);
 }
 
 TEST_F(ZUISettingsTest, AllOpenAtDefaultSizeUsesExactControlWidthsAndScrolls)
 {
-    Access::OpenAll(component);
+    Access::OpenAll(settings);
     Frame();
     Frame();
     ASSERT_NE(Find("##stg_win"), nullptr);
@@ -593,10 +630,10 @@ TEST_F(ZUISettingsTest, HeaderHasCorrectHeightAndFullSurfaceMouseAndKeyboardTogg
     ctx.MouseDown[0]     = false;
     ctx.MouseReleased[0] = true;
     Frame();
-    EXPECT_FALSE(Access::Section(component, 1));
+    EXPECT_FALSE(Access::Section(settings, 1));
     EXPECT_EQ(Find("##sky_intensity_r"), nullptr);
     Toggle("##ch_Environment light", true);
-    EXPECT_TRUE(Access::Section(component, 1));
+    EXPECT_TRUE(Access::Section(settings, 1));
     EXPECT_FALSE(ctx.SpacePressed);
     EXPECT_TRUE(Find("##ch_Environment light")->Flags & ZUI_KeyboardFocused);
 }
@@ -627,7 +664,7 @@ TEST_F(ZUISettingsTest, ResetSkyRestoresAllModesMarksDirtyAndKeepsApplicationCam
 
 TEST_F(ZUISettingsTest, ThemeHasOnlyDarkCardAndResetAffectsOnlyCurrentPage)
 {
-    Access::Open(component, 3);
+    Access::Open(settings, ThemePage);
     Frame();
     ASSERT_NE(Find("##ch_Appearance"), nullptr);
     ASSERT_NE(Find("##ch_Motion"), nullptr);
@@ -644,7 +681,7 @@ TEST_F(ZUISettingsTest, ThemeHasOnlyDarkCardAndResetAffectsOnlyCurrentPage)
     EXPECT_FALSE(ctx.Style.ReducedMotion);
     EXPECT_TRUE(configuration.DarkTheme);
     EXPECT_FLOAT_EQ(scene.Sky.EnvironmentIntensity, 9.f);
-    Access::Open(component, 2);
+    Access::Open(settings, RendererPage);
     Frame();
     const auto* reset = Find("Reset##stg_reset");
     ASSERT_NE(reset, nullptr);
@@ -653,6 +690,258 @@ TEST_F(ZUISettingsTest, ThemeHasOnlyDarkCardAndResetAffectsOnlyCurrentPage)
     ctx.Style.ReducedMotion = true;
     Toggle("Reset##stg_reset");
     EXPECT_TRUE(ctx.Style.ReducedMotion);
+}
+
+TEST_F(ZUISettingsTest, RendererUsesCollapsibleSectionsAndDisablesChangesWithoutAProject)
+{
+    Access::Open(settings, RendererPage);
+    Frame();
+    Frame();
+    EXPECT_NE(Find("##settings_rows_Anti-Aliasing"), nullptr);
+    EXPECT_NE(Find("##settings_rows_FXAA"), nullptr);
+    ASSERT_NE(Find("##renderer_edge"), nullptr);
+    EXPECT_TRUE(Find("##renderer_edge")->Flags & ZUI_Disabled);
+    ASSERT_NE(Find("Apply##renderer_apply"), nullptr);
+    EXPECT_TRUE(Find("Apply##renderer_apply")->Flags & ZUI_Disabled);
+    Toggle("##ch_FXAA", true);
+    EXPECT_EQ(Find("##settings_rows_FXAA"), nullptr);
+}
+
+TEST_F(ZUISettingsTest, ApplyingRendererChangesPersistsThemAndUpdatesTheEditor)
+{
+    namespace VFS                 = ZEngine::Core::VFS;
+    namespace Rendering           = ZEngine::Rendering;
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    VFS::VFSMemoryBackend engine_assets = {};
+    ASSERT_TRUE(engine_assets.InitializeOwned(ZMega(2), 32).Succeeded());
+    ASSERT_TRUE(project.Mount(&engine_assets, VFS::VFSPath::Parse("/ZodiacEngine").Value(), -1).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Access::Open(settings, RendererPage);
+    Frame();
+    Frame();
+    Toggle("##combo_btn_##renderer_aa_method");
+    ctx.EnterPressed = false;
+    Frame();
+    ASSERT_NE(Find("FXAA"), nullptr);
+    Toggle("FXAA");
+    EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    Rendering::RendererSettings unsaved = {};
+    EXPECT_EQ(Rendering::LoadRendererSettings(project, &unsaved).Error(), VFS::VFSError::NotFound);
+    ctx.EnterPressed = false;
+    Frame();
+    ctx.FocusKey          = Key("##renderer_edge");
+    ctx.KeyboardFocus     = true;
+    ctx.ArrowRightPressed = true;
+    Frame();
+    ctx.ArrowRightPressed = false;
+    EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    Toggle("Apply##renderer_apply");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (editor->RendererSettingsOperationState() == Tetragrama::Editor::RendererSettingsOperation::Saving && std::chrono::steady_clock::now() < deadline)
+    {
+        editor->PollRendererSettingsOperation();
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saved);
+    EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    EXPECT_GT(editor->ProjectRendererSettings().Fxaa.EdgeThreshold, Rendering::FxaaSettings::DefaultEdgeThreshold);
+    Rendering::RendererSettings saved = {};
+    ASSERT_TRUE(Rendering::LoadRendererSettings(project, &saved).Succeeded());
+    EXPECT_EQ(saved.AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    EXPECT_FLOAT_EQ(saved.Fxaa.EdgeThreshold, editor->ProjectRendererSettings().Fxaa.EdgeThreshold);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, RendererRevertAndCloseDiscardOnlyThePreview)
+{
+    namespace VFS                 = ZEngine::Core::VFS;
+    namespace Rendering           = ZEngine::Rendering;
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Access::Open(settings, RendererPage);
+    Frame();
+    Toggle("##combo_btn_##renderer_aa_method");
+    ctx.EnterPressed = false;
+    Frame();
+    Toggle("FXAA");
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    Toggle("Revert##renderer_revert");
+    ctx.EnterPressed = false;
+    Frame();
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    Toggle("##combo_btn_##renderer_aa_method");
+    ctx.EnterPressed = false;
+    Frame();
+    Toggle("FXAA");
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    Access::Close(settings);
+    settings.DiscardRendererDraft();
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    Rendering::RendererSettings saved = {};
+    EXPECT_EQ(Rendering::LoadRendererSettings(project, &saved).Error(), VFS::VFSError::NotFound);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, RendererSaveFinishesAfterThePanelCloses)
+{
+    namespace VFS       = ZEngine::Core::VFS;
+    namespace Rendering = ZEngine::Rendering;
+    using ZEngine::Helpers::ThreadPoolHelper;
+    constexpr uint32_t WorkerCount = 2;
+    ThreadPoolHelper::Shutdown();
+    ThreadPoolHelper::Pool = ZEngine::Helpers::CreateScope<ZEngine::Helpers::ThreadPool>(WorkerCount);
+    struct Gate
+    {
+        std::atomic<bool> Started = false;
+        std::atomic<bool> Release = false;
+        ~Gate()
+        {
+            Release.store(true, std::memory_order_release);
+            ThreadPoolHelper::Shutdown();
+            ThreadPoolHelper::Initialize();
+        }
+    } gate;
+    ASSERT_TRUE(ThreadPoolHelper::Submit(&gate, [](void* context) {
+        auto& gate = *static_cast<Gate*>(context);
+        gate.Started.store(true, std::memory_order_release);
+        while (!gate.Release.load(std::memory_order_acquire))
+        {
+            std::this_thread::yield();
+        }
+    }));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!gate.Started.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(gate.Started.load(std::memory_order_acquire));
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Rendering::RendererSettings draft = {};
+    draft.AntiAliasingMode            = Rendering::AntiAliasing::Fxaa;
+    ASSERT_TRUE(editor->PreviewRendererSettings(draft));
+    ASSERT_TRUE(editor->SetProjectRendererSettings(draft));
+    EXPECT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saving);
+    editor->DiscardRendererSettingsPreview();
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    gate.Release.store(true, std::memory_order_release);
+    while (editor->RendererSettingsOperationState() == Tetragrama::Editor::RendererSettingsOperation::Saving && std::chrono::steady_clock::now() < deadline)
+    {
+        editor->PollRendererSettingsOperation();
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saved);
+    Rendering::RendererSettings saved = {};
+    ASSERT_TRUE(Rendering::LoadRendererSettings(project, &saved).Succeeded());
+    EXPECT_EQ(saved.AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, RendererSaveRefusalPreservesThePreviewAndSavedSettings)
+{
+    namespace VFS       = ZEngine::Core::VFS;
+    namespace Rendering = ZEngine::Rendering;
+    using ZEngine::Helpers::ThreadPoolHelper;
+    ThreadPoolHelper::Shutdown();
+    struct RestorePool
+    {
+        ~RestorePool()
+        {
+            ThreadPoolHelper::Initialize();
+        }
+    } restore;
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Rendering::RendererSettings draft = {};
+    draft.AntiAliasingMode            = Rendering::AntiAliasing::Fxaa;
+    ASSERT_TRUE(editor->PreviewRendererSettings(draft));
+    ASSERT_TRUE(editor->SetProjectRendererSettings(draft));
+    editor->PollRendererSettingsOperation();
+    EXPECT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Failed);
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    Rendering::RendererSettings saved = {};
+    EXPECT_EQ(Rendering::LoadRendererSettings(project, &saved).Error(), VFS::VFSError::NotFound);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, RendererSavePublishesToADiskProject)
+{
+    namespace VFS = ZEngine::Core::VFS;
+    namespace Rendering = ZEngine::Rendering;
+    ZEngine::Tests::TemporaryDirectory directory = {};
+    std::error_code error = {};
+    ASSERT_TRUE(directory.Create("zengine_renderer_preview", error));
+    VFS::VFSDiskBackend backend = {};
+    const auto native = directory.Path().generic_u8string();
+    backend.Initialize(reinterpret_cast<cstring>(native.c_str()), VFS::VFSBackendCaps::Read | VFS::VFSBackendCaps::Write, &memory.MainArena);
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Rendering::RendererSettings draft = {};
+    draft.AntiAliasingMode = Rendering::AntiAliasing::Fxaa;
+    ASSERT_TRUE(editor->PreviewRendererSettings(draft));
+    ASSERT_TRUE(editor->SetProjectRendererSettings(draft));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (editor->RendererSettingsOperationState() == Tetragrama::Editor::RendererSettingsOperation::Saving && std::chrono::steady_clock::now() < deadline)
+    {
+        editor->PollRendererSettingsOperation();
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saved);
+    Rendering::RendererSettings saved = {};
+    ASSERT_TRUE(Rendering::LoadRendererSettings(project, &saved).Succeeded());
+    EXPECT_EQ(saved.AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, DetachedSettingsUpdatesTheMainContextMotionPreference)
+{
+    auto       pipeline     = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    ZUIContext main_context = {};
+    pipeline->ZUICtx        = &main_context;
+    editor->RenderPipeline  = pipeline.get();
+    struct ResetPipeline
+    {
+        Tetragrama::Editor& Editor;
+        ~ResetPipeline()
+        {
+            Editor.RenderPipeline = nullptr;
+        }
+    } reset{*editor};
+
+    Access::Open(settings, ThemePage);
+    Frame();
+    ASSERT_NE(Find("##ui_reduced_motion"), nullptr);
+    Toggle("##cb_##ui_reduced_motion");
+    EXPECT_TRUE(main_context.Style.ReducedMotion);
+    EXPECT_TRUE(ctx.Style.ReducedMotion);
+    Toggle("Reset##stg_reset");
+    EXPECT_FALSE(main_context.Style.ReducedMotion);
+    EXPECT_FALSE(ctx.Style.ReducedMotion);
 }
 
 TEST_F(ZUISettingsTest, DiagnosticsCoverEveryModeAndAssetAndLightCondition)
@@ -684,7 +973,7 @@ TEST_F(ZUISettingsTest, LayoutUsesLabelColumnAndBothResetActionsRestorePanels)
     auto* panel = panels.AddPanel(ZUIDockHashName("Outliner"));
     ASSERT_NE(panel, nullptr);
     panels.AddView(panel, &view);
-    Access::Open(component, 4);
+    Access::Open(settings, LayoutPage);
     Frame();
     auto* row = Find("##lp_r0");
     ASSERT_NE(row, nullptr);
@@ -702,7 +991,7 @@ TEST_F(ZUISettingsTest, LayoutUsesLabelColumnAndBothResetActionsRestorePanels)
 
 TEST_F(ZUISettingsTest, AllSkyHeadersToggleWithoutLosingValuesAndSphereSunValuesStayEnabled)
 {
-    Access::OpenAll(component);
+    Access::OpenAll(settings);
     Frame();
     const char* titles[] = {"Source", "Environment light", "Planet", "Molecular", "Aerosols", "Ozone", "Sun", "Ground", "Diagnostics"};
     for (const char* title : titles)
@@ -735,7 +1024,7 @@ TEST_F(ZUISettingsTest, AllSkyHeadersToggleWithoutLosingValuesAndSphereSunValues
 TEST_F(ZUISettingsTest, ReadOnlyPagesDisableAuthoredControlsButNotSectionsCameraPreferenceOrClose)
 {
     scene.SourceReadOnly = true;
-    Access::OpenAll(component);
+    Access::OpenAll(settings);
     Frame();
     EXPECT_EQ(ctx.DisabledDepth, 0);
     EXPECT_FALSE(ctx.Disabled);
@@ -750,7 +1039,7 @@ TEST_F(ZUISettingsTest, ReadOnlyPagesDisableAuthoredControlsButNotSectionsCamera
     Toggle("Reset##stg_reset");
     ASSERT_TRUE(ProcessSettings());
     EXPECT_FLOAT_EQ(scene.Sky.EnvironmentIntensity, 9.f);
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     Frame();
     EXPECT_TRUE(Find("##sg_cs_s")->Flags & ZUI_Disabled);
     EXPECT_EQ(ctx.DisabledDepth, 0);
@@ -759,7 +1048,7 @@ TEST_F(ZUISettingsTest, ReadOnlyPagesDisableAuthoredControlsButNotSectionsCamera
 
 TEST_F(ZUISettingsTest, OpeningGridWithValidValuesOutsideTheCompactControlRangeDoesNotAuthorChanges)
 {
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     scene.AuthoredGrid.BaseSpacing  = 4.f;
     scene.AuthoredGrid.Origin.y     = 500.f;
     scene.AuthoredGrid.FadeRadius   = 10000.f;
@@ -774,7 +1063,7 @@ TEST_F(ZUISettingsTest, OpeningGridWithValidValuesOutsideTheCompactControlRangeD
 
 TEST_F(ZUISettingsTest, GridSettingsUsePlaneAndUVTerminologyRatherThanFixedGroundAxes)
 {
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     Frame();
     const auto text = Text();
     EXPECT_NE(text.find("Plane Origin Y"), std::string::npos);
@@ -787,7 +1076,7 @@ TEST_F(ZUISettingsTest, GridSettingsUsePlaneAndUVTerminologyRatherThanFixedGroun
 
 TEST_F(ZUISettingsTest, OpeningAndHoveringGridOrActivatingAnotherPageDoesNotSelectTheGrid)
 {
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     const auto revision = editor->Session.Selection().Revision();
     Frame();
     auto* nav = Find("##nav_0");
@@ -819,7 +1108,7 @@ TEST_F(ZUISettingsTest, ExplicitGridRowMouseEnterAndSpaceQueueSelectionWithoutAu
         editor->Session.EndMutationPhase();
         const auto revision = editor->Session.DocumentRevision();
         const auto before   = scene.AuthoredGrid;
-        Access::Open(component, 0);
+        Access::Open(settings, 0);
         Frame();
         auto* nav = Find("##nav_0");
         ASSERT_NE(nav, nullptr);
@@ -873,7 +1162,7 @@ TEST_F(ZUISettingsTest, ExplicitGridSelectionCancelsPreviewAtMutationTimeWithout
     value.Position.x = 9.f;
     ASSERT_TRUE(editor->Session.PreviewTransforms({&value, 1}));
     editor->Session.EndMutationPhase();
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     Frame();
     Toggle("##nav_0");
     EXPECT_TRUE(editor->Session.Active());
@@ -894,7 +1183,7 @@ TEST_F(ZUISettingsTest, ExplicitGridSelectionCancelsPreviewAtMutationTimeWithout
 TEST_F(ZUISettingsTest, ReadOnlyGridRemainsExplicitlySelectableWithoutEnablingAuthoredControls)
 {
     scene.SourceReadOnly = true;
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     Frame();
     Toggle("##nav_0", true);
     EXPECT_EQ(editor->Session.PendingRequestCount(), 1u);
@@ -911,7 +1200,7 @@ TEST_F(ZUISettingsTest, ReadOnlyGridRemainsExplicitlySelectableWithoutEnablingAu
 
 TEST_F(ZUISettingsTest, RetainedGridNavigationCannotSelectANewEpochUntilExplicitlyReactivated)
 {
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     Frame();
     ASSERT_TRUE(editor->Session.BeginMutationPhase());
     ASSERT_TRUE(editor->Session.BindScene(&world));
@@ -928,7 +1217,7 @@ TEST_F(ZUISettingsTest, RetainedGridNavigationCannotSelectANewEpochUntilExplicit
 
 TEST_F(ZUISettingsTest, AGridRowPressCannotCompleteAgainstAReplacementScene)
 {
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     Frame();
     const auto* nav = Find("##nav_0");
     ASSERT_NE(nav, nullptr);
@@ -955,7 +1244,7 @@ TEST_F(ZUISettingsTest, AGridRowPressCannotCompleteAgainstAReplacementScene)
 
 TEST_F(ZUISettingsTest, GridResetQueuesAuthoredValuesThenSynchronizesRuntimeWithoutResettingSky)
 {
-    Access::Open(component, 0);
+    Access::Open(settings, 0);
     scene.AuthoredGrid.BaseSpacing = .7f;
     scene.AuthoredGrid.Origin.y    = 42.f;
     scene.Sky.EnvironmentIntensity = 9.f;

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ZEngine scene cook manifest v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_version", "recipe_revision", "target", "schema_key", "settings", "settings_key", "scenes", "assets", "renderer_settings"],
+  "properties": {
+    "manifest_version": {"const": 2},
+    "recipe_revision": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/recipe_revision"},
+    "target": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/target"},
+    "schema_key": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/schema_key"},
+    "settings": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/settings"},
+    "settings_key": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/settings_key"},
+    "scenes": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/scenes"},
+    "assets": {"$ref": "scene-cooker-manifest-v1.schema.json#/properties/assets"},
+    "renderer_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "anti_aliasing"],
+      "properties": {
+        "version": {"const": 1},
+        "anti_aliasing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method", "fxaa"],
+          "properties": {
+            "method": {"enum": ["none", "fxaa", "taa"]},
+            "fxaa": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["edge_threshold", "minimum_edge_threshold"],
+              "properties": {
+                "edge_threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                "minimum_edge_threshold": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

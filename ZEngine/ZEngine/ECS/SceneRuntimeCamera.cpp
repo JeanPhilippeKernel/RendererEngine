@@ -43,6 +43,8 @@ namespace ZEngine::ECS
             return false;
         }
         Rendering::Cameras::CameraFrameData result = {};
+        constexpr uint32_t EntityGenerationShift = 32;
+        result.TemporalCameraId = (static_cast<uint64_t>(selected.Generation) << EntityGenerationShift) | selected.Index;
         if (!Core::Maths::Geometry::TryInverse(transform->WorldTransform, &result.View))
         {
             SceneDiagnosticError(diagnostics, "The runtime camera transform is not invertible.", SceneDiagnosticCode::InvalidData);

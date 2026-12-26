@@ -208,6 +208,34 @@ namespace ZEngine::Cook
         EXPECT_EQ(Allocator.Statistics().LiveBytes, 0u);
     }
 
+    TEST_F(CookManifestReaderTest, RendererSettingsRequireVersionTwoAndInvalidDataIsRejected)
+    {
+        constexpr double EdgeThreshold    = 0.2;
+        constexpr double MinimumThreshold = 0.04;
+        constexpr double InvalidThreshold = 2.0;
+        auto             ledger           = GoldenJSON();
+        auto             result           = ReadJSON(ledger);
+        ASSERT_TRUE(result.Succeeded());
+        ASSERT_EQ(result.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(Manifest.RendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+        ledger["manifest_version"] = CookManifestRendererVersion;
+        ExpectRebuild(ledger);
+        ledger["renderer_settings"] = {
+            {      "version",                                                                                                                 1},
+            {"anti_aliasing", {{"method", "fxaa"}, {"fxaa", {{"edge_threshold", EdgeThreshold}, {"minimum_edge_threshold", MinimumThreshold}}}}}
+        };
+        result = ReadJSON(ledger);
+        ASSERT_TRUE(result.Succeeded());
+        ASSERT_EQ(result.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(Manifest.RendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+        EXPECT_FLOAT_EQ(Manifest.RendererSettings().Fxaa.EdgeThreshold, static_cast<float>(EdgeThreshold));
+        ledger["manifest_version"] = 1;
+        ExpectRebuild(ledger);
+        ledger["manifest_version"]                                             = CookManifestRendererVersion;
+        ledger["renderer_settings"]["anti_aliasing"]["fxaa"]["edge_threshold"] = InvalidThreshold;
+        ExpectRebuild(ledger);
+    }
+
     TEST_F(CookManifestReaderTest, FixedParserStateRefusesOneByteShortBeforeAllocatingAndPreservesThePreviousManifest)
     {
         ASSERT_EQ(Read(Tests::ManifestGolden).Value(), CookManifestReadStatus::Valid);

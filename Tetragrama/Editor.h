@@ -26,6 +26,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <future>
 #include <vector>
 
 using ZEngine::Core::Containers::FixedArray;
@@ -47,6 +48,7 @@ namespace Tetragrama::Panels
     struct InspectorPanel;
     struct HierarchyPanel;
     struct ZUIPanelManagerComponent;
+    struct SettingsPanelTestAccess;
 } // namespace Tetragrama::Panels
 
 namespace Tetragrama
@@ -91,6 +93,7 @@ namespace Tetragrama
 
         friend struct EditorPickTestAccess;
         friend struct EditorPlayTransitionTestAccess;
+        friend struct Panels::SettingsPanelTestAccess;
 
         EditorConfigurationPtr Configuration = nullptr;
 
@@ -201,37 +204,66 @@ namespace Tetragrama
             return m_cooked_staging_refusal_observed;
         }
 
-        Layers::ZUILayer*                     ZUIUILayer                        = nullptr;
-        Panels::AssetImporterPanel*           AssetImporter                     = nullptr;
-        Panels::ProjectViewPanel*             ContentBrowser                    = nullptr;
-        Panels::InspectorPanel*               Inspector                         = nullptr;
-        Panels::HierarchyPanel*               Hierarchy                         = nullptr;
-        Thumbnails::ThumbnailService*         AssetThumbnails                   = nullptr;
+        Layers::ZUILayer*                                         ZUIUILayer                        = nullptr;
+        Panels::AssetImporterPanel*                               AssetImporter                     = nullptr;
+        Panels::ProjectViewPanel*                                 ContentBrowser                    = nullptr;
+        Panels::InspectorPanel*                                   Inspector                         = nullptr;
+        Panels::HierarchyPanel*                                   Hierarchy                         = nullptr;
+        Thumbnails::ThumbnailService*                             AssetThumbnails                   = nullptr;
 
         /// @brief Editor-only navigation aid; it never changes game-camera behavior.
-        bool                                  ConstrainCameraToAtmosphereGround = false;
+        bool                                                      ConstrainCameraToAtmosphereGround = false;
         // Explicit WP2 fixture. Production authored dragging stays gated by M0.
-        bool                                  EnableGizmoDebug                  = false;
-        ZEngine::Rendering::SceneViewMode     SceneViewMode                     = ZEngine::Rendering::SceneViewMode::Lit;
-        float                                 GizmoLogicalViewportHeight        = 0.f;
+        bool                                                      EnableGizmoDebug                  = false;
+        ZEngine::Rendering::SceneViewMode                         SceneViewMode                     = ZEngine::Rendering::SceneViewMode::Lit;
+        float                                                     GizmoLogicalViewportHeight        = 0.f;
 
-        ZEngine::Core::VFS::VFSDiskBackend    WorkingSpaceBackend               = {};
+        [[nodiscard]] const ZEngine::Rendering::RendererSettings& ProjectRendererSettings() const
+        {
+            return m_renderer_settings;
+        }
+        [[nodiscard]] bool CanEditProjectRendererSettings() const
+        {
+            return m_renderer_settings_project != nullptr;
+        }
+        [[nodiscard]] bool SetProjectRendererSettings(const ZEngine::Rendering::RendererSettings& settings);
+        enum class RendererSettingsOperation : uint8_t
+        {
+            Idle,
+            Saving,
+            Reverting,
+            Saved,
+            Reverted,
+            Failed
+        };
+        [[nodiscard]] bool                      PreviewRendererSettings(const ZEngine::Rendering::RendererSettings& settings);
+        void                                    DiscardRendererSettingsPreview();
+        [[nodiscard]] bool                      RevertRendererSettings();
+        void                                    PollRendererSettingsOperation();
+        [[nodiscard]] RendererSettingsOperation RendererSettingsOperationState() const
+        {
+            return m_renderer_operation;
+        }
+        void                                                      ClearRendererSettingsOperation();
+        [[nodiscard]] const ZEngine::Rendering::RendererSettings& EffectiveRendererSettings() const;
+
+        ZEngine::Core::VFS::VFSDiskBackend                        WorkingSpaceBackend = {};
         // All editor-owned persistent CPU state is bounded by the Editor budget.
-        ZEngine::Core::Memory::ArenaAllocator EditorArena                       = {};
-        EditorSession                         Session                           = {};
-        EditorMeshDrop                        MeshDrop                          = {};
-        Gizmo::Viewport                       GizmoViewport                     = {};
+        ZEngine::Core::Memory::ArenaAllocator                     EditorArena         = {};
+        EditorSession                                             Session             = {};
+        EditorMeshDrop                                            MeshDrop            = {};
+        Gizmo::Viewport                                           GizmoViewport       = {};
 
         /// @brief Drains synthetic/UI history flags without stealing widget undo/redo.
         /// Native shortcuts are queued at event time to preserve their order/count.
         /// Both routes are independent from the presentation mailbox.
-        void                                  ProcessHistoryShortcuts(ZEngine::UI::ZUIContext* ctx);
-        [[nodiscard]] bool                    ProcessGizmoShortcut(const ZEngine::UI::ZUIContext* ctx, ZEngine::UI::ZUIKey key);
+        void                                                      ProcessHistoryShortcuts(ZEngine::UI::ZUIContext* ctx);
+        [[nodiscard]] bool                                        ProcessGizmoShortcut(const ZEngine::UI::ZUIContext* ctx, ZEngine::UI::ZUIKey key);
         /// @brief Process queued edits and interaction termination independently from UI publishing.
-        void                                  UpdateSessionInput(ZEngine::UI::ZUIContext* ctx, bool focused, ZEngine::EngineContext* engine = nullptr);
-        void                                  UpdateGizmoInput(ZEngine::UI::ZUIContext* ctx, bool focused);
-        void                                  RefreshGizmoHitFrame(const ZEngine::UI::ZUIContext* ctx);
-        [[nodiscard]] SceneChangePrompt       SceneChangePromptState() const
+        void                                                      UpdateSessionInput(ZEngine::UI::ZUIContext* ctx, bool focused, ZEngine::EngineContext* engine = nullptr);
+        void                                                      UpdateGizmoInput(ZEngine::UI::ZUIContext* ctx, bool focused);
+        void                                                      RefreshGizmoHitFrame(const ZEngine::UI::ZUIContext* ctx);
+        [[nodiscard]] SceneChangePrompt                           SceneChangePromptState() const
         {
             return m_scene_change.Prompt();
         }
@@ -289,8 +321,12 @@ namespace Tetragrama
         [[nodiscard]] bool                                        CanMovePanelToWindow(uint64_t source_key, uint64_t destination_key) const;
         void                                                      MovePanelToWindow(uint64_t source_key, uint64_t destination_key);
         [[nodiscard]] bool                                        RevealAssetImporter(bool focus);
+        void                                                      OpenEngineSettings();
+        void                                                      CloseEngineSettings();
+        void                                                      SetReducedMotion(bool enabled);
         bool                                                      HandleViewportDrop(cstring path, ZEngine::UI::ZUIDragPayloadKind kind);
         void                                                      ResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager);
+        void                                                      RequestResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager);
         void                                                      FinishFloatingDockHosts();
         bool                                                      OnCloseRequested() override;
         /// Only the isolated runtime world may simulate.
@@ -355,6 +391,13 @@ namespace Tetragrama
         [[nodiscard]] bool                               PublishSceneCandidate(ZEngine::EngineContext& engine, ZEngine::Helpers::Scope<EditorSceneCandidate>& candidate, uint64_t expected_epoch, uint64_t expected_generation = 0, ZEngine::ECS::SceneRequestId request = {});
 
     private:
+        ZEngine::Rendering::RendererSettings                                               m_renderer_settings         = {};
+        ZEngine::Rendering::RendererSettings                                               m_renderer_preview          = {};
+        ZEngine::Rendering::RendererSettings                                               m_renderer_operation_value  = {};
+        std::future<ZEngine::Core::VFS::VFSError>                                          m_renderer_operation_future = {};
+        RendererSettingsOperation                                                          m_renderer_operation        = RendererSettingsOperation::Idle;
+        bool                                                                               m_renderer_preview_active   = false;
+        ZEngine::Core::VFS::IVFSContext*                                                   m_renderer_settings_project = nullptr;
         [[nodiscard]] bool                                                                 ValidateLuaAuthoringForPlay(ZEngine::ECS::Scene&, ZEngine::ECS::SceneDiagnostics*);
         ZEngine::Core::VFS::VFSPath                                                        m_lua_authoring_manifest = {};
         ZEngine::Gameplay::LuaProjectCatalog                                               m_lua_authoring_catalog  = {};

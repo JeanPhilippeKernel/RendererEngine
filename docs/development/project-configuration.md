@@ -17,6 +17,28 @@ Do not hand-edit a Hub-generated `project.json` merely to change an engine
 default. Changes to generated schema, defaults, or persistence belong to the
 Hub. This keeps project creation and installed-engine selection consistent.
 
+The editor owns the separate project file `Settings/Renderer.json`. Commit it
+with the project so renderer choices travel to other machines. A missing file
+uses defaults; if startup finds an invalid or unsupported file, renderer editing
+is disabled, and project cooking fails until it is corrected. Build Game
+captures the settings in its cooked manifest, so the standalone game does not
+read the source project.
+Use a compatible engine version on the other machine; older versions may not
+understand newer renderer settings or cooked manifest versions.
+
+```json
+{
+  "version": 1,
+  "anti_aliasing": {
+    "method": "fxaa",
+    "fxaa": {"edge_threshold": 0.125, "minimum_edge_threshold": 0.03125}
+  }
+}
+```
+
+The available methods are `none`, `fxaa`, and `taa`. The FXAA thresholds must be
+finite values from 0 to 1 and are retained while another method is selected.
+
 For a Lua project, enable Lua gameplay in the Hub when creating the project or
 in **Project Info → Gameplay** before reopening it. The Hub persists the optional
 top-level `"enableLuaGameplay": true` flag without changing the launch arguments.

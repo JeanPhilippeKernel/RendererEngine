@@ -781,6 +781,7 @@ namespace ZEngine::Applications
             frame.RenderTargetW    = m_width;
             frame.RenderTargetH    = m_height;
             frame.ResizeSequence   = m_resize_sequence;
+            frame.RendererSettings = m_candidate->RendererSettings();
             if (!m_host.Publish(*engine, *this, m_candidate, m_request, m_generation, m_camera, frame, &m_scene_diagnostics))
             {
                 if (!m_publication_wait_logged)
@@ -907,6 +908,18 @@ namespace ZEngine::Applications
                         m_steady_generation  = submitted.Generation;
                         m_steady_start_ns    = TimestampNs();
                     }
+                    if (m_camera_cut_probe)
+                    {
+                        constexpr uint64_t CutStart = 12;
+                        constexpr uint64_t CutEnd = 24;
+                        const auto elapsed = submitted.Count - m_steady_start_count;
+                        const bool offset = elapsed >= CutStart && elapsed < CutEnd;
+                        if (offset != m_camera_cut_offset)
+                        {
+                            m_camera_cut_offset = offset;
+                            ZENGINE_CORE_INFO("[CameraCutProbe] offset={} submitted_frames={} accepted_frames={} history_frames={}", offset, elapsed, RenderPipeline->TemporalCommittedFrames(), RenderPipeline->TemporalReusedHistoryFrames())
+                        }
+                    }
                     if (submitted.Count - m_steady_start_count < m_steady_frames)
                     {
                         return;
@@ -975,6 +988,10 @@ namespace ZEngine::Applications
                     }
                     m_frame_recorded = true;
                     ZENGINE_CORE_INFO("[CookedRuntime] Submitted {} draws", submitted.DrawCount)
+                    if (const auto* active = m_host.Active(); m_steady_frames && active && active->RendererSettings().AntiAliasingMode == Rendering::AntiAliasing::Taa)
+                    {
+                        ZENGINE_CORE_INFO("[TemporalAA] accepted_frames={} history_frames={}", RenderPipeline->TemporalCommittedFrames(), RenderPipeline->TemporalReusedHistoryFrames())
+                    }
                     Engine::RequestClose();
                 }
                 else
@@ -1016,6 +1033,10 @@ namespace ZEngine::Applications
                         }
                         m_frame_recorded = true;
                         ZENGINE_CORE_INFO("[CookedRuntime] Submitted {} draws", submitted.DrawCount)
+                        if (const auto* active = m_host.Active(); active && active->RendererSettings().AntiAliasingMode == Rendering::AntiAliasing::Taa)
+                        {
+                            ZENGINE_CORE_INFO("[TemporalAA] accepted_frames={} history_frames={}", RenderPipeline->TemporalCommittedFrames(), RenderPipeline->TemporalReusedHistoryFrames())
+                        }
                         Engine::RequestClose();
                     }
                     else if (capture == 4)
@@ -1045,9 +1066,21 @@ namespace ZEngine::Applications
         }
         if (auto* active = m_host.Active())
         {
+            state.RendererSettings = active->RendererSettings();
             if (m_width && m_height && !ECS::CaptureSceneRuntimeCamera(active->Instance().World(), m_camera, m_width, m_height, &state.Camera, &m_scene_diagnostics))
             {
                 return Fail("active runtime camera is invalid");
+            }
+            if (m_camera_cut_offset)
+            {
+                constexpr float CutDistance = 20.f;
+                constexpr uint32_t MatrixDimension = 4;
+                constexpr uint32_t TranslationColumn = 3;
+                state.Camera.Position.x += CutDistance;
+                for (uint32_t row = 0; row < MatrixDimension; ++row)
+                {
+                    state.Camera.View(row, TranslationColumn) -= CutDistance * state.Camera.View(row, 0);
+                }
             }
             state.SceneResources = active->Resources().InitialResources();
         }
@@ -1224,6 +1257,11 @@ namespace ZEngine::Applications
     void StandaloneRuntimeApplication::ConfigureSteadyFrames(uint32_t frames) noexcept
     {
         m_steady_frames = frames;
+    }
+
+    void StandaloneRuntimeApplication::EnableCameraCutProbe() noexcept
+    {
+        m_camera_cut_probe = true;
     }
 
     void StandaloneRuntimeApplication::ConfigurePostSteadyFrames(uint32_t frames) noexcept

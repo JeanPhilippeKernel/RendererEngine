@@ -1,5 +1,6 @@
 #include <GLFW/glfw3.h>
 #include <Tetragrama/Editor.h>
+#include <Tetragrama/Panels/ZUIPanelManagerComponent.h>
 #include <ZEngine/ECS/Components/TransformComponent.h>
 #include <ZEngine/ECS/Components/UUIDComponent.h>
 #include <ZEngine/Engine.h>
@@ -14,6 +15,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -66,6 +68,15 @@ namespace Tetragrama
             const auto* candidate = editor.m_play_capture.Candidate();
             return candidate && candidate->HasRetainedMaterialBindings() && candidate->RetainedMaterialBindings().size() == expected;
         }
+        static bool RequestWorkspaceReset(Editor& editor)
+        {
+            if (!editor.m_panel_manager)
+            {
+                return false;
+            }
+            editor.RequestResetDockWorkspace(editor.m_panel_manager->Manager);
+            return true;
+        }
         static EditorPlayAdmissionReport CpuOverlap(const ZEngine::EngineContext& engine, const EditorScene& authoring, const ZEngine::Managers::AssetManager& assets)
         {
             EditorPlayAdmissionReport report = {};
@@ -79,6 +90,16 @@ namespace
 {
     struct LifecycleEditor final : Tetragrama::Editor
     {
+        enum class SettingsSmokeStage : uint8_t
+        {
+            Begin,
+            AwaitDetach,
+            AwaitClose,
+            AwaitReopen,
+            AwaitReset,
+            Complete
+        };
+
         enum class Phase : uint8_t
         {
             Initial,
@@ -159,6 +180,8 @@ namespace
         bool                                                                Visual                 = false;
         bool                                                                FixedWindow            = false;
         bool                                                                GeometryRecorded       = false;
+        bool                                                                SettingsPanelSmoke     = false;
+        SettingsSmokeStage                                                  SettingsPanelStage     = SettingsSmokeStage::Begin;
         uint32_t                                                            VisualFrames           = 0;
         uint32_t                                                            VisualBeforeCount      = 0;
         std::filesystem::path                                               EvidenceDirectory      = {};
@@ -659,6 +682,73 @@ namespace
                 if (SceneOpenPending() || !Session.Scene() || !AuthoringScene() || !Submitted(engine.ScenePublication.Generation(), 8))
                 {
                     ReadySince = {};
+                    return;
+                }
+                if (SettingsPanelSmoke && SettingsPanelStage != SettingsSmokeStage::Complete)
+                {
+                    ZEngine::UI::ZUIPanelView* settings = nullptr;
+                    for (auto* panel : RegisteredPanels())
+                    {
+                        if (panel->MatchesTitle("Engine Settings"))
+                        {
+                            settings = panel;
+                            break;
+                        }
+                    }
+                    if (!settings || !settings->Detachable)
+                    {
+                        Fail("settings panel was not registered as detachable");
+                        return;
+                    }
+                    if (SettingsPanelStage == SettingsSmokeStage::Begin)
+                    {
+                        OpenEngineSettings();
+                        SettingsPanelStage = SettingsSmokeStage::AwaitDetach;
+                    }
+                    else if (SettingsPanelStage == SettingsSmokeStage::AwaitDetach && IsPanelDetached(settings->Key))
+                    {
+                        ReadySince         = Clock::now();
+                        SettingsPanelStage = SettingsSmokeStage::AwaitClose;
+                    }
+                    else if (SettingsPanelStage == SettingsSmokeStage::AwaitClose)
+                    {
+                        constexpr auto SettingsPanelDisplayTime = std::chrono::seconds(4);
+                        if (Clock::now() - ReadySince < SettingsPanelDisplayTime)
+                        {
+                            return;
+                        }
+                        CloseEngineSettings();
+                        if (!IsPanelDetached(settings->Key))
+                        {
+                            if (settings->Visible)
+                            {
+                                Fail("settings panel remained visible after closing");
+                                return;
+                            }
+                            OpenEngineSettings();
+                            SettingsPanelStage = SettingsSmokeStage::AwaitReopen;
+                        }
+                    }
+                    else if (SettingsPanelStage == SettingsSmokeStage::AwaitReopen && IsPanelDetached(settings->Key))
+                    {
+                        if (!Tetragrama::EditorPlayTransitionTestAccess::RequestWorkspaceReset(*this))
+                        {
+                            Fail("could not request workspace reset");
+                            return;
+                        }
+                        SettingsPanelStage = SettingsSmokeStage::AwaitReset;
+                    }
+                    else if (SettingsPanelStage == SettingsSmokeStage::AwaitReset && !IsPanelDetached(settings->Key))
+                    {
+                        if (settings->Visible)
+                        {
+                            Fail("settings panel remained visible after resetting the workspace");
+                            return;
+                        }
+                        std::fprintf(stderr, "settings panel detached, closed and reset successfully\n");
+                        ReadySince         = {};
+                        SettingsPanelStage = SettingsSmokeStage::Complete;
+                    }
                     return;
                 }
                 // Scene opening writes the recent-scenes list. Allow the normal
@@ -1247,19 +1337,20 @@ int main(int argc, char** argv)
         return FailureExitCode;
     }
 #endif
-    app->Warmup            = warmup;
-    app->ExpectedDraws     = expected_draws;
-    app->ExpectedMaterials = expected_materials;
-    app->Trace             = trace;
-    app->ResourceEvidence  = resources;
-    app->ZeroRetention     = zero_retention;
-    app->Immediate         = immediate;
-    app->ShutdownPreparing = shutdown_preparing;
-    app->ShutdownPlaying   = shutdown_playing;
-    app->Visual            = visual;
-    app->SceneViewMode     = unlit_visual ? ZEngine::Rendering::SceneViewMode::Unlit : ZEngine::Rendering::SceneViewMode::Lit;
-    app->EvidenceDirectory = evidence;
-    app->Samples           = std::move(samples);
+    app->Warmup             = warmup;
+    app->ExpectedDraws      = expected_draws;
+    app->ExpectedMaterials  = expected_materials;
+    app->Trace              = trace;
+    app->ResourceEvidence   = resources;
+    app->ZeroRetention      = zero_retention;
+    app->Immediate          = immediate;
+    app->ShutdownPreparing  = shutdown_preparing;
+    app->ShutdownPlaying    = shutdown_playing;
+    app->Visual             = visual;
+    app->SettingsPanelSmoke = std::getenv("ZENGINE_SETTINGS_PANEL_SMOKE") != nullptr;
+    app->SceneViewMode      = unlit_visual ? ZEngine::Rendering::SceneViewMode::Unlit : ZEngine::Rendering::SceneViewMode::Lit;
+    app->EvidenceDirectory  = evidence;
+    app->Samples            = std::move(samples);
     app->Samples << "cycle,phase,operation,elapsed_ms,generation_before,generation_after,start_ns,end_ns,cancel_worker_ready,first_submission_ns,first_gpu_completion_observed_ns\n";
     if (!MovementFixture::Configure(*app))
     {

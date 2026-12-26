@@ -8,19 +8,10 @@ namespace ZEngine::Rendering::Renderers
     /// @brief Converts the graph's linear HDR scene colour into the editor's display texture.
     struct ToneMappingPass final : public IRenderGraphCallbackPass
     {
-        struct CaptureRequest
-        {
-            RGReadbackFn       Complete  = nullptr;
-            RGReadbackCancelFn Cancelled = nullptr;
-            void*              Context   = nullptr;
-        };
-        void RequestCapture(const CaptureRequest& request)
-        {
-            m_capture = request;
-        }
-        void CancelPendingCapture();
         /// @brief Uses atmosphere-composited HDR color when that per-view path is active.
         void SetUseCompositedSceneColor(bool enabled);
+        void SetUseTemporalSceneColor(bool enabled) { m_use_temporal_scene_color = enabled; }
+        [[nodiscard]] bool UsesCompositedSceneColor() const noexcept { return m_use_composited_scene_color; }
         void SetViewMode(SceneViewMode mode)
         {
             m_view_mode = mode;
@@ -36,8 +27,8 @@ namespace ZEngine::Rendering::Renderers
         }
 
     private:
-        bool           m_use_composited_scene_color = false;
-        SceneViewMode  m_view_mode                  = SceneViewMode::Lit;
-        CaptureRequest m_capture                    = {};
+        bool          m_use_composited_scene_color = false;
+        bool          m_use_temporal_scene_color   = false;
+        SceneViewMode m_view_mode                  = SceneViewMode::Lit;
     };
 } // namespace ZEngine::Rendering::Renderers

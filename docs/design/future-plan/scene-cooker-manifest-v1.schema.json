@@ -23,7 +23,7 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])",
       "not": {"const": "00000000-0000-0000-0000-000000000000"}
     },
-    "kind": {"enum": ["environment-map", "material", "mesh", "texture"]},
+    "kind": {"enum": ["environment-map", "material", "mesh", "texture", "lua-script", "gameplay-manifest"]},
     "logicalPath": {
       "type": "string",
       "minLength": 1,
@@ -54,7 +54,7 @@
       "additionalProperties": false,
       "required": ["path", "digest", "size"],
       "properties": {
-        "path": {"type": "string", "pattern": "^objects/[0-9a-f]{64}\\.(zescenebin|zemesh|zematerial|zenvmap|png|jpg|bmp|tga|gif|psd|pic)(?![\\s\\S])"},
+        "path": {"type": "string", "pattern": "^objects/[0-9a-f]{64}\\.(zescenebin|zemesh|zematerial|zenvmap|png|jpg|bmp|tga|gif|psd|pic|lua|zegameplay)(?![\\s\\S])"},
         "digest": {"$ref": "#/$defs/digest"},
         "size": {"type": "integer", "minimum": 1, "maximum": 17179869184}
       }
@@ -79,7 +79,7 @@
       "properties": {
         "kind": {"$ref": "#/$defs/kind"},
         "uuid": {"$ref": "#/$defs/uuid"},
-        "format": {"enum": ["zemesh-v1-le64", "zematerial-v1-json", "zenvmap-v2-le64", "image-png", "image-jpeg", "image-bmp", "image-tga", "image-gif", "image-psd", "image-pic"]},
+        "format": {"enum": ["zemesh-v1-le64", "zematerial-v1-json", "zenvmap-v2-le64", "image-png", "image-jpeg", "image-bmp", "image-tga", "image-gif", "image-psd", "image-pic", "lua-source-v1", "lua-gameplay-v1-json"]},
         "adapter_revision": {"const": 1},
         "input_key": {"$ref": "#/$defs/digest"},
         "object": {"$ref": "#/$defs/object"},
@@ -101,6 +101,14 @@
         {
           "if": {"properties": {"kind": {"const": "texture"}}},
           "then": {"properties": {"format": {"enum": ["image-png", "image-jpeg", "image-bmp", "image-tga", "image-gif", "image-psd", "image-pic"]}, "dependencies": {"maxItems": 0}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "lua-script"}}},
+          "then": {"properties": {"format": {"const": "lua-source-v1"}, "dependencies": {"maxItems": 0}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "gameplay-manifest"}}},
+          "then": {"properties": {"format": {"const": "lua-gameplay-v1-json"}}}
         }
       ]
     }

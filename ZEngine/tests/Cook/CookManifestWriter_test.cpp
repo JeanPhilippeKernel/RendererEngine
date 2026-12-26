@@ -168,6 +168,35 @@ namespace ZEngine::Cook
         }
     };
 
+    TEST_F(CookManifestWriterTest, RendererSettingsRoundTripInPublishedManifest)
+    {
+        constexpr float  EdgeThreshold    = 0.2f;
+        constexpr float  MinimumThreshold = 0.04f;
+        constexpr size_t ReaderMemoryKiB  = 256;
+        constexpr size_t ReaderBlockCount = 6;
+        AddScene();
+        FinalizeEmpty();
+        Rendering::RendererSettings settings = {
+            .Fxaa = {EdgeThreshold, MinimumThreshold},
+              .AntiAliasingMode = Rendering::AntiAliasing::Fxaa
+        };
+        Input.Renderer            = &settings;
+        ManifestSink       sink   = {};
+        CookManifestOutput output = {};
+        ASSERT_TRUE(WriteCookManifest(Input, Workspace, sink, &output, WriterAllocator).Succeeded());
+        Tests::FixedAllocator<ZKilo(ReaderMemoryKiB), ReaderBlockCount> reader_allocator = {};
+        CookManifest                                                    manifest         = {};
+        CookDiagnostics                                                 diagnostics      = {};
+        CookLimits                                                      reader_limits    = Limits;
+        reader_limits.MaxWorkingBytes                                                    = ZKilo(ReaderMemoryKiB);
+        const auto parsed                                                                = manifest.Read({reinterpret_cast<const uint8_t*>(sink.Bytes), sink.Count}, Input.Recipe.Target, reader_limits, reader_allocator, &diagnostics);
+        ASSERT_TRUE(parsed.Succeeded()) << "VFS error " << static_cast<unsigned>(parsed.Error()) << ", diagnostic: " << (diagnostics.Count ? diagnostics.Entries[0].Message : "none");
+        ASSERT_EQ(parsed.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(manifest.RendererSettings().AntiAliasingMode, settings.AntiAliasingMode);
+        EXPECT_FLOAT_EQ(manifest.RendererSettings().Fxaa.EdgeThreshold, settings.Fxaa.EdgeThreshold);
+        EXPECT_FLOAT_EQ(manifest.RendererSettings().Fxaa.MinimumEdgeThreshold, settings.Fxaa.MinimumEdgeThreshold);
+    }
+
     TEST_F(CookManifestWriterTest, ExactReviewedGoldenAndDigestWithoutAllocationsOrInputMutation)
     {
         AddScene();

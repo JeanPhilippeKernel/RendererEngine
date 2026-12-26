@@ -7,6 +7,9 @@
 #include <ZEngine/Rendering/Renderers/Compute/SkyEnvironmentBakePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GizmoPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GridPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalHistoryImages.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalMotionPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalResolvePass.h>
 #include <ZEngine/Rendering/Renderers/RenderGraphTopology.h>
 #include <ZEngine/Rendering/Renderers/SceneDescriptorRecipes.h>
 #include <ZEngine/Rendering/Renderers/SelectionOutlineFrame.h>
@@ -28,6 +31,45 @@ using ZEngine::Rendering::Specifications::LoadOperation;
 using ZEngine::Rendering::Specifications::PipelineBindPoint;
 using ZEngine::Rendering::Specifications::StoreOperation;
 
+namespace ZEngine::Rendering::Renderers
+{
+    struct TemporalHistoryImagesTestAccess
+    {
+        static void SetUp(TemporalHistoryImages& history, Hardwares::VulkanDevice& device, uint32_t width, uint32_t height)
+        {
+            constexpr uint32_t FirstDepthIndex = 2;
+            constexpr uint32_t SecondColorIndex = 3;
+            constexpr uint32_t SecondDepthIndex = 4;
+            history.m_device       = &device;
+            history.m_images[0][0] = {.Index = 1, .Generation = 1};
+            history.m_images[0][1] = {.Index = FirstDepthIndex, .Generation = 1};
+            history.m_images[1][0] = {.Index = SecondColorIndex, .Generation = 1};
+            history.m_images[1][1] = {.Index = SecondDepthIndex, .Generation = 1};
+            history.m_extent       = {width, height};
+            history.m_enabled      = true;
+        }
+        static bool RegisterReady(TemporalHistoryImages& history, RenderGraphResourceBuilder& builder)
+        {
+            return history.m_ready.Register(nullptr, nullptr, {}, &builder, nullptr);
+        }
+        static void Submitted(TemporalHistoryImages& history)
+        {
+            history.m_pending_submission = true;
+            TemporalHistoryImages::OnSubmitted(&history, nullptr, 0);
+        }
+        static void Pending(TemporalHistoryImages& history)
+        {
+            history.m_pending_submission = true;
+        }
+        static void CancelWithoutAllocatedImages(TemporalHistoryImages& history)
+        {
+            history.m_images = {};
+            history.m_pending_submission = true;
+            TemporalHistoryImages::OnCancelled(&history);
+        }
+    };
+} // namespace ZEngine::Rendering::Renderers
+
 TEST(RenderGraphSceneDescriptorRecipeTest, ExactImagesAreScopedByPassAndDescriptorKind)
 {
     using Type = Rendering::Specifications::DescriptorType;
@@ -39,6 +81,7 @@ TEST(RenderGraphSceneDescriptorRecipeTest, ExactImagesAreScopedByPassAndDescript
         Type                     Kind    = Type::SAMPLED_IMAGE;
     };
     const Expected bindings[] = {
+        {RGSceneDescriptorProfile::Fxaa, "InputColor", SceneRenderTarget::ToneMapped},
         {RGSceneDescriptorProfile::Lighting, "GBufferAlbedoAO", SceneRenderTarget::AlbedoAO},
         {RGSceneDescriptorProfile::Lighting, "GBufferNormalRoughness", SceneRenderTarget::NormalRoughness},
         {RGSceneDescriptorProfile::Lighting, "GBufferMetallicEmissive", SceneRenderTarget::MetallicEmissive},
@@ -87,6 +130,7 @@ TEST(RenderGraphSceneDescriptorRecipeTest, EnvironmentAndSamplersDoNotLeakAcross
     EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::Lighting, "EnvironmentSampler"), SceneDescriptorSampler::Clamp);
     EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::Grid, "DepthSampler"), SceneDescriptorSampler::Clamp);
     EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::GridLabels, "AtlasSampler"), SceneDescriptorSampler::Clamp);
+    EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::Fxaa, "LinearClampToEdgeSampler"), SceneDescriptorSampler::Clamp);
     EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::SelectionOutline, "ObjectIdSampler"), SceneDescriptorSampler::NearestClamp);
     EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::SkyComposite, "SkyViewSampler"), SceneDescriptorSampler::SkyView);
     EXPECT_EQ(ResolveSceneDescriptorSampler(RGSceneDescriptorProfile::Grid, "SkyViewSampler"), SceneDescriptorSampler::None);
@@ -1288,6 +1332,219 @@ TEST(RenderGraphSynchronizationTest, StreamingSameFamilyAcquireDoesNotRepeatLayo
     }
 }
 
+namespace
+{
+    constexpr uint32_t TemporalTestArenaMiB = 4;
+    constexpr uint32_t TemporalFrameArenaMiB = 2;
+    constexpr uint32_t TemporalTestPassCount = 3;
+    constexpr uint32_t TemporalResolvePassCount = 2;
+    constexpr uint32_t TemporalResourceCapacity = 16;
+    constexpr uint32_t TemporalImportedCapacity = 4;
+    constexpr uint32_t TemporalImportedIndexCapacity = 8;
+    constexpr uint32_t TemporalThirdPass = 2;
+    constexpr uint32_t TemporalHistoryColorRead = 4;
+    constexpr uint32_t TemporalHistoryDepthRead = 5;
+    constexpr uint32_t TemporalTestWidth = 640;
+    constexpr uint32_t TemporalTestHeight = 480;
+    constexpr float TemporalTestHistoryWeight = 0.9f;
+    constexpr float TemporalTestDepthTolerance = 0.001f;
+}
+
+TEST(RenderGraphDeclarationTest, TemporalMotionRequiresPreviousFrameBuffersAndKeepsDepthReadOnly)
+{
+    MemoryManager memory = {};
+    memory.Initialize(ZMega(TemporalTestArenaMiB), {});
+    auto&       arena = memory.MainArena;
+    RenderGraph graph = {};
+    graph.FrameArena.Initialize(ZMega(TemporalFrameArenaMiB), 0);
+    graph.Passes.init(&arena, TemporalTestPassCount);
+    graph.Resources.init(&arena, TemporalResourceCapacity);
+    graph.ResourceIndex.init(&arena, TemporalResourceCapacity);
+    graph.Passes.push(MakePass(&arena, "Geometry inputs"));
+    graph.Passes.push(MakePass(&arena, "Incomplete temporal motion"));
+    graph.Passes.push(MakePass(&arena, "Temporal motion"));
+    RenderGraphResourceBuilder builder = {};
+    builder.Initialize(&graph);
+    builder.CurrentPass = 0;
+    for (const auto name : {RendererBufferName::GlobalVertex, RendererBufferName::GlobalIndex, RendererBufferName::Transform, RendererBufferName::RenderData, RendererBufferName::Material, RendererBufferName::CulledIndirect, RendererBufferName::PreviousTransform})
+    {
+        ASSERT_TRUE(builder.WriteBuffer(name, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT).Valid());
+    }
+    const auto depth = DescribeSceneTarget(SceneRenderTarget::Depth, 640, 480);
+    ASSERT_TRUE(builder.WriteDepthAttachment(depth.Name, depth.Spec).Valid());
+    builder.CurrentPass                  = 1;
+    auto                       device    = std::make_unique<Hardwares::VulkanDevice>();
+    Hardwares::DeviceSwapchain swapchain = {};
+    device->SwapchainPtr                 = &swapchain;
+    TemporalMotionPass            pass   = {};
+    const RenderGraphFrameContext frame  = {.RenderWidth = 640, .RenderHeight = 480};
+    EXPECT_FALSE(pass.Register(device.get(), "motion", frame, &builder, nullptr));
+    EXPECT_TRUE(graph.Passes[1].Reads.empty());
+    pass.SetEnabled(true);
+    EXPECT_FALSE(pass.Register(device.get(), "motion", frame, &builder, nullptr));
+    EXPECT_TRUE(graph.Passes[1].Writes.empty());
+    builder.CurrentPass = 0;
+    ASSERT_TRUE(builder.WriteBuffer(RendererBufferName::PreviousValidity, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).Valid());
+    builder.CurrentPass = TemporalThirdPass;
+    ASSERT_TRUE(pass.Register(device.get(), "motion", frame, &builder, nullptr));
+    const auto& recorded = graph.Passes[TemporalThirdPass];
+    ASSERT_EQ(recorded.Writes.size(), 1u);
+    EXPECT_EQ(recorded.Writes[0].Access, RGAccess::ColorWrite);
+    const auto& motion = graph.Resources[recorded.Writes[0].Handle.Index];
+    EXPECT_STREQ(motion.Name, RendererResourceName::FrameMotionRenderTargetName);
+    EXPECT_EQ(motion.Spec.Format, ImageFormat::R32G32B32A32_SFLOAT);
+    bool found_depth      = false;
+    bool found_transforms = false;
+    bool found_validity   = false;
+    for (const auto& read : recorded.Reads)
+    {
+        const auto& resource = graph.Resources[read.Handle.Index];
+        if (std::strcmp(resource.Name, RendererResourceName::FrameDepthRenderTargetName) == 0)
+        {
+            found_depth = read.Access == RGAccess::DepthRead;
+        }
+        if (std::strcmp(resource.Name, RendererBufferName::PreviousTransform) == 0)
+        {
+            found_transforms = read.Access == RGAccess::BufferRead;
+        }
+        if (std::strcmp(resource.Name, RendererBufferName::PreviousValidity) == 0)
+        {
+            found_validity = read.Access == RGAccess::BufferRead;
+        }
+    }
+    EXPECT_TRUE(found_depth);
+    EXPECT_TRUE(found_transforms);
+    EXPECT_TRUE(found_validity);
+    Rendering::Specifications::GraphicsPipelineDesc pipeline = {};
+    ASSERT_TRUE(pass.TryBuildGraphicsPipelineDescription(&arena, &pipeline));
+    EXPECT_TRUE(pipeline.EnableDepthTest);
+    EXPECT_FALSE(pipeline.EnableDepthWrite);
+    EXPECT_STREQ(pipeline.ShaderSpecificationValue.Name, "temporal_motion");
+    graph.FrameArena.Shutdown();
+}
+
+TEST(RenderGraphDeclarationTest, TemporalResolveReadsRetainedHistoryAndWritesSeparateColorAndDepth)
+{
+    MemoryManager memory = {};
+    memory.Initialize(ZMega(TemporalTestArenaMiB), {});
+    auto&       arena = memory.MainArena;
+    RenderGraph graph = {};
+    graph.FrameArena.Initialize(ZMega(TemporalFrameArenaMiB), 0);
+    graph.Passes.init(&arena, TemporalResolvePassCount);
+    graph.Resources.init(&arena, TemporalResourceCapacity);
+    graph.ResourceIndex.init(&arena, TemporalResourceCapacity);
+    graph.ImportedResources.init(&arena, TemporalImportedCapacity);
+    graph.ImportedResourceIndex.init(&arena, TemporalImportedIndexCapacity);
+    graph.Passes.push(MakePass(&arena, "Inputs"));
+    graph.Passes.push(MakePass(&arena, "Resolve"));
+    RenderGraphResourceBuilder builder = {};
+    builder.Initialize(&graph);
+    builder.CurrentPass = 0;
+    const auto hdr      = DescribeSceneTarget(SceneRenderTarget::HdrColor, 640, 480);
+    const auto depth    = DescribeSceneTarget(SceneRenderTarget::Depth, 640, 480);
+    const auto motion   = DescribeSceneTarget(SceneRenderTarget::Motion, 640, 480);
+    const auto reactive = DescribeSceneTarget(SceneRenderTarget::Reactive, 640, 480);
+    ASSERT_TRUE(builder.WriteColorAttachment(hdr.Name, hdr.Spec).Valid());
+    ASSERT_TRUE(builder.WriteDepthAttachment(depth.Name, depth.Spec).Valid());
+    ASSERT_TRUE(builder.WriteColorAttachment(motion.Name, motion.Spec).Valid());
+    ASSERT_TRUE(builder.WriteColorAttachment(reactive.Name, reactive.Spec).Valid());
+    builder.CurrentPass                                    = 1;
+    auto                       device                      = std::make_unique<Hardwares::VulkanDevice>();
+    Hardwares::DeviceSwapchain swapchain                   = {};
+    device->SwapchainPtr                                   = &swapchain;
+    TemporalResolvePass                      pass          = {};
+    const RenderGraphFrameContext            frame         = {.RenderWidth = 640, .RenderHeight = 480};
+    const Rendering::Textures::TextureHandle color_history = {.Index = 1, .Generation = 1};
+    const Rendering::Textures::TextureHandle depth_history = {.Index = 2, .Generation = 1};
+    pass.SetEnabled(true);
+    pass.SetInputs(color_history, depth_history, false, true, false, TemporalTestHistoryWeight, TemporalTestDepthTolerance);
+    EXPECT_FALSE(pass.Register(device.get(), "resolve", frame, &builder, nullptr));
+    EXPECT_TRUE(graph.Passes[1].Reads.empty());
+    pass.SetInputs(color_history, depth_history, true, true, false, TemporalTestHistoryWeight, TemporalTestDepthTolerance);
+    ASSERT_TRUE(pass.Register(device.get(), "resolve", frame, &builder, nullptr));
+    const auto& recorded = graph.Passes[1];
+    ASSERT_EQ(recorded.Reads.size(), 6u);
+    ASSERT_EQ(recorded.Writes.size(), 2u);
+    const auto& color        = graph.Resources[recorded.Writes[0].Handle.Index];
+    const auto& output_depth = graph.Resources[recorded.Writes[1].Handle.Index];
+    EXPECT_EQ(color.Spec.Format, ImageFormat::R16G16B16A16_SFLOAT);
+    EXPECT_EQ(output_depth.Spec.Format, ImageFormat::R32G32_SFLOAT);
+    for (const auto& read : recorded.Reads)
+    {
+        EXPECT_EQ(read.Access, RGAccess::ShaderRead);
+    }
+    const auto& old_color = graph.Resources[recorded.Reads[TemporalHistoryColorRead].Handle.Index];
+    const auto& old_depth = graph.Resources[recorded.Reads[TemporalHistoryDepthRead].Handle.Index];
+    EXPECT_EQ(old_color.TextureHandle, color_history);
+    EXPECT_EQ(old_depth.TextureHandle, depth_history);
+    EXPECT_EQ(old_color.InitialState.Layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    EXPECT_EQ(old_depth.InitialState.Layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    graph.FrameArena.Shutdown();
+}
+
+TEST(RenderGraphDeclarationTest, TemporalHistoryCopiesBothOutputsAndAdvancesOnlyOnSubmission)
+{
+    MemoryManager memory = {};
+    memory.Initialize(ZMega(TemporalTestArenaMiB), {});
+    auto&       arena = memory.MainArena;
+    RenderGraph graph = {};
+    graph.FrameArena.Initialize(ZMega(TemporalFrameArenaMiB), 0);
+    graph.Passes.init(&arena, TemporalTestPassCount);
+    graph.Resources.init(&arena, TemporalResourceCapacity);
+    graph.ResourceIndex.init(&arena, TemporalResourceCapacity);
+    graph.ImportedResources.init(&arena, TemporalImportedCapacity);
+    graph.ImportedResourceIndex.init(&arena, TemporalImportedIndexCapacity);
+    graph.Passes.push(MakePass(&arena, "Resolve"));
+    graph.Passes.push(MakePass(&arena, "Copy history"));
+    graph.Passes.push(MakePass(&arena, "Prepare history"));
+    RenderGraphResourceBuilder builder = {};
+    builder.Initialize(&graph);
+    builder.CurrentPass = 0;
+    const auto color    = DescribeSceneTarget(SceneRenderTarget::TemporalColor, 640, 480);
+    const auto depth    = DescribeSceneTarget(SceneRenderTarget::TemporalDepth, 640, 480);
+    ASSERT_TRUE(builder.WriteColorAttachment(color.Name, color.Spec).Valid());
+    ASSERT_TRUE(builder.WriteColorAttachment(depth.Name, depth.Spec).Valid());
+    auto                  device  = std::make_unique<Hardwares::VulkanDevice>();
+    TemporalHistoryImages history = {};
+    TemporalHistoryImagesTestAccess::SetUp(history, *device, TemporalTestWidth, TemporalTestHeight);
+    EXPECT_FALSE(history.HasHistory());
+    EXPECT_FALSE(history.ReadInitialized());
+    EXPECT_EQ(history.ReadColor().Index, 1u);
+    builder.CurrentPass                 = 1;
+    const RenderGraphFrameContext frame = {.RenderWidth = 640, .RenderHeight = 480};
+    ASSERT_TRUE(history.Register(device.get(), "history", frame, &builder, nullptr));
+    ASSERT_EQ(graph.Passes[1].Reads.size(), 2u);
+    ASSERT_EQ(graph.Passes[1].Writes.size(), 2u);
+    for (const auto& read : graph.Passes[1].Reads)
+    {
+        EXPECT_EQ(read.Access, RGAccess::TransferRead);
+    }
+    for (const auto& write : graph.Passes[1].Writes)
+    {
+        EXPECT_EQ(write.Access, RGAccess::TransferWrite);
+        EXPECT_EQ(graph.Resources[write.Handle.Index].InitialState.Layout, VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+    builder.CurrentPass = TemporalThirdPass;
+    ASSERT_TRUE(TemporalHistoryImagesTestAccess::RegisterReady(history, builder));
+    ASSERT_EQ(graph.Passes[2].Reads.size(), 2u);
+    EXPECT_EQ(graph.Passes[2].Reads[0].Access, RGAccess::ShaderRead);
+    EXPECT_EQ(graph.Passes[2].Reads[1].Access, RGAccess::ShaderRead);
+    EXPECT_FALSE(history.HasHistory());
+    TemporalHistoryImagesTestAccess::Submitted(history);
+    EXPECT_TRUE(history.HasHistory());
+    EXPECT_TRUE(history.ReadInitialized());
+    EXPECT_EQ(history.ReadColor().Index, 3u);
+    TemporalHistoryImagesTestAccess::Pending(history);
+    history.Disable();
+    TemporalHistoryImagesTestAccess::Submitted(history);
+    EXPECT_FALSE(history.HasHistory());
+    EXPECT_TRUE(history.ReadInitialized());
+    TemporalHistoryImagesTestAccess::CancelWithoutAllocatedImages(history);
+    EXPECT_FALSE(history.HasHistory());
+    EXPECT_FALSE(history.ReadInitialized());
+    graph.FrameArena.Shutdown();
+}
+
 TEST(RenderGraphDeclarationTest, SkyStorageBindingsSeparateSingleMipViewsFromWholeChainSynchronization)
 {
     MemoryManager memory = {};
@@ -2000,6 +2257,73 @@ TEST(RenderGraphDeclarationTest, PassLookupCapacityTracksTheRegisteredPipeline)
         const auto* index = graph.PassIndex.find(names[i]);
         ASSERT_NE(index, nullptr);
         EXPECT_EQ(*index, i);
+    }
+    graph.FrameArena.Shutdown();
+    manager.Shutdown();
+}
+
+TEST(RenderGraphDeclarationTest, ResourceLookupGrowsBeyondTheOriginalFrameCapacity)
+{
+    constexpr uint32_t ResourceCount = 96;
+    constexpr size_t ResourceNameBytes = 24;
+    constexpr uint32_t BufferBytes = 64;
+    constexpr uint32_t ManagerMegabytes = 4;
+    constexpr uint32_t InitialIndexSlots = 2;
+    constexpr uint32_t FramesToRegister = 2;
+    struct ManyResourcesPass final : IRenderGraphCallbackPass
+    {
+        char Names[ResourceCount][ResourceNameBytes] = {};
+
+        bool Register(Hardwares::VulkanDevicePtr, cstring, const RenderGraphFrameContext&, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr) override
+        {
+            for (uint32_t i = 0; i < ResourceCount; ++i)
+            {
+                if (!builder->WriteBuffer(Names[i], BufferBytes).Valid())
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void Execute(Hardwares::VulkanDevicePtr, RenderGraphResourceInspectorPtr, Rendering::Scenes::SceneDataPtr, RenderPasses::RenderPass*, Rendering::Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr) override {}
+    } callback;
+
+    for (uint32_t i = 0; i < ResourceCount; ++i)
+    {
+        snprintf(callback.Names[i], sizeof(callback.Names[i]), "Resource-%u", i);
+    }
+    MemoryManager manager{};
+    manager.Initialize(ZMega(ManagerMegabytes), {});
+    auto device = std::make_unique<Hardwares::VulkanDevice>();
+    device->Arena = &manager.MainArena;
+    RenderGraph graph{};
+    graph.Device = device.get();
+    graph.FrameArena.Initialize(ZMega(1), manager.MainArena.m_mem_page_size);
+    graph.PersistentPasses.init(&manager.MainArena, 1);
+    graph.ImportedResources.init(&manager.MainArena, 1);
+    graph.ImportedResourceIndex.init(&manager.MainArena, InitialIndexSlots);
+    graph.QueryPools.init(&manager.MainArena, 1);
+    graph.QueryPoolIndex.init(&manager.MainArena, InitialIndexSlots);
+    RenderGraphResourceBuilder builder{};
+    RenderGraphResourceInspector inspector{};
+    builder.Initialize(&graph);
+    inspector.Initialize(&graph);
+    graph.ResourceBuilder = &builder;
+    graph.ResourceInspector = &inspector;
+    graph.AddCallbackPass("Many resources", &callback);
+
+    for (uint32_t frame = 0; frame < FramesToRegister; ++frame)
+    {
+        graph.Register();
+        ASSERT_TRUE(graph.Passes[0].Enabled);
+        ASSERT_EQ(graph.Resources.size(), ResourceCount);
+        for (uint32_t i = 0; i < ResourceCount; ++i)
+        {
+            const auto* index = graph.ResourceIndex.find(callback.Names[i]);
+            ASSERT_NE(index, nullptr);
+            EXPECT_EQ(*index, i);
+        }
     }
     graph.FrameArena.Shutdown();
     manager.Shutdown();

@@ -3,6 +3,7 @@
 #include <Tetragrama/Components/ZUI/ZUIRecentScenes.h>
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/EditorScene.h>
+#include <Tetragrama/Panels/SettingsPanel.h>
 #include <ZEngine/Core/MainThreadScheduler.h>
 #include <ZEngine/Core/VFS/Registry/AssetRegistry.h>
 #include <ZEngine/ECS/ActorManager.h>
@@ -345,13 +346,10 @@ namespace Tetragrama::Components
             // "Tools" menu
             if (ZUIBeginMenu(ctx, "Tools"))
             {
-                if (ZUIMenuItemEx(ctx, "Scene Settings", nullptr, m_settings_open))
+                auto* app = ParentLayer && ParentLayer->CurrentApp ? static_cast<Editor*>(ParentLayer->CurrentApp) : nullptr;
+                if (ZUIMenuItemEx(ctx, "Engine Settings", nullptr, false, app != nullptr))
                 {
-                    m_settings_open = !m_settings_open;
-                    if (m_settings_open)
-                    {
-                        m_settings_just_opened = true;
-                    }
+                    app->OpenEngineSettings();
                 }
                 ZUIEndMenu(ctx);
             }
@@ -485,38 +483,54 @@ namespace Tetragrama::Components
                     ZENGINE_CORE_WARN("[Editor] The actor request could not be queued.")
                 }
             }
-            if (tb.OpenSettings)
+            if (tb.OpenSettings && chrome_app)
             {
-                m_settings_open = !m_settings_open;
-                if (m_settings_open)
-                {
-                    m_settings_just_opened = true;
-                }
+                chrome_app->OpenEngineSettings();
             }
         }
 
-        // Scene Settings window
-        if (m_settings_open)
+        // Drag ghost: small box following the cursor during a drag, so the
+        // user gets visual feedback regardless of which panel started it.
+        if (ctx->DragSourceKey != 0)
         {
-            static constexpr float kSideW           = 160.f;
-            static constexpr float kMinW            = 400.f;
-            static constexpr float kMinH            = 300.f;
-            float&                 kW               = m_modal_w; // alias for readability
-            float&                 kH               = m_modal_h;
-            float                  fh               = ZUIGetFrameHeight(ctx);
+            ZUIDragCursor(ctx);
+        }
 
-            auto*                  stg_app          = (ParentLayer && ParentLayer->CurrentApp) ? reinterpret_cast<EditorPtr>(ParentLayer->CurrentApp) : nullptr;
-            auto*                  stg_scene        = stg_app ? reinterpret_cast<EditorScenePtr>(stg_app->CurrentScene) : nullptr;
+        ZUIEndColumn(ctx);
+    }
+} // namespace Tetragrama::Components
 
-            const uint64_t         settings_epoch   = stg_app && stg_app->Session.OnOwnerThread() ? stg_app->Session.SceneEpoch() : 0;
+namespace Tetragrama::Panels
+{
+    void SettingsPanel::DiscardRendererDraft()
+    {
+        if (m_renderer_initialized && ParentLayer && ParentLayer->CurrentApp)
+        {
+            static_cast<Editor*>(ParentLayer->CurrentApp)->DiscardRendererSettingsPreview();
+        }
+        m_renderer_initialized = false;
+        m_renderer_dirty       = false;
+        m_renderer_save_failed = false;
+    }
+
+    void SettingsPanel::BuildContent(ZUIContext* ctx, float*)
+    {
+        {
+            constexpr float kSideW               = 160.f;
+            constexpr int   RendererSettingsPage = 2;
+            const float     fh                   = ZUIGetFrameHeight(ctx);
+            auto*           stg_app              = (ParentLayer && ParentLayer->CurrentApp) ? reinterpret_cast<EditorPtr>(ParentLayer->CurrentApp) : nullptr;
+            auto*           stg_scene            = stg_app ? reinterpret_cast<EditorScenePtr>(stg_app->CurrentScene) : nullptr;
+
+            const uint64_t  settings_epoch       = stg_app && stg_app->Session.OnOwnerThread() ? stg_app->Session.SceneEpoch() : 0;
             // One disabled build retires old field focus/press/text state without
             // clearing another panel's input. Color widgets also bind their local
             // copied values to the epoch, not a reusable stack address.
-            const bool             settings_rebound = m_settings_epoch && m_settings_epoch != settings_epoch;
-            m_settings_epoch                        = settings_epoch;
-            const bool settings_editable            = !settings_rebound && stg_app && stg_scene && stg_scene->Session == &stg_app->Session && stg_app->Session.Editable() && !stg_scene->SourceReadOnly;
-            auto       sky_settings                 = stg_scene ? stg_scene->Sky : ZEngine::Rendering::Scenes::SkyConfig{};
-            auto       grid_settings                = stg_scene ? stg_scene->AuthoredGrid : ZEngine::ECS::SceneGridSettings{};
+            const bool      settings_rebound     = m_settings_epoch && m_settings_epoch != settings_epoch;
+            m_settings_epoch                     = settings_epoch;
+            const bool settings_editable         = !settings_rebound && stg_app && stg_scene && stg_scene->Session == &stg_app->Session && stg_app->Session.Editable() && !stg_scene->SourceReadOnly;
+            auto       sky_settings              = stg_scene ? stg_scene->Sky : ZEngine::Rendering::Scenes::SkyConfig{};
+            auto       grid_settings             = stg_scene ? stg_scene->AuthoredGrid : ZEngine::ECS::SceneGridSettings{};
             if (stg_app && stg_app->Session.OnOwnerThread())
             {
                 sky_settings  = stg_app->SceneSkyForUI();
@@ -538,121 +552,10 @@ namespace Tetragrama::Components
                 }
             };
 
-            // Lazy center on first open
-            if (m_modal_x < 0.f)
-            {
-                m_modal_x = (sw - kW) * 0.5f;
-                m_modal_y = (sh - kH) * 0.5f;
-            }
-            // Moving the native window between displays can shrink its logical
-            // bounds. Retained modal coordinates must not strand its controls.
-            m_modal_x = std::clamp(m_modal_x, 0.f, std::max(0.f, sw - kW));
-            m_modal_y = std::clamp(m_modal_y, 0.f, std::max(0.f, sh - kH));
-
-            // Dim backdrop — visual only; NOT Clickable (a clickable full-screen sibling
-            // visited after the window in LIFO traversal would overwrite HotKey for all
-            // window children). Click-outside is detected via bounds check below instead.
-            {
-                ZUIBox* dim      = ZUIPushBox(ctx, "##stg_dim", 9, ZUI_DrawBackground | ZUI_FloatX | ZUI_FloatY);
-                dim->Size[0]     = ZPx(sw);
-                dim->Size[1]     = ZPx(sh);
-                dim->FloatPos[0] = 0.f;
-                dim->FloatPos[1] = 0.f;
-                ZUIBoxSetColor(dim, 0.f, 0.f, 0.f, 0.55f);
-                ZUIPopBox(ctx);
-            }
-
-            // The shared focus trap transfers focus into the modal and restores
-            // the owner on close; keep its key intact until that pass runs.
-            if (m_settings_just_opened)
-            {
-                m_settings_just_opened = false;
-            }
-
-            // Modal window — centered.
-            // Register as ModalBox so the interaction pass restricts hover to this subtree.
-            ZUIBox* win      = ZUIBeginColumn(ctx, "##stg_win", ZPx(kW), ZPx(kH));
-            win->Flags       = win->Flags | ZUI_DrawBackground | ZUI_DrawBorder | ZUI_DropShadow | ZUI_FloatX | ZUI_FloatY | ZUI_ClipChildren;
-            ctx->ModalBox    = win;
-            win->ShadowKind  = ZUIShadowKind::Modal;
-            win->FloatPos[0] = m_modal_x;
-            win->FloatPos[1] = m_modal_y;
-            {
-                const float win_bg[4] = ZUI_TOKEN(ZEngine::UI::Tokens::BgPanel);
-                ZUIBoxSetColorArr(win, win_bg);
-            }
-            ZUIBoxSetCornerRadius(win, Metrics::Radius6);
-            win->BorderThickness = 1.f;
-            win->BorderColor[0]  = ZEngine::UI::Tokens::BorderStrong.R;
-            win->BorderColor[1]  = ZEngine::UI::Tokens::BorderStrong.G;
-            win->BorderColor[2]  = ZEngine::UI::Tokens::BorderStrong.B;
-            win->BorderColor[3]  = 1.f;
-            win->EdgeSoftness    = 0.f;
-            // Child surfaces must stay inside the modal's stroke. A rectangular
-            // scissor cannot protect its rounded corners or a parent border.
-            win->Padding[0] = win->Padding[1] = win->Padding[2] = win->Padding[3] = 1.f;
-
-            // Title bar (Figma "Engine settings": 36 px, bg/surface, gear + semibold title + close)
-            {
-                static constexpr float kTbarH = 36.f;
-                ZUIBox*                tbar   = ZUIBeginRow(ctx, "##stg_tbar", ZFill(), ZPx(kTbarH));
-                tbar->Flags                   = tbar->Flags | ZUI_DrawBackground | ZUI_Clickable | ZUI_NoKeyboardFocus;
-                const float tbar_bg[4]        = ZUI_TOKEN(ZEngine::UI::Tokens::BgSurface);
-                ZUIBoxSetColorArr(tbar, tbar_bg);
-                ZUIBoxSetTopRadius(tbar, Metrics::Radius6 - 1.f);
-                tbar->EdgeSoftness = 0.f;
-                tbar->CrossAlign   = ZUIAlign::Center;
-                tbar->Padding[0]   = 14.f;
-                tbar->Padding[2]   = 10.f;
-                tbar->Gap          = 8.f;
-
-                ZUIIconBox(ctx, ZUIIcon::Settings, 14.f, ctx->Theme.TextDim);
-                ZUIBox* ttl    = ZUIPushBox(ctx, "##stg_ttl", 9, ZUI_DrawText);
-                ttl->Size[0]   = ZFill();
-                ttl->Size[1]   = ZFill();
-                ttl->Label     = ZUIPushStr(&ctx->FrameArena, "Engine Settings", 15);
-                ttl->FontSize  = ZUIFontSize::Header;
-                ttl->TextAlign = ZUITextAlign::Left;
-                ZEngine::Helpers::secure_memcpy(ttl->TextColor, sizeof(ttl->TextColor), ctx->Theme.TextDefault, sizeof(ttl->TextColor));
-                ZUIPopBox(ctx);
-
-                ZUIBox* xb     = ZUIBeginRow(ctx, "##stg_close", ZPx(22.f), ZPx(22.f));
-                xb->Flags      = xb->Flags | ZUI_DrawBackground | ZUI_Clickable | ZUI_KeyboardActivate;
-                xb->MainAlign  = ZUIAlign::Center;
-                xb->CrossAlign = ZUIAlign::Center;
-                ZUIBoxSetCornerRadius(xb, 4.f);
-                ZUIIconBox(ctx, ZUIIcon::X, 12.f, ctx->Theme.TextDim);
-                ZUISignal xsig = ZUISignalFromBox(ctx, xb);
-                if (ctx->ActiveKey == xb->Key)
-                {
-                    ZUIBoxSetColorArr(xb, ctx->Theme.ButtonActiveBg);
-                }
-                else if (ctx->HotKey == xb->Key)
-                {
-                    ZUIBoxSetColorArr(xb, ctx->Theme.ButtonHoveredBg);
-                }
-                else
-                {
-                    ZUIBoxSetColor(xb, 0.f, 0.f, 0.f, 0.f);
-                }
-                ZUIEndRow(ctx);
-                if (xsig.Flags & ZUI_SignalClicked)
-                {
-                    m_settings_open = false;
-                }
-
-                ZUISignalFromBox(ctx, tbar); // consume hot/active state for drag
-                // Drag title bar to move modal
-                if (ctx->ActiveKey == tbar->Key && ctx->MouseDown[0])
-                {
-                    float dx  = ctx->MousePos[0] - ctx->PrevMousePos[0];
-                    float dy  = ctx->MousePos[1] - ctx->PrevMousePos[1];
-                    m_modal_x = fmaxf(0.f, fminf(m_modal_x + dx, sw - kW));
-                    m_modal_y = fmaxf(0.f, fminf(m_modal_y + dy, sh - kH));
-                }
-                ZUIEndRow(ctx);
-            }
-
+            auto* win                 = ZUIBeginColumn(ctx, "##stg_win", ZFill(), ZFill());
+            win->Flags                = win->Flags | ZUI_DrawBackground | ZUI_ClipChildren;
+            const float background[4] = ZUI_TOKEN(ZEngine::UI::Tokens::BgPanel);
+            ZUIBoxSetColorArr(win, background);
             // Body row: sidebar | separator | content
             ZUIBeginRow(ctx, "##stg_body", ZFill(), ZFill());
 
@@ -1441,11 +1344,155 @@ namespace Tetragrama::Components
                     end_section();
                 }
             }
-            else if (m_settings_page == 2) // Renderer
+            else if (m_settings_page == RendererSettingsPage) // Renderer
             {
-                ZUISpacer(ctx, 12.f);
-                ZUISpacer(ctx, 14.f);
-                ZUILabel(ctx, "No renderer settings yet.", ctx->Theme.TextDim);
+                constexpr float  RowHeight         = 25.f;
+                constexpr float  RowGap            = 12.f;
+                constexpr float  ComboWidth        = 280.f;
+                constexpr float  SliderWidth       = 216.f;
+                constexpr float  SliderHeight      = 22.f;
+                constexpr size_t ValueTextCapacity = 32;
+                if (stg_app)
+                {
+                    stg_app->PollRendererSettingsOperation();
+                    const auto operation = stg_app->RendererSettingsOperationState();
+                    if (operation == Editor::RendererSettingsOperation::Saved || operation == Editor::RendererSettingsOperation::Reverted)
+                    {
+                        m_renderer_draft       = stg_app->ProjectRendererSettings();
+                        m_renderer_initialized = true;
+                        m_renderer_dirty       = false;
+                        m_renderer_save_failed = false;
+                        stg_app->ClearRendererSettingsOperation();
+                    }
+                    else if (operation == Editor::RendererSettingsOperation::Failed)
+                    {
+                        m_renderer_save_failed = true;
+                        stg_app->ClearRendererSettingsOperation();
+                    }
+                }
+                const auto operation         = stg_app ? stg_app->RendererSettingsOperationState() : Editor::RendererSettingsOperation::Idle;
+                const bool busy              = operation == Editor::RendererSettingsOperation::Saving || operation == Editor::RendererSettingsOperation::Reverting;
+                const bool renderer_editable = stg_app && stg_app->CanEditProjectRendererSettings() && !busy;
+                bool       renderer_changed  = false;
+                if (!m_renderer_initialized && stg_app)
+                {
+                    m_renderer_draft       = stg_app->ProjectRendererSettings();
+                    m_renderer_initialized = true;
+                }
+                if (begin_section("Anti-Aliasing", m_renderer_section))
+                {
+                    auto* row = ZUIBeginRow(ctx, "##renderer_aa_row", ZFill(), ZPx(RowHeight));
+                    row->Gap  = RowGap;
+                    property_label("##renderer_aa_label");
+                    ZUILabel(ctx, "Method", ctx->Theme.TextDefault);
+                    ZUIEndColumn(ctx);
+                    if (!renderer_editable)
+                    {
+                        ZUIBeginDisabled(ctx);
+                    }
+                    const auto method = m_renderer_draft.AntiAliasingMode;
+                    const char* method_label = method == ZEngine::Rendering::AntiAliasing::Fxaa ? "FXAA" : (method == ZEngine::Rendering::AntiAliasing::Taa ? "TAA" : "None");
+                    if (ZUIBeginCombo(ctx, "##renderer_aa_method", method_label, ZPx(ComboWidth)))
+                    {
+                        if (ZUIComboItem(ctx, "None", method == ZEngine::Rendering::AntiAliasing::None) && method != ZEngine::Rendering::AntiAliasing::None)
+                        {
+                            m_renderer_draft.AntiAliasingMode = ZEngine::Rendering::AntiAliasing::None;
+                            m_renderer_dirty                  = true;
+                            renderer_changed                  = true;
+                        }
+                        if (ZUIComboItem(ctx, "FXAA", method == ZEngine::Rendering::AntiAliasing::Fxaa) && method != ZEngine::Rendering::AntiAliasing::Fxaa)
+                        {
+                            m_renderer_draft.AntiAliasingMode = ZEngine::Rendering::AntiAliasing::Fxaa;
+                            m_renderer_dirty                  = true;
+                            renderer_changed                  = true;
+                        }
+                        if (ZUIComboItem(ctx, "TAA", method == ZEngine::Rendering::AntiAliasing::Taa) && method != ZEngine::Rendering::AntiAliasing::Taa)
+                        {
+                            m_renderer_draft.AntiAliasingMode = ZEngine::Rendering::AntiAliasing::Taa;
+                            m_renderer_dirty = true;
+                            renderer_changed = true;
+                        }
+                        ZUIEndCombo(ctx);
+                    }
+                    if (!renderer_editable)
+                    {
+                        ZUIEndDisabled(ctx);
+                    }
+                    ZUIEndRow(ctx);
+                    end_section();
+                }
+                if (begin_section("FXAA", m_fxaa_section))
+                {
+                    const auto threshold_row = [&](const char* row_key, const char* label, const char* control_key, float* value) {
+                        auto* row = ZUIBeginRow(ctx, row_key, ZFill(), ZPx(RowHeight));
+                        row->Gap  = RowGap;
+                        property_label("##renderer_threshold_label");
+                        ZUILabel(ctx, label, ctx->Theme.TextDefault);
+                        ZUIEndColumn(ctx);
+                        if (!renderer_editable)
+                        {
+                            ZUIBeginDisabled(ctx);
+                        }
+                        const bool changed = ZUISliderFloat(ctx, control_key, value, 0.f, 1.f, ZPx(SliderWidth), ZPx(SliderHeight));
+                        if (!renderer_editable)
+                        {
+                            ZUIEndDisabled(ctx);
+                        }
+                        char text[ValueTextCapacity] = {};
+                        snprintf(text, sizeof(text), "%.4f", *value);
+                        ZUILabelTight(ctx, text, ctx->Theme.TextDefault);
+                        ZUIEndRow(ctx);
+                        m_renderer_dirty |= changed;
+                        renderer_changed |= changed;
+                    };
+                    threshold_row("##renderer_edge_row", "Edge Threshold", "##renderer_edge", &m_renderer_draft.Fxaa.EdgeThreshold);
+                    threshold_row("##renderer_min_edge_row", "Min Edge Threshold", "##renderer_min_edge", &m_renderer_draft.Fxaa.MinimumEdgeThreshold);
+                    end_section();
+                }
+                if (renderer_changed && renderer_editable)
+                {
+                    (void) stg_app->PreviewRendererSettings(m_renderer_draft);
+                    m_renderer_save_failed = false;
+                }
+                ZUISpacer(ctx, RowGap);
+                if (!renderer_editable || !m_renderer_dirty)
+                {
+                    ZUIBeginDisabled(ctx);
+                }
+                const auto apply = ZUIButton(ctx, "Apply##renderer_apply");
+                if (!renderer_editable || !m_renderer_dirty)
+                {
+                    ZUIEndDisabled(ctx);
+                }
+                if (renderer_editable && (apply.Flags & ZUI_SignalClicked))
+                {
+                    m_renderer_save_failed = !stg_app->SetProjectRendererSettings(m_renderer_draft);
+                }
+                if (!renderer_editable || !m_renderer_dirty)
+                {
+                    ZUIBeginDisabled(ctx);
+                }
+                const auto revert = ZUIButton(ctx, "Revert##renderer_revert");
+                if (!renderer_editable || !m_renderer_dirty)
+                {
+                    ZUIEndDisabled(ctx);
+                }
+                if (renderer_editable && (revert.Flags & ZUI_SignalClicked))
+                {
+                    m_renderer_save_failed = !stg_app->RevertRendererSettings();
+                }
+                if (m_renderer_save_failed)
+                {
+                    ZUILabel(ctx, "Could not save renderer settings.", ctx->Theme.TextDim);
+                }
+                else if (busy)
+                {
+                    ZUILabel(ctx, operation == Editor::RendererSettingsOperation::Saving ? "Saving renderer settings..." : "Reverting renderer settings...", ctx->Theme.TextDim);
+                }
+                else if (!renderer_editable)
+                {
+                    ZUILabel(ctx, "Renderer settings are unavailable for this project.", ctx->Theme.TextDim);
+                }
             }
             else if (m_settings_page == 3) // Theme
             {
@@ -1480,7 +1527,18 @@ namespace Tetragrama::Components
                     property_label("##stg_motion_label");
                     ZUILabel(ctx, "Reduce Motion", ctx->Theme.TextDefault);
                     ZUIEndColumn(ctx);
-                    ZUICheckbox(ctx, "##ui_reduced_motion", &ctx->Style.ReducedMotion);
+                    auto*      main_context   = stg_app && stg_app->RenderPipeline && stg_app->RenderPipeline->ZUICtx ? stg_app->RenderPipeline->ZUICtx : ctx;
+                    bool       reduced_motion = main_context->Style.ReducedMotion;
+                    const bool previous       = reduced_motion;
+                    ZUICheckbox(ctx, "##ui_reduced_motion", &reduced_motion);
+                    if (reduced_motion != previous)
+                    {
+                        ctx->Style.ReducedMotion = reduced_motion;
+                        if (stg_app)
+                        {
+                            stg_app->SetReducedMotion(reduced_motion);
+                        }
+                    }
                     constexpr float hint[4] = ZUI_TOKEN(Tokens::TextDisabled);
                     ZUILabelTight(ctx, "Disable UI animation for this session.", hint);
                     ZUIEndRow(ctx);
@@ -1521,7 +1579,7 @@ namespace Tetragrama::Components
                 {
                     if (stg_app)
                     {
-                        stg_app->ResetDockWorkspace(*ShellPanelManager);
+                        stg_app->RequestResetDockWorkspace(*ShellPanelManager);
                     }
                     else
                     {
@@ -1559,7 +1617,9 @@ namespace Tetragrama::Components
                     const auto sig = ZUIButton(ctx, key, ZPx(72.f), ZPx(26.f), primary ? ZUIButtonKind::Primary : ZUIButtonKind::Secondary);
                     return (sig.Flags & ZUI_SignalClicked) != 0;
                 };
-                const bool reset_disabled = m_settings_page == 2 || ((m_settings_page == 0 || m_settings_page == 1) && !settings_editable) || (m_settings_page == 4 && !ShellPanelManager);
+                const auto renderer_operation = stg_app ? stg_app->RendererSettingsOperationState() : Editor::RendererSettingsOperation::Idle;
+                const bool renderer_busy      = renderer_operation == Editor::RendererSettingsOperation::Saving || renderer_operation == Editor::RendererSettingsOperation::Reverting;
+                const bool reset_disabled     = (m_settings_page == RendererSettingsPage && (!stg_app || !stg_app->CanEditProjectRendererSettings() || renderer_busy)) || ((m_settings_page == 0 || m_settings_page == 1) && !settings_editable) || (m_settings_page == 4 && !ShellPanelManager);
                 if (reset_disabled)
                 {
                     ZUIBeginDisabled(ctx);
@@ -1581,9 +1641,20 @@ namespace Tetragrama::Components
                         sky_settings = {};
                         mark_sky_dirty();
                     }
+                    else if (m_settings_page == RendererSettingsPage && stg_app)
+                    {
+                        m_renderer_draft       = {};
+                        m_renderer_dirty       = true;
+                        m_renderer_save_failed = false;
+                        (void) stg_app->PreviewRendererSettings(m_renderer_draft);
+                    }
                     else if (m_settings_page == 3)
                     {
                         ctx->Style.ReducedMotion = false;
+                        if (stg_app)
+                        {
+                            stg_app->SetReducedMotion(false);
+                        }
                         if (stg_app && stg_app->Configuration)
                         {
                             stg_app->Configuration->DarkTheme = true;
@@ -1593,7 +1664,7 @@ namespace Tetragrama::Components
                     {
                         if (stg_app)
                         {
-                            stg_app->ResetDockWorkspace(*ShellPanelManager);
+                            stg_app->RequestResetDockWorkspace(*ShellPanelManager);
                         }
                         else
                         {
@@ -1603,36 +1674,19 @@ namespace Tetragrama::Components
                 }
                 if (footer_button("Close##stg_closebtn", true))
                 {
-                    m_settings_open = false;
+                    if (stg_app)
+                    {
+                        ZEngine::Core::MainThreadScheduler::Post(stg_app, [](void* ptr) { static_cast<Editor*>(ptr)->CloseEngineSettings(); });
+                    }
+                    else if (ShellPanelManager)
+                    {
+                        ShellPanelManager->SetViewVisible(*this, false);
+                    }
                 }
                 ZUIEndRow(ctx);
             }
 
-            // Bottom-right resize handle — floated inside modal, 12×12
-            {
-                static constexpr float kGrip = 14.f;
-                ZUIBox*                rh    = ZUIPushBox(ctx, "##stg_grip", 10, ZUI_DrawBackground | ZUI_Clickable | ZUI_FloatX | ZUI_FloatY | ZUI_NoKeyboardFocus);
-                rh->Size[0]                  = ZPx(kGrip);
-                rh->Size[1]                  = ZPx(kGrip);
-                rh->FloatPos[0]              = kW - kGrip;
-                rh->FloatPos[1]              = kH - kGrip;
-                bool ghov                    = (ctx->HotKey == rh->Key);
-                bool gact                    = (ctx->ActiveKey == rh->Key);
-                ZUIBoxSetColor(rh, 1.f, 1.f, 1.f, gact ? 0.30f : ghov ? 0.18f : 0.07f);
-                ZUIBoxSetCornerRadius(rh, 3.f);
-                ZUISignalFromBox(ctx, rh); // consume hot/active state for drag
-                ZUIPopBox(ctx);
-
-                if (ctx->ActiveKey == rh->Key && ctx->MouseDown[0])
-                {
-                    float dx = ctx->MousePos[0] - ctx->PrevMousePos[0];
-                    float dy = ctx->MousePos[1] - ctx->PrevMousePos[1];
-                    kW       = fmaxf(kMinW, fminf(kW + dx, sw - m_modal_x));
-                    kH       = fmaxf(kMinH, fminf(kH + dy, sh - m_modal_y));
-                }
-            }
-
-            ZUIEndColumn(ctx); // window
+            ZUIEndColumn(ctx);
             if (settings_editable)
             {
                 if (sky_changed && !stg_app->RequestSceneSkySettings(sky_settings))
@@ -1645,14 +1699,5 @@ namespace Tetragrama::Components
                 }
             }
         }
-
-        // Drag ghost: small box following the cursor during a drag, so the
-        // user gets visual feedback regardless of which panel started it.
-        if (ctx->DragSourceKey != 0)
-        {
-            ZUIDragCursor(ctx);
-        }
-
-        ZUIEndColumn(ctx);
     }
-} // namespace Tetragrama::Components
+} // namespace Tetragrama::Panels

@@ -90,7 +90,8 @@ namespace Tetragrama
         uint32_t                                                    HostCount        = 0;
 
         static bool                                                 Available(ZEngine::Core::VFS::IVFSContext& vfs);
-        bool                                                        Read(ZEngine::Core::VFS::IVFSContext& vfs, std::span<ZEngine::UI::ZUIPanelView* const> views);
+        // An explicitly named new built-in may be absent from an older workspace.
+        bool                                                        Read(ZEngine::Core::VFS::IVFSContext& vfs, std::span<ZEngine::UI::ZUIPanelView* const> views, uint64_t optional_new_view = 0);
         bool                                                        Write(ZEngine::Core::VFS::IVFSContext& vfs) const;
     };
 

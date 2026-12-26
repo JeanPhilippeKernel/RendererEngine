@@ -27,7 +27,7 @@ namespace ZEngine::Rendering::Scenes
     /// must describe the same camera and drawable as the prepared bundle.
     inline bool MatchesPreparedView(const SceneInitialView& prepared, const Cameras::CameraFrameData& camera, uint32_t width, uint32_t height, uint64_t resize_sequence) noexcept
     {
-        if (!prepared.Captured || prepared.Width != width || prepared.Height != height || prepared.ResizeSequence != resize_sequence || prepared.Camera.ProjectionType != camera.ProjectionType || prepared.Camera.UsesReverseZ != camera.UsesReverseZ || !(prepared.Camera.Position == camera.Position))
+        if (!prepared.Captured || prepared.Width != width || prepared.Height != height || prepared.ResizeSequence != resize_sequence || prepared.Camera.TemporalCameraId != camera.TemporalCameraId || prepared.Camera.ProjectionType != camera.ProjectionType || prepared.Camera.UsesReverseZ != camera.UsesReverseZ || !(prepared.Camera.Position == camera.Position))
         {
             return false;
         }

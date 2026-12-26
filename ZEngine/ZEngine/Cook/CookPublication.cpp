@@ -540,7 +540,7 @@ namespace ZEngine::Cook
         {
             return Fail(CookStage::Publish, Detail::ManifestResourceCode(charged.Error()), charged.Error(), "Principal manifest result state exceeds the working budget.", diagnostics);
         }
-        const CookManifestInput         input     = {m_input.Graph, m_input.Recipe, m_reuse.AssetResults(), m_reuse.SceneResults(), m_input.Limits};
+        const CookManifestInput         input     = {m_input.Graph, m_input.Recipe, m_reuse.AssetResults(), m_reuse.SceneResults(), m_input.Limits, m_input.Renderer};
         CookPublicationResult           result    = {};
         const auto                      object_at = [&](uint32_t index) -> const CookObjectDescriptor& { return index < input.Assets.size() ? input.Assets[index].Object : input.Scenes[index - input.Assets.size()].Object; };
         Detail::CookSortState<uint32_t> sort      = {};

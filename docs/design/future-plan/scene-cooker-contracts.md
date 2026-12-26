@@ -13,6 +13,14 @@ format, asset migration, CLI, or game packager is introduced by this design.
 
 ## 1. Manifest v1
 
+Project cooks may also produce manifest v2. It retains the v1 fields and adds
+the required `renderer_settings` object from `Settings/Renderer.json`; old v1
+packages remain readable and use default renderer settings. The v2 reader
+rejects missing, malformed, unsupported or extra renderer fields. Renderer
+settings change the published manifest but do not change encoded scene or asset
+objects. This project data is distinct from the v1 cook recipe `settings` field.
+The matching structural schema is [manifest v2](scene-cooker-manifest-v2.schema.json).
+
 The machine-readable shape is [manifest-v1.schema.json](scene-cooker-manifest-v1.schema.json).
 Every listed property is required, unknown properties are rejected at every
 level, and `null` is never an alternative to omission or an empty collection.

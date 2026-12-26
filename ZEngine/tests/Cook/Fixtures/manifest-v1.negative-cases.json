@@ -17,7 +17,7 @@
     {"name": "source-embedded-nul", "phase": "schema", "code": "InvalidManifest", "patch": [{"op": "replace", "path": "/scenes/0/source", "value": "scenes/ma\u0000in.yaml"}]},
     {"name": "negative-size", "phase": "schema", "code": "InvalidManifest", "patch": [{"op": "replace", "path": "/scenes/0/object/size", "value": -1}]},
     {"name": "boolean-size", "phase": "schema", "code": "InvalidManifest", "patch": [{"op": "replace", "path": "/scenes/0/object/size", "value": true}]},
-    {"name": "future-manifest", "phase": "compatibility", "code": "UnsupportedVersion", "patch": [{"op": "replace", "path": "/manifest_version", "value": 2}]},
+    {"name": "future-manifest", "phase": "compatibility", "code": "UnsupportedVersion", "patch": [{"op": "replace", "path": "/manifest_version", "value": 3}]},
     {"name": "future-recipe", "phase": "compatibility", "code": "UnsupportedVersion", "patch": [{"op": "replace", "path": "/recipe_revision", "value": 2}]},
     {"name": "wrong-target", "phase": "compatibility", "code": "UnsupportedTarget", "patch": [{"op": "replace", "path": "/target", "value": "mobile-astc"}]},
     {"name": "duplicate-scene", "phase": "semantic", "code": "InvalidManifest", "patch": [{"op": "copy", "from": "/scenes/0", "path": "/scenes/-"}]},

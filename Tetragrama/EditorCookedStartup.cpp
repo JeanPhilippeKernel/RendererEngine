@@ -245,7 +245,8 @@ namespace Tetragrama
             }
             if (captured.Succeeded() && !self.m_cancelled.value.load(std::memory_order_acquire))
             {
-                self.m_failure_stage = ZEngine::ECS::SceneLoadStage::Assets;
+                const auto renderer_settings = package.RendererSettings();
+                self.m_failure_stage         = ZEngine::ECS::SceneLoadStage::Assets;
                 // Reclaim closures retired by earlier scenes before bounded cache
                 // admission. A cache hit can already be Ready and needs no pump.
                 while (self.m_cache.PumpOne())
@@ -283,6 +284,10 @@ namespace Tetragrama
                         if (state != CookedCandidateState::Pending)
                         {
                             self.m_success = state == CookedCandidateState::Ready;
+                            if (self.m_success)
+                            {
+                                self.m_candidate->SetCookedRendererSettings(renderer_settings);
+                            }
                             break;
                         }
                         if (self.m_cancelled.value.load(std::memory_order_acquire) || !self.m_cache.PumpOne(&self.m_cancelled.value))

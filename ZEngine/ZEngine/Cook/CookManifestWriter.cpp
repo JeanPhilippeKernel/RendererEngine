@@ -30,6 +30,10 @@ namespace ZEngine::Cook
             {
                 return VFS::VFSResult<void>::Fail(VFS::VFSError::InvalidPath);
             }
+            if (input.Renderer && !Rendering::ValidRendererSettings(*input.Renderer))
+            {
+                return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
+            }
             const auto& graph  = *input.Graph;
             const auto& limits = *input.Limits;
             if (ValidateCookLimits(limits).Failed() || !graph.IsFinalized() || input.Assets.size() != graph.NodeCount() || input.Scenes.size() != graph.SceneCount() || (input.Assets.size() && !input.Assets.data()) || (input.Scenes.size() && !input.Scenes.data()))
@@ -146,7 +150,15 @@ namespace ZEngine::Cook
                     return false;
                 }
             }
-            if (!writer.Raw("],\"manifest_version\":") || !writer.UInt64(CookManifestVersion) || !writer.Raw(",\"recipe_revision\":") || !writer.UInt64(input.Recipe.Revision) || !writer.Raw(",\"scenes\":["))
+            if (!writer.Raw("],\"manifest_version\":") || !writer.UInt64(input.Renderer ? CookManifestRendererVersion : CookManifestVersion) || !writer.Raw(",\"recipe_revision\":") || !writer.UInt64(input.Recipe.Revision))
+            {
+                return false;
+            }
+            if (input.Renderer && (!writer.Raw(",\"renderer_settings\":") || !Rendering::WriteRendererSettingsObject(writer, *input.Renderer)))
+            {
+                return false;
+            }
+            if (!writer.Raw(",\"scenes\":["))
             {
                 return false;
             }

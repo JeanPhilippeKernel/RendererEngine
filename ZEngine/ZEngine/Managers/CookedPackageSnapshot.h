@@ -38,6 +38,10 @@ namespace ZEngine::Managers
         {
             return m_digest;
         }
+        [[nodiscard]] const Rendering::RendererSettings& RendererSettings() const noexcept
+        {
+            return m_manifest.RendererSettings();
+        }
         [[nodiscard]] const ECS::SceneComponentSchemaRegistry* Schemas() const noexcept
         {
             return IsValid() ? m_schemas : nullptr;

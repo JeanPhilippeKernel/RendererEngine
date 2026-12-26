@@ -11,6 +11,7 @@
 #include <ZEngine/Rendering/Renderers/Graphics/CascadeShadowPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/DepthPrePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/EnvironmentBackgroundPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/FxaaPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GbufferPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GizmoPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GridLabelPass.h>
@@ -20,6 +21,10 @@
 #include <ZEngine/Rendering/Renderers/Graphics/SelectionOutlinePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/SkyCompositePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/SkySpherePass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalHistoryImages.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalMotionPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalReactivePass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalResolvePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/ToneMappingPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/TransparentPass.h>
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
@@ -186,6 +191,11 @@ namespace ZEngine::Rendering::Renderers
         auto sky_composite_pass          = ZPushStructCtor<SkyCompositePass>(Device->Arena);
         auto grid_pass                   = ZPushStructCtor<GridPass>(Device->Arena);
         auto tone_mapping_pass           = ZPushStructCtor<ToneMappingPass>(Device->Arena);
+        auto fxaa_pass                   = ZPushStructCtor<FxaaPass>(Device->Arena);
+        m_temporal_motion_pass           = ZPushStructCtor<TemporalMotionPass>(Device->Arena);
+        m_temporal_resolve_pass          = ZPushStructCtor<TemporalResolvePass>(Device->Arena);
+        m_temporal_reactive_pass         = ZPushStructCtor<TemporalReactivePass>(Device->Arena);
+        m_temporal_history_images        = ZPushStructCtor<TemporalHistoryImages>(Device->Arena);
         auto grid_label_pass             = ZPushStructCtor<GridLabelPass>(Device->Arena);
         m_grid_label_pass                = grid_label_pass;
         auto gizmo_pass                  = ZPushStructCtor<GizmoPass>(Device->Arena);
@@ -231,6 +241,7 @@ namespace ZEngine::Rendering::Renderers
         m_aerial_perspective_pass                  = aerial_pass;
         m_sky_composite_pass                       = sky_composite_pass;
         m_tone_mapping_pass                        = tone_mapping_pass;
+        m_fxaa_pass                                = fxaa_pass;
         m_selection_outline_pass                   = selection_outline_pass;
         m_environment_lighting_resources_supported = SupportsEnvironmentLightingResources(Device->EnvironmentLightingBakeSettings, &m_environment_lighting_unavailable_reason);
         m_atmosphere_bake_resources_supported      = SupportsAtmosphereBakeResources(Device->EnvironmentLightingBakeSettings, &m_atmosphere_bake_unavailable_reason);
@@ -280,6 +291,7 @@ namespace ZEngine::Rendering::Renderers
             RenderGraph->AddCallbackPass(RendererResourceName::ShadowMapNames[cascade], pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(target), .AttachmentTargets = {{target, LoadOperation::CLEAR}}});
         }
         RenderGraph->AddCallbackPass("Depth Pre-Pass", scene_depth_prepass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(SceneRenderTarget::Depth), .AttachmentTargets = {{SceneRenderTarget::Depth, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("Temporal Motion Pass", m_temporal_motion_pass);
         RenderGraph->AddCallbackPass(
             "G-Buffer Pass",
             gbuffer_pass,
@@ -324,7 +336,11 @@ namespace ZEngine::Rendering::Renderers
                  .AttachmentCount = 2, .Descriptors = RGSceneDescriptorProfile::Transparent, .AttachmentTargets = {{SceneRenderTarget::Depth, LoadOperation::LOAD, true},      SceneRenderTarget::HdrColor},
                  .CompositedHdrAttachment = true
         });
-        RenderGraph->AddCallbackPass("Tone Mapping Pass", tone_mapping_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::ToneMapping, .Targets = SceneTargetMask(SceneRenderTarget::Color), .AttachmentTargets = {{SceneRenderTarget::Color, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("Temporal Reactive Pass", m_temporal_reactive_pass);
+        RenderGraph->AddCallbackPass("Temporal Resolve Pass", m_temporal_resolve_pass);
+        m_temporal_history_images->AddToGraph(*RenderGraph);
+        RenderGraph->AddCallbackPass("Tone Mapping Pass", tone_mapping_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::ToneMapping, .Targets = SceneTargetMask(SceneRenderTarget::ToneMapped), .AttachmentTargets = {{SceneRenderTarget::ToneMapped, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("FXAA Pass", fxaa_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Fxaa, .Targets = SceneTargetMask(SceneRenderTarget::Color), .AttachmentTargets = {{SceneRenderTarget::Color, LoadOperation::CLEAR}}});
         RenderGraph->AddCallbackPass("Grid Pass", grid_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Grid, .AttachmentTargets = {SceneRenderTarget::Color}});
         RenderGraph->AddCallbackPass("Grid Labels Pass", grid_label_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::GridLabels, .AttachmentTargets = {SceneRenderTarget::Color}});
         RenderGraph->AddCallbackPass("Selection Outline Pass", selection_outline_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::SelectionOutline, .AttachmentTargets = {SceneRenderTarget::Color}});
@@ -381,6 +397,11 @@ namespace ZEngine::Rendering::Renderers
         m_aerial_perspective_pass                  = nullptr;
         m_sky_composite_pass                       = nullptr;
         m_tone_mapping_pass                        = nullptr;
+        m_fxaa_pass                                = nullptr;
+        m_temporal_motion_pass                     = nullptr;
+        m_temporal_resolve_pass                    = nullptr;
+        m_temporal_reactive_pass                   = nullptr;
+        m_temporal_history_images                  = nullptr;
         m_selection_outline_pass                   = nullptr;
         m_sky_atmosphere_transmittance_pass        = nullptr;
         m_sky_atmosphere_multiscattering_pass      = nullptr;
@@ -399,6 +420,14 @@ namespace ZEngine::Rendering::Renderers
         {
             for (uint32_t i = 0; i < Device->SwapchainPtr->BufferredFrameCount; ++i)
             {
+                if (m_temporal_transform_buffers[i].Handle)
+                {
+                    Device->GpuMem.FreeBuffer(m_temporal_transform_buffers[i]);
+                }
+                if (m_temporal_validity_buffers[i].Handle)
+                {
+                    Device->GpuMem.FreeBuffer(m_temporal_validity_buffers[i]);
+                }
                 Device->GpuMem.FreeBuffer(RenderSceneData->TransformBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->RenderDataBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->MaterialBuffers[i]);
@@ -413,9 +442,9 @@ namespace ZEngine::Rendering::Renderers
 
     void GraphicRenderer::RequestSceneColorCapture(RGReadbackFn complete, RGReadbackCancelFn cancelled, void* context)
     {
-        if (m_tone_mapping_pass)
+        if (m_fxaa_pass)
         {
-            m_tone_mapping_pass->RequestCapture({complete, cancelled, context});
+            m_fxaa_pass->RequestCapture({complete, cancelled, context});
         }
         else if (cancelled)
         {
@@ -444,9 +473,9 @@ namespace ZEngine::Rendering::Renderers
         ZENGINE_VALIDATE_ASSERT(frame_index < Scenes::SceneData::MAX_FRAMES_IN_FLIGHT, "Invalid scene-buffer frame index")
         if (initial_frame && initial_frame->View.Captured && !initial_frame->CameraBuffer)
         {
-            if (m_tone_mapping_pass)
+            if (m_fxaa_pass)
             {
-                m_tone_mapping_pass->CancelPendingCapture();
+                m_fxaa_pass->CancelPendingCapture();
             }
             return nullptr;
         }
@@ -489,7 +518,15 @@ namespace ZEngine::Rendering::Renderers
 
         m_asset_preview_pass->BeginFrame();
         Hardwares::CommandBuffer* const output = RenderGraph->Execute(cb);
-        m_tone_mapping_pass->CancelPendingCapture();
+        if (m_temporal_frame_active)
+        {
+            m_temporal_frame_recorded = m_temporal_history_images->FinishRecording(*Device, output != nullptr, m_temporal_resolve_pass->Recorded());
+            if (!m_temporal_frame_recorded)
+            {
+                DisableTemporalFrame();
+            }
+        }
+        m_fxaa_pass->CancelPendingCapture();
         RenderSceneData->ActiveCameraBuffer = nullptr;
         m_asset_preview_pass->EndFrame();
         FinishSkyFrameRecording(output != nullptr);
@@ -1386,6 +1423,132 @@ namespace ZEngine::Rendering::Renderers
             return false;
         }
         return true;
+    }
+
+    void GraphicRenderer::SetRendererSettings(const RendererSettings& settings)
+    {
+        if (m_fxaa_pass)
+        {
+            m_fxaa_pass->SetSettings(settings);
+        }
+    }
+
+    bool GraphicRenderer::PrepareTemporalFrame(uint32_t frame_index, uint32_t width, uint32_t height, Core::Containers::ArrayView<const Mat4f> previous_transforms, Core::Containers::ArrayView<const uint32_t> previous_validity, const Mat4f& previous_view_projection, bool history_valid)
+    {
+        if (!Device || !Device->SwapchainPtr || !RenderGraph || !m_temporal_motion_pass || !m_temporal_reactive_pass || !m_temporal_resolve_pass || !m_temporal_history_images || !m_tone_mapping_pass || frame_index >= Device->SwapchainPtr->BufferredFrameCount || frame_index >= m_temporal_transform_buffers.size() || previous_transforms.size() != previous_validity.size() || previous_transforms.size() > Scenes::SceneFrameData::MaxInstances || (previous_transforms.size() && (!previous_transforms.data() || !previous_validity.data())))
+        {
+            DisableTemporalFrame();
+            return false;
+        }
+        const size_t count = std::max(size_t{1}, previous_transforms.size());
+        const VkDeviceSize transform_bytes = count * sizeof(Mat4f);
+        const VkDeviceSize validity_bytes = count * sizeof(uint32_t);
+        auto& transform_buffer = m_temporal_transform_buffers[frame_index];
+        auto& validity_buffer = m_temporal_validity_buffers[frame_index];
+        Core::Memory::BufferView new_transforms = {};
+        Core::Memory::BufferView new_validity = {};
+        if (!transform_buffer.Handle || transform_buffer.Size < transform_bytes)
+        {
+            new_transforms = Device->GpuMem.TryAllocateBuffer(transform_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "Temporal previous transforms");
+        }
+        if (!validity_buffer.Handle || validity_buffer.Size < validity_bytes)
+        {
+            new_validity = Device->GpuMem.TryAllocateBuffer(validity_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "Temporal previous validity");
+        }
+        if (((!transform_buffer.Handle || transform_buffer.Size < transform_bytes) && !new_transforms.Handle) || ((!validity_buffer.Handle || validity_buffer.Size < validity_bytes) && !new_validity.Handle))
+        {
+            if (new_transforms.Handle)
+            {
+                Device->GpuMem.FreeBuffer(new_transforms);
+            }
+            if (new_validity.Handle)
+            {
+                Device->GpuMem.FreeBuffer(new_validity);
+            }
+            DisableTemporalFrame();
+            return false;
+        }
+        if (new_transforms.Handle)
+        {
+            if (transform_buffer.Handle)
+            {
+                Device->GpuMem.FreeBuffer(transform_buffer);
+            }
+            transform_buffer = new_transforms;
+        }
+        if (new_validity.Handle)
+        {
+            if (validity_buffer.Handle)
+            {
+                Device->GpuMem.FreeBuffer(validity_buffer);
+            }
+            validity_buffer = new_validity;
+        }
+        VkResult status = VK_SUCCESS;
+        if (previous_transforms.size() && (!Device->GpuMem.WriteHostBuffer(transform_buffer, previous_transforms.data(), previous_transforms.size() * sizeof(Mat4f), 0, &status) || !Device->GpuMem.WriteHostBuffer(validity_buffer, previous_validity.data(), previous_validity.size() * sizeof(uint32_t), 0, &status)))
+        {
+            Device->CheckDeviceLost(status, "Temporal frame input upload");
+            DisableTemporalFrame();
+            return false;
+        }
+        if (!m_temporal_buffers_imported)
+        {
+            if (!RenderGraph->ImportBuffer(RendererBufferName::PreviousTransform, &transform_buffer).Valid() || !RenderGraph->ImportBuffer(RendererBufferName::PreviousValidity, &validity_buffer).Valid())
+            {
+                DisableTemporalFrame();
+                return false;
+            }
+            m_temporal_buffers_imported = true;
+        }
+        else if (!RenderGraph->UpdateImportedBuffer(RendererBufferName::PreviousTransform, &transform_buffer) || !RenderGraph->UpdateImportedBuffer(RendererBufferName::PreviousValidity, &validity_buffer))
+        {
+            DisableTemporalFrame();
+            return false;
+        }
+        if (!m_temporal_history_images->BeginFrame(*Device, width, height))
+        {
+            DisableTemporalFrame();
+            return false;
+        }
+        constexpr float HistoryWeight = 0.9f;
+        constexpr float DepthTolerance = 0.001f;
+        m_temporal_history_reused = history_valid && m_temporal_history_images->HasHistory();
+        m_temporal_motion_pass->SetPreviousViewProjection(previous_view_projection);
+        m_temporal_motion_pass->SetEnabled(true);
+        m_temporal_reactive_pass->SetEnabled(true);
+        m_temporal_resolve_pass->SetInputs(m_temporal_history_images->ReadColor(), m_temporal_history_images->ReadDepth(), m_temporal_history_images->ReadInitialized(), m_temporal_history_reused, m_tone_mapping_pass->UsesCompositedSceneColor(), HistoryWeight, DepthTolerance);
+        m_temporal_resolve_pass->SetEnabled(true);
+        m_tone_mapping_pass->SetUseTemporalSceneColor(true);
+        m_temporal_frame_active = true;
+        m_temporal_frame_recorded = false;
+        return true;
+    }
+
+    void GraphicRenderer::DisableTemporalFrame()
+    {
+        if (m_temporal_motion_pass)
+        {
+            m_temporal_motion_pass->SetEnabled(false);
+        }
+        if (m_temporal_reactive_pass)
+        {
+            m_temporal_reactive_pass->SetEnabled(false);
+        }
+        if (m_temporal_resolve_pass)
+        {
+            m_temporal_resolve_pass->SetEnabled(false);
+        }
+        if (m_temporal_history_images)
+        {
+            m_temporal_history_images->Disable();
+        }
+        if (m_tone_mapping_pass)
+        {
+            m_tone_mapping_pass->SetUseTemporalSceneColor(false);
+        }
+        m_temporal_frame_active = false;
+        m_temporal_frame_recorded = false;
+        m_temporal_history_reused = false;
     }
 
     void GraphicRenderer::SetViewMode(SceneViewMode mode)

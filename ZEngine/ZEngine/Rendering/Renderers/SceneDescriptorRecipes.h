@@ -38,6 +38,7 @@ namespace ZEngine::Rendering::Renderers
             {          RGSceneDescriptorProfile::Transparent,            "ShadowSampler", SceneDescriptorSampler::NearestClamp},
             {RGSceneDescriptorProfile::EnvironmentBackground, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {          RGSceneDescriptorProfile::ToneMapping, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
+            {                 RGSceneDescriptorProfile::Fxaa, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {           RGSceneDescriptorProfile::SkyViewLut, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {    RGSceneDescriptorProfile::AerialPerspective, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {         RGSceneDescriptorProfile::SkyComposite, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
@@ -76,6 +77,7 @@ namespace ZEngine::Rendering::Renderers
             Specifications::DescriptorType Type    = Specifications::DescriptorType::SAMPLED_IMAGE;
         };
         static constexpr Recipe recipes[] = {
+            {RGSceneDescriptorProfile::Fxaa, "InputColor", SceneRenderTarget::ToneMapped},
             {RGSceneDescriptorProfile::Lighting, "GBufferAlbedoAO", SceneRenderTarget::AlbedoAO},
             {RGSceneDescriptorProfile::Lighting, "GBufferNormalRoughness", SceneRenderTarget::NormalRoughness},
             {RGSceneDescriptorProfile::Lighting, "GBufferMetallicEmissive", SceneRenderTarget::MetallicEmissive},

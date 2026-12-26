@@ -15,6 +15,7 @@ namespace ZEngine::Rendering::Renderers
         ObjectDepth,
         ObjectId,
         HdrColor,
+        ToneMapped,
         Color,
         SkyViewLut,
         AerialInscatter,
@@ -24,6 +25,10 @@ namespace ZEngine::Rendering::Renderers
         Shadow1,
         Shadow2,
         Shadow3,
+        Motion,
+        Reactive,
+        TemporalColor,
+        TemporalDepth,
         Count
     };
 
@@ -88,6 +93,13 @@ namespace ZEngine::Rendering::Renderers
                 spec.ClearColor[0] = spec.ClearColor[1] = spec.ClearColor[2] = 0.11f;
                 spec.ClearColor[3]                                           = 1.f;
                 break;
+            case SceneRenderTarget::ToneMapped:
+            {
+                constexpr uint32_t AlphaChannel = 3;
+                declaration.Name                = RendererResourceName::FrameToneMappedRenderTargetName;
+                spec.ClearColor[AlphaChannel]   = 1.f;
+                break;
+            }
             case SceneRenderTarget::Color:
                 declaration.Name   = RendererResourceName::FrameColorRenderTargetName;
                 spec.ClearColor[3] = 1.f;
@@ -124,6 +136,33 @@ namespace ZEngine::Rendering::Renderers
                 spec.IsRenderTargetSized = false;
                 spec.Width = spec.Height = Shadows::CascadeResolution;
                 break;
+            case SceneRenderTarget::Motion:
+            {
+                constexpr uint32_t BytesPerPixel = 16;
+                declaration.Name  = RendererResourceName::FrameMotionRenderTargetName;
+                spec.Format       = Specifications::ImageFormat::R32G32B32A32_SFLOAT;
+                spec.BytePerPixel = BytesPerPixel;
+                break;
+            }
+            case SceneRenderTarget::Reactive:
+                declaration.Name = RendererResourceName::FrameReactiveRenderTargetName;
+                break;
+            case SceneRenderTarget::TemporalColor:
+            {
+                constexpr uint32_t BytesPerPixel = 8;
+                declaration.Name  = RendererResourceName::FrameTemporalColorName;
+                spec.Format       = Specifications::ImageFormat::R16G16B16A16_SFLOAT;
+                spec.BytePerPixel = BytesPerPixel;
+                break;
+            }
+            case SceneRenderTarget::TemporalDepth:
+            {
+                constexpr uint32_t BytesPerPixel = 8;
+                declaration.Name  = RendererResourceName::FrameTemporalDepthName;
+                spec.Format       = Specifications::ImageFormat::R32G32_SFLOAT;
+                spec.BytePerPixel = BytesPerPixel;
+                break;
+            }
             case SceneRenderTarget::Count:
                 break;
         }

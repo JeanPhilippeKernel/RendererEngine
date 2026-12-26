@@ -1187,12 +1187,13 @@ namespace Tetragrama
                 ZEngine::ECS::Systems::SyncECSToRenderScene(candidate->World(), 1.f, candidate->Render());
                 ZEngine::ECS::Systems::SyncECSToLights(candidate->World(), candidate->Render());
             }
-            frame.SceneGeneration = expected_generation + 1;
-            frame.SceneResources  = candidate->InitialRenderResources();
-            frame.ShowGrid        = !m_cooked_runtime_view && Session.GizmoSettings().ShowGrid;
-            frame.RenderOverlay   = EnableRenderOverlay;
-            frame.FramebufferW    = CurrentWindow ? CurrentWindow->GetWidth() : 0;
-            frame.FramebufferH    = CurrentWindow ? CurrentWindow->GetHeight() : 0;
+            frame.SceneGeneration  = expected_generation + 1;
+            frame.RendererSettings = candidate->HasCookedRendererSettings() ? candidate->CookedRendererSettings() : (m_renderer_preview_active ? m_renderer_preview : m_renderer_settings);
+            frame.SceneResources   = candidate->InitialRenderResources();
+            frame.ShowGrid         = !m_cooked_runtime_view && Session.GizmoSettings().ShowGrid;
+            frame.RenderOverlay    = EnableRenderOverlay;
+            frame.FramebufferW     = CurrentWindow ? CurrentWindow->GetWidth() : 0;
+            frame.FramebufferH     = CurrentWindow ? CurrentWindow->GetHeight() : 0;
             if (!RenderPipeline->PrepareFrameState(frame, &candidate->Render(), &initial_frame))
             {
                 return false;

@@ -69,6 +69,7 @@ int applicationEntryPoint(int argc, char* argv[])
     bool        cooked_observe_gpu_completion = false;
     bool        cooked_shutdown_cpu           = false;
     bool        cooked_shutdown_gpu           = false;
+    bool        cooked_camera_cut_probe       = false;
     cli.add_option("--projectConfigFile", config_file, "The project config file");
     cli.add_option("--listGpus", gpu_report, "Write a GPU compatibility report to a JSON file and exit");
     cli.add_option("--gpu", preferred_gpu, "Use the specified Vulkan device UUID from the GPU report");
@@ -81,6 +82,7 @@ int applicationEntryPoint(int argc, char* argv[])
     cli.add_option("--cookedExpectedDraws", cooked_expected_draws, "Require this many prepared and submitted draws in a cooked test run");
     cli.add_option("--cookedReloads", cooked_reloads, "Number of alternating cooked scene replacements in a test run");
     cli.add_option("--cookedSteadyFrames", cooked_steady_frames, "Measure this many settled standalone frames before test replacements");
+    cli.add_flag("--cookedCameraCutProbe", cooked_camera_cut_probe, "Move the camera away and back during a steady-frame test");
     cli.add_option("--cookedPostSteadyFrames", cooked_post_steady_frames, "Measure settled standalone frames after test replacements");
     cli.add_option("--cookedAlternateScene", cooked_alternate, "Second scene UUID for cooked replacement test runs");
     cli.add_flag("--cookedCancelReload", cooked_cancel_reload, "Cancel the first replacement after recording its mesh upload");
@@ -191,6 +193,14 @@ int applicationEntryPoint(int argc, char* argv[])
     {
         std::fprintf(stderr, "Steady frame measurement requires a standalone test without fault probes or capture and is limited to 600 frames.\n");
         return 2;
+    }
+
+    constexpr uint32_t CameraCutProbeMinimumFrames = 36;
+    if (cooked_camera_cut_probe && (!cooked_standalone || !cooked_exit_after_frame || cooked_steady_frames < CameraCutProbeMinimumFrames || cooked_reloads || cooked_shutdown_cpu || cooked_shutdown_gpu || cooked_device_loss))
+    {
+        constexpr int InvalidArgumentsExitCode = 2;
+        std::fprintf(stderr, "Camera-cut probe requires at least 36 steady standalone frames without a replacement or shutdown probe.\n");
+        return InvalidArgumentsExitCode;
     }
 
     if (cooked_standalone && (cooked_cancel_reload || cooked_cancel_cpu || cooked_fail_reload_staging) && !cooked_retry_failure)
@@ -334,6 +344,10 @@ int applicationEntryPoint(int argc, char* argv[])
         if (cooked_steady_frames)
         {
             runtime->ConfigureSteadyFrames(cooked_steady_frames);
+        }
+        if (cooked_camera_cut_probe)
+        {
+            runtime->EnableCameraCutProbe();
         }
         if (cooked_post_steady_frames)
         {

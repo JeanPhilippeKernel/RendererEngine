@@ -58,6 +58,8 @@ namespace ZEngine::Applications
         [[nodiscard]] bool                   SourceAuditPassed() const noexcept;
         /// @brief Configure steady frames to observe before replacement.
         void                                 ConfigureSteadyFrames(uint32_t frames) noexcept;
+        /// @brief Move the test camera away and back during a steady-frame run.
+        void                                 EnableCameraCutProbe() noexcept;
         /// @brief Configure steady frames to observe after replacement.
         void                                 ConfigurePostSteadyFrames(uint32_t frames) noexcept;
         /// @brief Enable the alternating cancellation and replacement probe.
@@ -190,6 +192,8 @@ namespace ZEngine::Applications
         uint64_t                          m_steady_generation                  = 0;
         uint32_t                          m_steady_frames                      = 0;
         bool                              m_steady_complete                    = false;
+        bool                              m_camera_cut_probe                   = false;
+        bool                              m_camera_cut_offset                  = false;
         uint64_t                          m_post_steady_start_ns               = 0;
         uint64_t                          m_post_steady_start_count            = 0;
         uint64_t                          m_post_steady_generation             = 0;

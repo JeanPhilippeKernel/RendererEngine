@@ -19,6 +19,7 @@ namespace ZEngine::Cook
         CookRecipeKeys                      Recipe       = {};
         const CookLimits*                   Limits       = nullptr;
         bool                                ForceRebuild = false;
+        const Rendering::RendererSettings*  Renderer     = nullptr;
     };
 
     struct CookPublicationResult

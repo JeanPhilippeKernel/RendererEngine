@@ -9,6 +9,12 @@ below are relative to the repository root.
 - `cooked_scene_parity.py` and `sampleproject_cooked_parity.py` compare source
   and cooked scene behavior. `sampleproject_cooked_runtime.py` captures and
   compares the rendered SampleProject scene.
+- `renderer_settings_parity.py` checks FXAA settings in a copied project and
+  compares source and standalone cooked captures on a desktop Vulkan session.
+- `taa_validation.py` checks temporal edge accumulation, transparency, source
+  and cooked parity, and history rejection and recovery across camera cuts in
+  a generated scene. It requires desktop Vulkan and is not a visual-quality
+  qualification for every scene or material.
 - `cooked_capacity_probe.py` creates synthetic capacity fixtures.
   `sampleproject_cooked_timing.py` collects timing observations.
 - `analyze_cooked_runtime_trace.py` and `analyze_cooked_timing_samples.py`

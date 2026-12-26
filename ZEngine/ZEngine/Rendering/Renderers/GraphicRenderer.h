@@ -2,9 +2,11 @@
 #include <ZEngine/Hardwares/VulkanDevice.h>
 #include <ZEngine/Rendering/Cameras/Camera.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
+#include <ZEngine/Rendering/RendererSettings.h>
 #include <ZEngine/Rendering/Renderers/IRenderer.h>
 #include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/Rendering/Scenes/SkyEnvironment.h>
+#include <ZEngine/Rendering/Scenes/RenderScene.h>
 #include <ZEngine/Rendering/Shadows/CascadeShadowData.h>
 #include <array>
 
@@ -30,6 +32,11 @@ namespace ZEngine::Rendering::Renderers
     struct AerialPerspectivePass;
     struct SkyCompositePass;
     struct ToneMappingPass;
+    struct FxaaPass;
+    struct TemporalMotionPass;
+    struct TemporalResolvePass;
+    struct TemporalReactivePass;
+    struct TemporalHistoryImages;
     struct SelectionOutlinePass;
     struct SkyAtmosphereTransmittancePass;
     struct SkyAtmosphereMultiscatteringPass;
@@ -95,6 +102,11 @@ namespace ZEngine::Rendering::Renderers
         /// @brief Pins the published environment and selects it for this immutable camera frame.
         void                                                           BeginSkyFrame(const Cameras::CameraFrameData& camera);
         void                                                           SetViewMode(SceneViewMode mode);
+        void                                                           SetRendererSettings(const RendererSettings& settings);
+        [[nodiscard]] bool                                             PrepareTemporalFrame(uint32_t frame_index, uint32_t width, uint32_t height, Core::Containers::ArrayView<const Core::Maths::Mat4f> previous_transforms, Core::Containers::ArrayView<const uint32_t> previous_validity, const Core::Maths::Mat4f& previous_view_projection, bool history_valid);
+        void                                                           DisableTemporalFrame();
+        [[nodiscard]] bool                                             TemporalFrameRecorded() const noexcept { return m_temporal_frame_recorded; }
+        [[nodiscard]] bool                                             TemporalFrameReusesHistory() const noexcept { return m_temporal_history_reused; }
         [[nodiscard]] bool                                             PrepareCascadeShadows(uint32_t frame_index, const Cameras::CameraFrameData& camera, const Scenes::LightArrayUBO& lights);
         void                                                           ApplyGridConfig(const Scenes::SceneGridRenderSnapshot& cfg);
         void                                                           ApplyGridLabels(const GridLabelFrameData& frame);
@@ -215,6 +227,17 @@ namespace ZEngine::Rendering::Renderers
         SkyViewLutPass*                                         m_sky_view_lut_pass                        = nullptr;
         AerialPerspectivePass*                                  m_aerial_perspective_pass                  = nullptr;
         SkyCompositePass*                                       m_sky_composite_pass                       = nullptr;
+        FxaaPass*                                               m_fxaa_pass                                = nullptr;
+        TemporalMotionPass*                                     m_temporal_motion_pass                     = nullptr;
+        TemporalResolvePass*                                    m_temporal_resolve_pass                    = nullptr;
+        TemporalReactivePass*                                   m_temporal_reactive_pass                   = nullptr;
+        TemporalHistoryImages*                                  m_temporal_history_images                  = nullptr;
+        Core::Containers::FixedArray<Core::Memory::BufferView, Scenes::SceneData::MAX_FRAMES_IN_FLIGHT> m_temporal_transform_buffers = {};
+        Core::Containers::FixedArray<Core::Memory::BufferView, Scenes::SceneData::MAX_FRAMES_IN_FLIGHT> m_temporal_validity_buffers = {};
+        bool                                                    m_temporal_buffers_imported                = false;
+        bool                                                    m_temporal_frame_active                    = false;
+        bool                                                    m_temporal_frame_recorded                  = false;
+        bool                                                    m_temporal_history_reused                  = false;
         ToneMappingPass*                                        m_tone_mapping_pass                        = nullptr;
         SelectionOutlinePass*                                   m_selection_outline_pass                   = nullptr;
         SkyAtmosphereTransmittancePass*                         m_sky_atmosphere_transmittance_pass        = nullptr;

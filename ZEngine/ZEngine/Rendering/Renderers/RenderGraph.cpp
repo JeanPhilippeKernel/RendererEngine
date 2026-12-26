@@ -59,6 +59,15 @@ namespace ZEngine::Rendering::Renderers
 
     namespace
     {
+        void EnsureResourceIndexCapacity(Core::Containers::UnorderedHashMap<cstring, uint32_t>& index)
+        {
+            constexpr size_t CapacityFactor = 2;
+            if (index.size() + 1 > index.capacity() / CapacityFactor)
+            {
+                index.reserve(index.capacity() * CapacityFactor);
+            }
+        }
+
 #ifndef NDEBUG
         bool IsAtmosphereSubmissionTraceEnabled()
         {
@@ -2862,6 +2871,7 @@ namespace ZEngine::Rendering::Renderers
 
     void RenderGraph::AddImportedResourceToFrame(const RGImportedResource& resource)
     {
+        EnsureResourceIndexCapacity(ResourceIndex);
         auto& destination              = Resources.push_use({});
         destination.Name               = resource.Name;
         destination.Kind               = resource.Kind;
@@ -2890,6 +2900,7 @@ namespace ZEngine::Rendering::Renderers
         }
         else
         {
+            EnsureResourceIndexCapacity(ImportedResourceIndex);
             const uint32_t new_index             = static_cast<uint32_t>(ImportedResources.size());
             persistent                           = &ImportedResources.push_use(resource);
             ImportedResourceIndex[resource.Name] = new_index;
@@ -7138,6 +7149,7 @@ namespace ZEngine::Rendering::Renderers
             return *idx;
         }
 
+        EnsureResourceIndexCapacity(graph->ResourceIndex);
         uint32_t idx  = static_cast<uint32_t>(graph->Resources.size());
         auto&    res  = graph->Resources.push_use({});
         res.Name      = name;

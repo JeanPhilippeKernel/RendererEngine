@@ -12,7 +12,12 @@ namespace ZEngine::Rendering::Renderers
         inline static constexpr const char*                                  FrameHdrColorRenderTargetName      = "g_frame_hdr_color_render_target";
         /// Distinct HDR destination: composition never samples its attachment.
         inline static constexpr const char*                                  FrameHdrCompositedRenderTargetName = "g_frame_hdr_composited_render_target";
+        inline static constexpr const char*                                  FrameToneMappedRenderTargetName    = "g_frame_tone_mapped_render_target";
         inline static constexpr const char*                                  FrameColorRenderTargetName         = "g_frame_color_render_target";
+        inline static constexpr const char*                                  FrameMotionRenderTargetName        = "g_frame_motion_render_target";
+        inline static constexpr const char*                                  FrameReactiveRenderTargetName      = "g_frame_reactive_render_target";
+        inline static constexpr const char*                                  FrameTemporalColorName             = "g_frame_temporal_color";
+        inline static constexpr const char*                                  FrameTemporalDepthName             = "g_frame_temporal_depth";
         /// Per-view transients, not revision-owned environment bake LUTs.
         inline static constexpr const char*                                  FrameSkyViewLutName                = "g_frame_sky_view_lut";
         inline static constexpr const char*                                  FrameAerialInscatterName           = "g_frame_aerial_inscatter";
@@ -38,6 +43,8 @@ namespace ZEngine::Rendering::Renderers
         inline constexpr const char* GlobalVertex        = "GlobalVertexStorageBuffer";
         inline constexpr const char* GlobalIndex         = "GlobalIndexStorageBuffer";
         inline constexpr const char* Shadows             = "CascadeShadowStorageBuffer";
+        inline constexpr const char* PreviousTransform   = "TemporalPreviousTransformBuffer";
+        inline constexpr const char* PreviousValidity    = "TemporalPreviousValidityBuffer";
     } // namespace RendererBufferName
 
     struct UBOCameraLayout

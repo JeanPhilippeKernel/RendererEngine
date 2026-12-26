@@ -43,7 +43,8 @@ namespace ZEngine::Rendering::Renderers
         SkyComposite,
         Grid,
         GridLabels,
-        SelectionOutline
+        SelectionOutline,
+        Fxaa
     };
 
     /// Borrowed only during one render-owner preparation pump. Each successful

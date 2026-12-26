@@ -14,6 +14,7 @@
 #include <Tetragrama/Panels/ZUIPanelManagerComponent.h>
 #include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/CoreEvent.h>
+#include <ZEngine/Core/MainThreadScheduler.h>
 #include <ZEngine/Core/VFS/Registry/AssetRecord.h>
 #include <ZEngine/ECS/SceneRuntimeCamera.h>
 #include <ZEngine/ECS/Systems/LightSyncSystem.h>
@@ -30,6 +31,7 @@
 #include <ZEngine/Input/InputManager.h>
 #include <ZEngine/Managers/AssetManager.h>
 #include <ZEngine/Profiling/Profiling.h>
+#include <ZEngine/Rendering/RendererSettingsFile.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/UI/ZUIFont.h>
 #include <ZEngine/UI/ZUIIcons.h>
@@ -809,6 +811,79 @@ namespace Tetragrama
         return true;
     }
 
+    void Editor::OpenEngineSettings()
+    {
+        if (!m_panel_manager)
+        {
+            return;
+        }
+        auto&                                 view      = m_panel_manager->settings;
+        auto&                                 workspace = m_panel_manager->Workspace;
+        ZEngine::UI::ZUIWorkspaceViewLocation location  = {};
+        if (!workspace.FindView(view.Key, &location))
+        {
+            return;
+        }
+        auto* manager = workspace.FindHost(location.Host);
+        if (!manager)
+        {
+            return;
+        }
+        manager->SetViewVisible(view, true, true);
+        if (SameDockHost(location.Host, m_panel_manager->MainHost))
+        {
+            RequestDetachPanel(view.Key);
+            return;
+        }
+        if (SupportsWindowPosition())
+        {
+            for (auto* floating_host : m_floating_dock_hosts)
+            {
+                if (floating_host && floating_host->Shown && !floating_host->Closing && SameDockHost(location.Host, floating_host->HostId))
+                {
+                    if (auto* native = floating_host->Host.Window() ? floating_host->Host.Window()->GetNativeWindow() : nullptr)
+                    {
+                        glfwFocusWindow(native);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    void Editor::CloseEngineSettings()
+    {
+        if (!m_panel_manager)
+        {
+            return;
+        }
+        m_panel_manager->settings.DiscardRendererDraft();
+        auto& view = m_panel_manager->settings;
+        if (IsPanelDetached(view.Key))
+        {
+            RequestDockPanelToMain(view.Key);
+        }
+        if (!IsPanelDetached(view.Key))
+        {
+            m_panel_manager->Manager.SetViewVisible(view, false);
+        }
+    }
+
+    void Editor::SetReducedMotion(bool enabled)
+    {
+        if (RenderPipeline && RenderPipeline->ZUICtx)
+        {
+            RenderPipeline->ZUICtx->Style.ReducedMotion = enabled;
+        }
+        for (auto* host : m_floating_dock_hosts)
+        {
+            if (host && host->Active && host->ContextInitialized)
+            {
+                host->Context.Style.ReducedMotion = enabled;
+            }
+        }
+    }
+
     bool Editor::HandleViewportDrop(cstring path, ZEngine::UI::ZUIDragPayloadKind kind)
     {
         if (!path || !path[0] || kind == ZEngine::UI::ZUIDragPayloadKind::Opaque)
@@ -1194,8 +1269,14 @@ namespace Tetragrama
         }
         if (host.CloseRequested())
         {
+            ZEngine::UI::ZUIWorkspaceViewLocation settings_location = {};
+            const bool closes_settings = m_panel_manager && m_panel_manager->Workspace.FindView(m_panel_manager->settings.Key, &settings_location) && SameDockHost(settings_location.Host, floating_host->HostId);
             if (ReturnFloatingDockPanel(*floating_host))
             {
+                if (closes_settings)
+                {
+                    m_panel_manager->settings.DiscardRendererDraft();
+                }
                 floating_host->Closing = true;
                 host.RequestRenderClose();
             }
@@ -1281,7 +1362,7 @@ namespace Tetragrama
         auto&            panels = *m_panel_manager;
         const auto       views  = panels.RegisteredPanels();
         EditorDockLayout layout = {};
-        if (!layout.Read(*engine->VFS, views))
+        if (!layout.Read(*engine->VFS, views, panels.settings.Key))
         {
             return;
         }
@@ -1427,6 +1508,24 @@ namespace Tetragrama
             m_workspace_save_delay = 5.f;
             ZENGINE_CORE_WARN("[Editor] Could not save the dock workspace")
         }
+    }
+
+    void Editor::RequestResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager)
+    {
+        if (!m_panel_manager || &m_panel_manager->Manager != &manager)
+        {
+            manager.ResetLayout();
+            return;
+        }
+        // Settings can be built by a floating host. Do not move or close that
+        // host while its panel manager is still traversing the current frame.
+        ZEngine::Core::MainThreadScheduler::Post(this, [](void* context) {
+            auto* editor = static_cast<Editor*>(context);
+            if (!editor->m_closing && editor->m_panel_manager)
+            {
+                editor->ResetDockWorkspace(editor->m_panel_manager->Manager);
+            }
+        });
     }
 
     void Editor::ResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager)
@@ -2062,9 +2161,26 @@ namespace Tetragrama
         return true;
     }
 
+    const ZEngine::Rendering::RendererSettings& Editor::EffectiveRendererSettings() const
+    {
+        return m_loaded_scene && m_loaded_scene->HasCookedRendererSettings() ? m_loaded_scene->CookedRendererSettings() : m_renderer_preview_active ? m_renderer_preview : m_renderer_settings;
+    }
+
     void Editor::OnInitialized()
     {
-        auto* engine             = ZEngine::Engine::GetContext();
+        auto* engine = ZEngine::Engine::GetContext();
+        if (engine && engine->VFS && WorkingSpacePath && WorkingSpacePath[0])
+        {
+            const auto loaded = ZEngine::Rendering::LoadRendererSettings(*engine->VFS, &m_renderer_settings);
+            if (loaded.Succeeded() || loaded.Error() == ZEngine::Core::VFS::VFSError::NotFound)
+            {
+                m_renderer_settings_project = engine->VFS;
+            }
+            else
+            {
+                ZENGINE_CORE_ERROR("[Editor] Could not read project renderer settings (VFS error {}); editing is disabled", static_cast<uint32_t>(loaded.Error()))
+            }
+        }
         m_play_catalog_finalized = true;
         if (engine && !engine->RuntimeSystems.Sealed())
         {
@@ -2500,11 +2616,12 @@ namespace Tetragrama
         {
             return false;
         }
-        frame->ShowGrid      = Session.GizmoSettings().ShowGrid;
-        frame->GridLabelFont = CaptureGridLabelFont();
-        frame->RenderOverlay = EnableRenderOverlay;
-        frame->FramebufferW  = CurrentWindow ? CurrentWindow->GetWidth() : 0;
-        frame->FramebufferH  = CurrentWindow ? CurrentWindow->GetHeight() : 0;
+        frame->ShowGrid         = Session.GizmoSettings().ShowGrid;
+        frame->RendererSettings = EffectiveRendererSettings();
+        frame->GridLabelFont    = CaptureGridLabelFont();
+        frame->RenderOverlay    = EnableRenderOverlay;
+        frame->FramebufferW     = CurrentWindow ? CurrentWindow->GetWidth() : 0;
+        frame->FramebufferH     = CurrentWindow ? CurrentWindow->GetHeight() : 0;
         return true;
     }
 
@@ -2549,6 +2666,7 @@ namespace Tetragrama
         {
             return false;
         }
+        frame.RendererSettings = EffectiveRendererSettings();
         return m_play_capture.ReserveRuntimeFrameSlot(frame);
     }
 
@@ -2689,6 +2807,11 @@ namespace Tetragrama
 
     void Editor::OnUpdate(float dt)
     {
+        PollRendererSettingsOperation();
+        if (m_panel_manager && !m_panel_manager->settings.Visible)
+        {
+            m_panel_manager->settings.DiscardRendererDraft();
+        }
         if (ContentBrowser)
         {
             ContentBrowser->TickMaterialShading();
@@ -3603,6 +3726,8 @@ namespace Tetragrama
         {
             return;
         }
+        m_renderer_settings_project = nullptr;
+        DiscardRendererSettingsPreview();
         if (m_cooked_startup)
         {
             m_cooked_startup->Cancel();
@@ -3685,7 +3810,8 @@ namespace Tetragrama
     void Editor::PrepareScene(ZEngine::Applications::RenderFrameState& state)
     {
         GameApplication::PrepareScene(state);
-        state.SceneViewMode = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
+        state.RendererSettings = EffectiveRendererSettings();
+        state.SceneViewMode    = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
         m_play_uses_editor_camera = false;
         if (!m_cooked_runtime_view && m_play_capture.RuntimeActive())
         {
