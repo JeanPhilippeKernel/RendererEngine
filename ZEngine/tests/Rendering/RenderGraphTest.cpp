@@ -37,16 +37,16 @@ namespace ZEngine::Rendering::Renderers
     {
         static void SetUp(TemporalHistoryImages& history, Hardwares::VulkanDevice& device, uint32_t width, uint32_t height)
         {
-            constexpr uint32_t FirstDepthIndex = 2;
+            constexpr uint32_t FirstDepthIndex  = 2;
             constexpr uint32_t SecondColorIndex = 3;
             constexpr uint32_t SecondDepthIndex = 4;
-            history.m_device       = &device;
-            history.m_images[0][0] = {.Index = 1, .Generation = 1};
-            history.m_images[0][1] = {.Index = FirstDepthIndex, .Generation = 1};
-            history.m_images[1][0] = {.Index = SecondColorIndex, .Generation = 1};
-            history.m_images[1][1] = {.Index = SecondDepthIndex, .Generation = 1};
-            history.m_extent       = {width, height};
-            history.m_enabled      = true;
+            history.m_device                    = &device;
+            history.m_images[0][0]              = {.Index = 1, .Generation = 1};
+            history.m_images[0][1]              = {.Index = FirstDepthIndex, .Generation = 1};
+            history.m_images[1][0]              = {.Index = SecondColorIndex, .Generation = 1};
+            history.m_images[1][1]              = {.Index = SecondDepthIndex, .Generation = 1};
+            history.m_extent                    = {width, height};
+            history.m_enabled                   = true;
         }
         static bool RegisterReady(TemporalHistoryImages& history, RenderGraphResourceBuilder& builder)
         {
@@ -63,7 +63,7 @@ namespace ZEngine::Rendering::Renderers
         }
         static void CancelWithoutAllocatedImages(TemporalHistoryImages& history)
         {
-            history.m_images = {};
+            history.m_images             = {};
             history.m_pending_submission = true;
             TemporalHistoryImages::OnCancelled(&history);
         }
@@ -1334,21 +1334,21 @@ TEST(RenderGraphSynchronizationTest, StreamingSameFamilyAcquireDoesNotRepeatLayo
 
 namespace
 {
-    constexpr uint32_t TemporalTestArenaMiB = 4;
-    constexpr uint32_t TemporalFrameArenaMiB = 2;
-    constexpr uint32_t TemporalTestPassCount = 3;
-    constexpr uint32_t TemporalResolvePassCount = 2;
-    constexpr uint32_t TemporalResourceCapacity = 16;
-    constexpr uint32_t TemporalImportedCapacity = 4;
+    constexpr uint32_t TemporalTestArenaMiB          = 4;
+    constexpr uint32_t TemporalFrameArenaMiB         = 2;
+    constexpr uint32_t TemporalTestPassCount         = 3;
+    constexpr uint32_t TemporalResolvePassCount      = 2;
+    constexpr uint32_t TemporalResourceCapacity      = 16;
+    constexpr uint32_t TemporalImportedCapacity      = 4;
     constexpr uint32_t TemporalImportedIndexCapacity = 8;
-    constexpr uint32_t TemporalThirdPass = 2;
-    constexpr uint32_t TemporalHistoryColorRead = 4;
-    constexpr uint32_t TemporalHistoryDepthRead = 5;
-    constexpr uint32_t TemporalTestWidth = 640;
-    constexpr uint32_t TemporalTestHeight = 480;
-    constexpr float TemporalTestHistoryWeight = 0.9f;
-    constexpr float TemporalTestDepthTolerance = 0.001f;
-}
+    constexpr uint32_t TemporalThirdPass             = 2;
+    constexpr uint32_t TemporalHistoryColorRead      = 4;
+    constexpr uint32_t TemporalHistoryDepthRead      = 5;
+    constexpr uint32_t TemporalTestWidth             = 640;
+    constexpr uint32_t TemporalTestHeight            = 480;
+    constexpr float    TemporalTestHistoryWeight     = 0.9f;
+    constexpr float    TemporalTestDepthTolerance    = 0.001f;
+} // namespace
 
 TEST(RenderGraphDeclarationTest, TemporalMotionRequiresPreviousFrameBuffersAndKeepsDepthReadOnly)
 {
@@ -2264,12 +2264,12 @@ TEST(RenderGraphDeclarationTest, PassLookupCapacityTracksTheRegisteredPipeline)
 
 TEST(RenderGraphDeclarationTest, ResourceLookupGrowsBeyondTheOriginalFrameCapacity)
 {
-    constexpr uint32_t ResourceCount = 96;
-    constexpr size_t ResourceNameBytes = 24;
-    constexpr uint32_t BufferBytes = 64;
-    constexpr uint32_t ManagerMegabytes = 4;
+    constexpr uint32_t ResourceCount     = 96;
+    constexpr size_t   ResourceNameBytes = 24;
+    constexpr uint32_t BufferBytes       = 64;
+    constexpr uint32_t ManagerMegabytes  = 4;
     constexpr uint32_t InitialIndexSlots = 2;
-    constexpr uint32_t FramesToRegister = 2;
+    constexpr uint32_t FramesToRegister  = 2;
     struct ManyResourcesPass final : IRenderGraphCallbackPass
     {
         char Names[ResourceCount][ResourceNameBytes] = {};
@@ -2295,7 +2295,7 @@ TEST(RenderGraphDeclarationTest, ResourceLookupGrowsBeyondTheOriginalFrameCapaci
     }
     MemoryManager manager{};
     manager.Initialize(ZMega(ManagerMegabytes), {});
-    auto device = std::make_unique<Hardwares::VulkanDevice>();
+    auto device   = std::make_unique<Hardwares::VulkanDevice>();
     device->Arena = &manager.MainArena;
     RenderGraph graph{};
     graph.Device = device.get();
@@ -2305,11 +2305,11 @@ TEST(RenderGraphDeclarationTest, ResourceLookupGrowsBeyondTheOriginalFrameCapaci
     graph.ImportedResourceIndex.init(&manager.MainArena, InitialIndexSlots);
     graph.QueryPools.init(&manager.MainArena, 1);
     graph.QueryPoolIndex.init(&manager.MainArena, InitialIndexSlots);
-    RenderGraphResourceBuilder builder{};
+    RenderGraphResourceBuilder   builder{};
     RenderGraphResourceInspector inspector{};
     builder.Initialize(&graph);
     inspector.Initialize(&graph);
-    graph.ResourceBuilder = &builder;
+    graph.ResourceBuilder   = &builder;
     graph.ResourceInspector = &inspector;
     graph.AddCallbackPass("Many resources", &callback);
 

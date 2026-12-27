@@ -21,7 +21,7 @@ void main()
     if (material.AlbedoMap < INVALID_MAP_HANDLE)
     {
         const vec4 sampleColor = texture(sampler2D(TextureArray[nonuniformEXT(material.AlbedoMap)], LinearWrapSampler), TexCoord);
-        alpha = resolveBaseColor(material.Albedo, sampleColor, true, material.AlphaMode).a;
+        alpha                  = resolveBaseColor(material.Albedo, sampleColor, true, material.AlphaMode).a;
     }
     applyMaterialAlpha(alpha, material.Factors.z, material.AlphaMode);
 
@@ -38,5 +38,5 @@ void main()
         return;
     }
     const vec2 currentNdc = CurrentClip.xy / CurrentClip.w;
-    OutMotion = vec4((currentNdc - previousNdc.xy) * 0.5, 1.0, previousNdc.z);
+    OutMotion             = vec4((currentNdc - previousNdc.xy) * 0.5, 1.0, previousNdc.z);
 }

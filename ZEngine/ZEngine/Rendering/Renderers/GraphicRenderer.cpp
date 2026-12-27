@@ -1440,13 +1440,13 @@ namespace ZEngine::Rendering::Renderers
             DisableTemporalFrame();
             return false;
         }
-        const size_t count = std::max(size_t{1}, previous_transforms.size());
-        const VkDeviceSize transform_bytes = count * sizeof(Mat4f);
-        const VkDeviceSize validity_bytes = count * sizeof(uint32_t);
-        auto& transform_buffer = m_temporal_transform_buffers[frame_index];
-        auto& validity_buffer = m_temporal_validity_buffers[frame_index];
-        Core::Memory::BufferView new_transforms = {};
-        Core::Memory::BufferView new_validity = {};
+        const size_t             count            = std::max(size_t{1}, previous_transforms.size());
+        const VkDeviceSize       transform_bytes  = count * sizeof(Mat4f);
+        const VkDeviceSize       validity_bytes   = count * sizeof(uint32_t);
+        auto&                    transform_buffer = m_temporal_transform_buffers[frame_index];
+        auto&                    validity_buffer  = m_temporal_validity_buffers[frame_index];
+        Core::Memory::BufferView new_transforms   = {};
+        Core::Memory::BufferView new_validity     = {};
         if (!transform_buffer.Handle || transform_buffer.Size < transform_bytes)
         {
             new_transforms = Device->GpuMem.TryAllocateBuffer(transform_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "Temporal previous transforms");
@@ -1510,16 +1510,16 @@ namespace ZEngine::Rendering::Renderers
             DisableTemporalFrame();
             return false;
         }
-        constexpr float HistoryWeight = 0.9f;
+        constexpr float HistoryWeight  = 0.9f;
         constexpr float DepthTolerance = 0.001f;
-        m_temporal_history_reused = history_valid && m_temporal_history_images->HasHistory();
+        m_temporal_history_reused      = history_valid && m_temporal_history_images->HasHistory();
         m_temporal_motion_pass->SetPreviousViewProjection(previous_view_projection);
         m_temporal_motion_pass->SetEnabled(true);
         m_temporal_reactive_pass->SetEnabled(true);
         m_temporal_resolve_pass->SetInputs(m_temporal_history_images->ReadColor(), m_temporal_history_images->ReadDepth(), m_temporal_history_images->ReadInitialized(), m_temporal_history_reused, m_tone_mapping_pass->UsesCompositedSceneColor(), HistoryWeight, DepthTolerance);
         m_temporal_resolve_pass->SetEnabled(true);
         m_tone_mapping_pass->SetUseTemporalSceneColor(true);
-        m_temporal_frame_active = true;
+        m_temporal_frame_active   = true;
         m_temporal_frame_recorded = false;
         return true;
     }
@@ -1546,7 +1546,7 @@ namespace ZEngine::Rendering::Renderers
         {
             m_tone_mapping_pass->SetUseTemporalSceneColor(false);
         }
-        m_temporal_frame_active = false;
+        m_temporal_frame_active   = false;
         m_temporal_frame_recorded = false;
         m_temporal_history_reused = false;
     }

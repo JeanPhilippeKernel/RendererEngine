@@ -26,16 +26,16 @@ layout(location = 4) out flat uint PreviousValid;
 
 void main()
 {
-    const DrawDataView data = GetDrawDataView();
-    const DrawData draw = FetchDrawData();
+    const DrawDataView data                  = GetDrawDataView();
+    const DrawData     draw                  = FetchDrawData();
     // Match depth_prepass_scene.vert so an equal-depth motion pass rasterizes
     // the same positions despite floating-point rounding.
-    const vec4 worldPosition = data.Transform * data.Vertex;
-    const vec4 previousWorldPosition = PreviousTransforms.Data[draw.TransformIndex] * data.Vertex;
-    CurrentClip = Camera.Projection * Camera.View * worldPosition;
-    PreviousClip = PreviousView.ViewProjection * previousWorldPosition;
-    PreviousValid = PreviousTransformValidity.Data[draw.TransformIndex];
-    TexCoord = data.TexCoord;
-    MaterialIdx = data.MaterialId;
-    gl_Position = CurrentClip;
+    const vec4         worldPosition         = data.Transform * data.Vertex;
+    const vec4         previousWorldPosition = PreviousTransforms.Data[draw.TransformIndex] * data.Vertex;
+    CurrentClip                              = Camera.Projection * Camera.View * worldPosition;
+    PreviousClip                             = PreviousView.ViewProjection * previousWorldPosition;
+    PreviousValid                            = PreviousTransformValidity.Data[draw.TransformIndex];
+    TexCoord                                 = data.TexCoord;
+    MaterialIdx                              = data.MaterialId;
+    gl_Position                              = CurrentClip;
 }

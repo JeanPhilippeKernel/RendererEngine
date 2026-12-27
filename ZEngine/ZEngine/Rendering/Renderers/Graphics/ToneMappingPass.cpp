@@ -53,7 +53,7 @@ namespace ZEngine::Rendering::Renderers
             return;
         }
 
-        const auto* input = m_use_temporal_scene_color ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
+        const auto*                   input       = m_use_temporal_scene_color ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
         const Textures::TextureHandle scene_color = res_inspector->GetRenderTarget(input);
         if (!scene_color.Valid())
         {

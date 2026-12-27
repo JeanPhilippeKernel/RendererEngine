@@ -8,15 +8,15 @@ namespace ZEngine::Applications
 {
     namespace
     {
-        constexpr uint32_t MatrixDimension = 4;
-        constexpr uint32_t ForwardRow = 2;
-        constexpr uint32_t SpatialDimension = 3;
-        constexpr float CameraCutDistanceSquared = 100.f;
-        constexpr float CameraCutDirectionCosine = 0.70710678f;
-        constexpr uint32_t TemporalJitterSamples = 8;
-        constexpr size_t MotionScratchArrays = 2;
+        constexpr uint32_t MatrixDimension          = 4;
+        constexpr uint32_t ForwardRow               = 2;
+        constexpr uint32_t SpatialDimension         = 3;
+        constexpr float    CameraCutDistanceSquared = 100.f;
+        constexpr float    CameraCutDirectionCosine = 0.70710678f;
+        constexpr uint32_t TemporalJitterSamples    = 8;
+        constexpr size_t   MotionScratchArrays      = 2;
 
-        bool IsCameraCut(const Rendering::Cameras::CameraFrameData& previous, const Rendering::Cameras::CameraFrameData& current) noexcept
+        bool               IsCameraCut(const Rendering::Cameras::CameraFrameData& previous, const Rendering::Cameras::CameraFrameData& current) noexcept
         {
             if (previous.TemporalCameraId != current.TemporalCameraId || previous.ProjectionType != current.ProjectionType || previous.UsesReverseZ != current.UsesReverseZ)
             {
@@ -32,7 +32,7 @@ namespace ZEngine::Applications
                     }
                 }
             }
-            const auto delta = current.Position - previous.Position;
+            const auto  delta            = current.Position - previous.Position;
             const float distance_squared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
             if (!std::isfinite(distance_squared) || distance_squared > CameraCutDistanceSquared)
             {
@@ -41,11 +41,11 @@ namespace ZEngine::Applications
             float dot = 0.f, old_length = 0.f, new_length = 0.f;
             for (uint32_t column = 0; column < SpatialDimension; ++column)
             {
-                const float old_value = previous.View(ForwardRow, column);
-                const float new_value = current.View(ForwardRow, column);
-                dot += old_value * new_value;
-                old_length += old_value * old_value;
-                new_length += new_value * new_value;
+                const float old_value  = previous.View(ForwardRow, column);
+                const float new_value  = current.View(ForwardRow, column);
+                dot                   += old_value * new_value;
+                old_length            += old_value * old_value;
+                new_length            += new_value * new_value;
             }
             return !std::isfinite(dot) || !std::isfinite(old_length) || !std::isfinite(new_length) || old_length <= 0.f || new_length <= 0.f || dot < CameraCutDirectionCosine * std::sqrt(old_length * new_length);
         }
@@ -57,15 +57,15 @@ namespace ZEngine::Applications
         {
             return false;
         }
-        constexpr size_t Padding = 64 * 1024;
-        const size_t per_instance = 2 * sizeof(Rendering::TemporalMotionInstance) + sizeof(Core::Maths::Mat4f) + 3 * sizeof(uint32_t);
-        if (capacity > (std::numeric_limits<size_t>::max() - Padding) / per_instance || !parent.TryCreateSubArena(capacity * per_instance + Padding, &m_arena, "Temporal render history"))
+        constexpr size_t Padding      = 64 * 1024;
+        const size_t     per_instance = 2 * sizeof(Rendering::TemporalMotionInstance) + sizeof(Core::Maths::Mat4f) + 3 * sizeof(uint32_t);
+        if (per_instance > (std::numeric_limits<size_t>::max() - Padding) / capacity || !parent.TryCreateSubArena(capacity * per_instance + Padding, &m_arena, "Temporal render history"))
         {
             return false;
         }
-        auto* first = static_cast<Rendering::TemporalMotionInstance*>(m_arena.TryResize(nullptr, 0, capacity * sizeof(Rendering::TemporalMotionInstance), alignof(Rendering::TemporalMotionInstance)));
-        auto* second = static_cast<Rendering::TemporalMotionInstance*>(m_arena.TryResize(nullptr, 0, capacity * sizeof(Rendering::TemporalMotionInstance), alignof(Rendering::TemporalMotionInstance)));
-        auto* scratch = static_cast<uint32_t*>(m_arena.TryResize(nullptr, 0, MotionScratchArrays * size_t(capacity) * sizeof(uint32_t), alignof(uint32_t)));
+        auto* first    = static_cast<Rendering::TemporalMotionInstance*>(m_arena.TryResize(nullptr, 0, capacity * sizeof(Rendering::TemporalMotionInstance), alignof(Rendering::TemporalMotionInstance)));
+        auto* second   = static_cast<Rendering::TemporalMotionInstance*>(m_arena.TryResize(nullptr, 0, capacity * sizeof(Rendering::TemporalMotionInstance), alignof(Rendering::TemporalMotionInstance)));
+        auto* scratch  = static_cast<uint32_t*>(m_arena.TryResize(nullptr, 0, MotionScratchArrays * size_t(capacity) * sizeof(uint32_t), alignof(uint32_t)));
         auto* previous = static_cast<Core::Maths::Mat4f*>(m_arena.TryResize(nullptr, 0, capacity * sizeof(Core::Maths::Mat4f), alignof(Core::Maths::Mat4f)));
         auto* validity = static_cast<uint32_t*>(m_arena.TryResize(nullptr, 0, capacity * sizeof(uint32_t), alignof(uint32_t)));
         if (!first || !second || !scratch || !previous || !validity)
@@ -88,8 +88,8 @@ namespace ZEngine::Applications
             return false;
         }
         m_previous_transforms = previous;
-        m_previous_validity = validity;
-        m_capacity = capacity;
+        m_previous_validity   = validity;
+        m_capacity            = capacity;
         return true;
     }
 
@@ -100,11 +100,11 @@ namespace ZEngine::Applications
         {
             m_arena.Shutdown();
         }
-        m_previous_transforms = nullptr;
-        m_previous_validity = nullptr;
-        m_capacity = 0;
-        m_pending_count = 0;
-        m_pending_ticket = 0;
+        m_previous_transforms  = nullptr;
+        m_previous_validity    = nullptr;
+        m_capacity             = 0;
+        m_pending_count        = 0;
+        m_pending_ticket       = 0;
         m_has_committed_camera = false;
     }
 
@@ -127,17 +127,17 @@ namespace ZEngine::Applications
                 ++epoch;
             }
         }
-        const Rendering::TemporalViewKey key = {.ViewId = camera.TemporalCameraId ? camera.TemporalCameraId : 1, .SceneGeneration = scene_generation, .CameraEpoch = epoch, .ContentEpoch = content_epoch, .RenderWidth = width, .RenderHeight = height, .OutputWidth = width, .OutputHeight = height, .JitterSamples = TemporalJitterSamples, .Method = Rendering::TemporalMethod::Taa};
-        Rendering::TemporalViewFrame frame = {};
+        const Rendering::TemporalViewKey key   = {.ViewId = camera.TemporalCameraId ? camera.TemporalCameraId : 1, .SceneGeneration = scene_generation, .CameraEpoch = epoch, .ContentEpoch = content_epoch, .RenderWidth = width, .RenderHeight = height, .OutputWidth = width, .OutputHeight = height, .JitterSamples = TemporalJitterSamples, .Method = Rendering::TemporalMethod::Taa};
+        Rendering::TemporalViewFrame     frame = {};
         if (!m_history.Prepare(key, camera.View, camera.Projection, instances, {m_previous_transforms, instances.size()}, {m_previous_validity, instances.size()}, &frame))
         {
             return false;
         }
-        m_pending_camera = camera;
+        m_pending_camera       = camera;
         m_pending_camera_epoch = epoch;
-        m_pending_count = instances.size();
-        m_pending_ticket = frame.Temporal.Ticket;
-        *output = frame;
+        m_pending_count        = instances.size();
+        m_pending_ticket       = frame.Temporal.Ticket;
+        *output                = frame;
         return true;
     }
 
@@ -147,11 +147,11 @@ namespace ZEngine::Applications
         {
             return false;
         }
-        m_committed_camera = m_pending_camera;
+        m_committed_camera       = m_pending_camera;
         m_committed_camera_epoch = m_pending_camera_epoch;
-        m_has_committed_camera = true;
-        m_pending_ticket = 0;
-        m_pending_count = 0;
+        m_has_committed_camera   = true;
+        m_pending_ticket         = 0;
+        m_pending_count          = 0;
         return true;
     }
 
@@ -162,16 +162,16 @@ namespace ZEngine::Applications
             return false;
         }
         m_pending_ticket = 0;
-        m_pending_count = 0;
+        m_pending_count  = 0;
         return true;
     }
 
     void TemporalRenderState::Invalidate() noexcept
     {
         m_history.Invalidate();
-        m_pending_ticket = 0;
-        m_pending_count = 0;
-        m_has_committed_camera = false;
+        m_pending_ticket         = 0;
+        m_pending_count          = 0;
+        m_has_committed_camera   = false;
         m_committed_camera_epoch = 1;
     }
 

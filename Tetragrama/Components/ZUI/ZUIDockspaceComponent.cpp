@@ -1390,7 +1390,7 @@ namespace Tetragrama::Panels
                     {
                         ZUIBeginDisabled(ctx);
                     }
-                    const auto method = m_renderer_draft.AntiAliasingMode;
+                    const auto  method       = m_renderer_draft.AntiAliasingMode;
                     const char* method_label = method == ZEngine::Rendering::AntiAliasing::Fxaa ? "FXAA" : (method == ZEngine::Rendering::AntiAliasing::Taa ? "TAA" : "None");
                     if (ZUIBeginCombo(ctx, "##renderer_aa_method", method_label, ZPx(ComboWidth)))
                     {
@@ -1409,8 +1409,8 @@ namespace Tetragrama::Panels
                         if (ZUIComboItem(ctx, "TAA", method == ZEngine::Rendering::AntiAliasing::Taa) && method != ZEngine::Rendering::AntiAliasing::Taa)
                         {
                             m_renderer_draft.AntiAliasingMode = ZEngine::Rendering::AntiAliasing::Taa;
-                            m_renderer_dirty = true;
-                            renderer_changed = true;
+                            m_renderer_dirty                  = true;
+                            renderer_changed                  = true;
                         }
                         ZUIEndCombo(ctx);
                     }

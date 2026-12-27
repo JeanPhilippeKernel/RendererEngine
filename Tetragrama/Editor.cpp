@@ -1270,7 +1270,7 @@ namespace Tetragrama
         if (host.CloseRequested())
         {
             ZEngine::UI::ZUIWorkspaceViewLocation settings_location = {};
-            const bool closes_settings = m_panel_manager && m_panel_manager->Workspace.FindView(m_panel_manager->settings.Key, &settings_location) && SameDockHost(settings_location.Host, floating_host->HostId);
+            const bool                            closes_settings   = m_panel_manager && m_panel_manager->Workspace.FindView(m_panel_manager->settings.Key, &settings_location) && SameDockHost(settings_location.Host, floating_host->HostId);
             if (ReturnFloatingDockPanel(*floating_host))
             {
                 if (closes_settings)
@@ -3810,8 +3810,8 @@ namespace Tetragrama
     void Editor::PrepareScene(ZEngine::Applications::RenderFrameState& state)
     {
         GameApplication::PrepareScene(state);
-        state.RendererSettings = EffectiveRendererSettings();
-        state.SceneViewMode    = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
+        state.RendererSettings    = EffectiveRendererSettings();
+        state.SceneViewMode       = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
         m_play_uses_editor_camera = false;
         if (!m_cooked_runtime_view && m_play_capture.RuntimeActive())
         {

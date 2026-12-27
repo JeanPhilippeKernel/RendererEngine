@@ -888,20 +888,20 @@ TEST_F(ZUISettingsTest, RendererSaveRefusalPreservesThePreviewAndSavedSettings)
 
 TEST_F(ZUISettingsTest, RendererSavePublishesToADiskProject)
 {
-    namespace VFS = ZEngine::Core::VFS;
-    namespace Rendering = ZEngine::Rendering;
+    namespace VFS                                = ZEngine::Core::VFS;
+    namespace Rendering                          = ZEngine::Rendering;
     ZEngine::Tests::TemporaryDirectory directory = {};
-    std::error_code error = {};
+    std::error_code                    error     = {};
     ASSERT_TRUE(directory.Create("zengine_renderer_preview", error));
     VFS::VFSDiskBackend backend = {};
-    const auto native = directory.Path().generic_u8string();
+    const auto          native  = directory.Path().generic_u8string();
     backend.Initialize(reinterpret_cast<cstring>(native.c_str()), VFS::VFSBackendCaps::Read | VFS::VFSBackendCaps::Write, &memory.MainArena);
     VFS::VFSContext project = {};
     project.Initialize(&memory.MainArena);
     ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
     Access::BindRendererProject(*editor, &project);
     Rendering::RendererSettings draft = {};
-    draft.AntiAliasingMode = Rendering::AntiAliasing::Fxaa;
+    draft.AntiAliasingMode            = Rendering::AntiAliasing::Fxaa;
     ASSERT_TRUE(editor->PreviewRendererSettings(draft));
     ASSERT_TRUE(editor->SetProjectRendererSettings(draft));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);

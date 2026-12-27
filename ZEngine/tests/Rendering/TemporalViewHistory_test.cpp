@@ -34,12 +34,12 @@ namespace
 
 TEST(TemporalViewHistoryTest, CameraAndObjectHistoryAdvanceTogetherOnlyOnAcceptedSubmission)
 {
-    constexpr size_t                             Capacity     = 2;
-    constexpr size_t                             ScratchCount = 4;
-    constexpr float                              CameraTranslation = 2.f;
+    constexpr size_t                             Capacity             = 2;
+    constexpr size_t                             ScratchCount         = 4;
+    constexpr float                              CameraTranslation    = 2.f;
     constexpr float                              CancelledTranslation = 3.f;
-    constexpr float                              AcceptedTranslation = 4.f;
-    const auto                                   mesh         = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
+    constexpr float                              AcceptedTranslation  = 4.f;
+    const auto                                   mesh                 = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
     FixedArray<TemporalMotionInstance, Capacity> first = {}, second = {};
     FixedArray<uint32_t, ScratchCount>           scratch  = {};
     FixedArray<TemporalMotionInstance, 1>        current  = {{{.Transform = Identity<Mat4f>(), .Mesh = mesh, .GeometryVersion = 1, .Entity = {1, 1}}}};
@@ -87,8 +87,8 @@ TEST(TemporalViewHistoryTest, CameraAndObjectHistoryAdvanceTogetherOnlyOnAccepte
 
 TEST(TemporalViewHistoryTest, InvalidCameraDoesNotConsumeTheNextFrame)
 {
-    constexpr size_t                             Capacity     = 1;
-    constexpr size_t                             ScratchCount = 2;
+    constexpr size_t                             Capacity       = 1;
+    constexpr size_t                             ScratchCount   = 2;
     constexpr uint64_t                           ExistingTicket = 17;
     FixedArray<TemporalMotionInstance, Capacity> first = {}, second = {};
     FixedArray<uint32_t, ScratchCount>           scratch = {};

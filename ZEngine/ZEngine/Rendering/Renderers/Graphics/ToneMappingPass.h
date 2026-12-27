@@ -10,8 +10,14 @@ namespace ZEngine::Rendering::Renderers
     {
         /// @brief Uses atmosphere-composited HDR color when that per-view path is active.
         void SetUseCompositedSceneColor(bool enabled);
-        void SetUseTemporalSceneColor(bool enabled) { m_use_temporal_scene_color = enabled; }
-        [[nodiscard]] bool UsesCompositedSceneColor() const noexcept { return m_use_composited_scene_color; }
+        void SetUseTemporalSceneColor(bool enabled)
+        {
+            m_use_temporal_scene_color = enabled;
+        }
+        [[nodiscard]] bool UsesCompositedSceneColor() const noexcept
+        {
+            return m_use_composited_scene_color;
+        }
         void SetViewMode(SceneViewMode mode)
         {
             m_view_mode = mode;

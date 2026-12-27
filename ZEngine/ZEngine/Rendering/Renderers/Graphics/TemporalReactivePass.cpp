@@ -11,7 +11,7 @@ namespace ZEngine::Rendering::Renderers
         {
             return false;
         }
-        const uint32_t width = frame.RenderWidth ? frame.RenderWidth : device->SwapchainPtr->SwapchainImageWidth;
+        const uint32_t width  = frame.RenderWidth ? frame.RenderWidth : device->SwapchainPtr->SwapchainImageWidth;
         const uint32_t height = frame.RenderHeight ? frame.RenderHeight : device->SwapchainPtr->SwapchainImageHeight;
         if (!width || !height || !builder->ReadBuffer(RendererBufferName::GlobalVertex, "VertexSB").Valid() || !builder->ReadBuffer(RendererBufferName::GlobalIndex, "IndexSB").Valid() || !builder->ReadBuffer(RendererBufferName::Transform, "TransformSB").Valid() || !builder->ReadBuffer(RendererBufferName::RenderData, "DrawDataSB").Valid() || !builder->ReadBuffer(RendererBufferName::Material, "MatSB").Valid() || !builder->ReadIndirectBuffer(RendererBufferName::CulledIndirect).Valid())
         {
@@ -30,12 +30,12 @@ namespace ZEngine::Rendering::Renderers
             return false;
         }
         Specifications::GraphicsPipelineDesc description = {};
-        description.DebugName = "Temporal-Reactive-Pipeline";
-        description.EnableDepthTest = true;
-        description.EnableDepthWrite = false;
-        description.CullMode = VK_CULL_MODE_NONE;
-        description.ShaderSpecificationValue.Name = "temporal_reactive";
-        *output = std::move(description);
+        description.DebugName                            = "Temporal-Reactive-Pipeline";
+        description.EnableDepthTest                      = true;
+        description.EnableDepthWrite                     = false;
+        description.CullMode                             = VK_CULL_MODE_NONE;
+        description.ShaderSpecificationValue.Name        = "temporal_reactive";
+        *output                                          = std::move(description);
         return true;
     }
 

@@ -46,7 +46,7 @@ namespace
     void AppendTemporalContent(uint64_t& value, const void* data, size_t size) noexcept
     {
         constexpr uint64_t Prime = 1099511628211ULL;
-        const auto* bytes = static_cast<const uint8_t*>(data);
+        const auto*        bytes = static_cast<const uint8_t*>(data);
         for (size_t index = 0; index < size; ++index)
         {
             value = (value ^ bytes[index]) * Prime;
@@ -82,7 +82,7 @@ namespace ZEngine::Applications
 {
     void AppRenderPipeline::Initialize(Hardwares::VulkanDevicePtr device)
     {
-        Device                  = device;
+        Device = device;
         m_temporal_committed_frames.value.store(0, std::memory_order_relaxed);
         m_temporal_reused_history_frames.value.store(0, std::memory_order_relaxed);
         RenderWorkerThreadCount = Device->CommandBufferMgr->TotalThreadCount > 0u ? Device->CommandBufferMgr->TotalThreadCount - 1u : 0u;
@@ -451,10 +451,10 @@ namespace ZEngine::Applications
         {
             return; // Never replace a required initial dependency with a partial draw.
         }
-        const bool  use_initial_view = use_initial_frame && initial_frame.View.Captured;
-        const auto  original_camera  = use_initial_view ? initial_frame.View.Camera : state.Camera;
-        auto        camera           = original_camera;
-        bool        temporal_requested = state.RendererSettings.AntiAliasingMode == Rendering::AntiAliasing::Taa && !use_initial_frame && EnsureTemporalRenderState();
+        const bool use_initial_view   = use_initial_frame && initial_frame.View.Captured;
+        const auto original_camera    = use_initial_view ? initial_frame.View.Camera : state.Camera;
+        auto       camera             = original_camera;
+        bool       temporal_requested = state.RendererSettings.AntiAliasingMode == Rendering::AntiAliasing::Taa && !use_initial_frame && EnsureTemporalRenderState();
         if (!temporal_requested)
         {
             SceneRenderer->DisableTemporalFrame();
@@ -464,7 +464,7 @@ namespace ZEngine::Applications
             }
         }
         constexpr uint64_t TemporalContentOffset = 14695981039346656037ULL;
-        uint64_t temporal_content = TemporalContentOffset;
+        uint64_t           temporal_content      = TemporalContentOffset;
         if (temporal_requested)
         {
             AppendTemporalContent(temporal_content, &state.SkyRevision, sizeof(state.SkyRevision));
@@ -746,7 +746,7 @@ namespace ZEngine::Applications
                 if (m_temporal_state->Prepare(state.SceneGeneration, temporal_content, view_width, view_height, original_camera, {temporal_instances.data(), temporal_instances.size()}, &temporal_frame))
                 {
                     camera.Projection = temporal_frame.Projection;
-                    vp = camera.Projection * camera.View;
+                    vp                = camera.Projection * camera.View;
                     ExtractFrustumPlanes(vp, planes);
                 }
                 else
@@ -811,10 +811,10 @@ namespace ZEngine::Applications
         {
             (void) m_temporal_state->Cancel(temporal_frame.Temporal.Ticket);
             m_temporal_state->Invalidate();
-            temporal_requested = false;
-            camera = original_camera;
-            constexpr uint32_t FrustumPlaneCount = 6;
-            FrustumPlane planes[FrustumPlaneCount] = {};
+            temporal_requested                           = false;
+            camera                                       = original_camera;
+            constexpr uint32_t FrustumPlaneCount         = 6;
+            FrustumPlane       planes[FrustumPlaneCount] = {};
             ExtractFrustumPlanes(camera.Projection * camera.View, planes);
             for (uint32_t index = 0; index < FrustumPlaneCount; ++index)
             {

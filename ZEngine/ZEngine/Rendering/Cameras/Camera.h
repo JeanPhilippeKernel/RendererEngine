@@ -37,17 +37,17 @@ namespace ZEngine::Rendering::Cameras
     /// Camera instance owned by the main thread.
     struct CameraFrameData
     {
-        ZEngine::Core::Maths::Mat4f View           = ZEngine::Core::Maths::Identity<ZEngine::Core::Maths::Mat4f>();
-        ZEngine::Core::Maths::Mat4f Projection     = ZEngine::Core::Maths::Identity<ZEngine::Core::Maths::Mat4f>();
+        ZEngine::Core::Maths::Mat4f View             = ZEngine::Core::Maths::Identity<ZEngine::Core::Maths::Mat4f>();
+        ZEngine::Core::Maths::Mat4f Projection       = ZEngine::Core::Maths::Identity<ZEngine::Core::Maths::Mat4f>();
         /// Stable within the scene generation; zero denotes the editor camera.
         uint64_t                    TemporalCameraId = 0;
-        ZEngine::Core::Maths::Vec3f Position       = {};
-        CameraType                  ProjectionType = CameraType::UNDEFINED;
+        ZEngine::Core::Maths::Vec3f Position         = {};
+        CameraType                  ProjectionType   = CameraType::UNDEFINED;
         /// @brief Selects the depth clear convention consumed by depth-aware post effects.
         /// @details The current editor camera uses standard Vulkan depth. This
         /// explicit frame value prevents future reverse-Z views from relying on
         /// projection-matrix heuristics.
-        bool                        UsesReverseZ   = false;
+        bool                        UsesReverseZ     = false;
     };
 
     struct Camera

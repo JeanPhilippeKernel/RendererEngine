@@ -4,7 +4,7 @@ layout(set = 2, binding = 0) uniform texture2D InputColor;
 layout(set = 2, binding = 1) uniform sampler LinearClampToEdgeSampler;
 layout(push_constant) uniform FxaaPushConstants
 {
-    uint Enabled;
+    uint  Enabled;
     float EdgeThreshold;
     float MinimumEdgeThreshold;
 }
@@ -26,14 +26,14 @@ void main()
         OutColor = vec4(center, 1.0);
         return;
     }
-    const vec2  texel       = 1.0 / vec2(textureSize(sampler2D(InputColor, LinearClampToEdgeSampler), 0));
-    const float nw          = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(-1.0, -1.0)).rgb);
-    const float ne          = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(1.0, -1.0)).rgb);
-    const float sw          = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(-1.0, 1.0)).rgb);
-    const float se          = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(1.0, 1.0)).rgb);
-    const float middle      = luma(center);
-    const float low         = min(middle, min(min(nw, ne), min(sw, se)));
-    const float high        = max(middle, max(max(nw, ne), max(sw, se)));
+    const vec2  texel  = 1.0 / vec2(textureSize(sampler2D(InputColor, LinearClampToEdgeSampler), 0));
+    const float nw     = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(-1.0, -1.0)).rgb);
+    const float ne     = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(1.0, -1.0)).rgb);
+    const float sw     = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(-1.0, 1.0)).rgb);
+    const float se     = luma(texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + texel * vec2(1.0, 1.0)).rgb);
+    const float middle = luma(center);
+    const float low    = min(middle, min(min(nw, ne), min(sw, se)));
+    const float high   = max(middle, max(max(nw, ne), max(sw, se)));
     if (high - low < max(Push.MinimumEdgeThreshold, high * Push.EdgeThreshold))
     {
         OutColor = vec4(center, 1.0);

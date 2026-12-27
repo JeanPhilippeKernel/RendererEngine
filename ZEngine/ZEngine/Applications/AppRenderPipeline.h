@@ -170,8 +170,14 @@ namespace ZEngine::Applications
         {
             return m_scene_submissions;
         }
-        [[nodiscard]] uint64_t TemporalCommittedFrames() const noexcept { return m_temporal_committed_frames.value.load(std::memory_order_acquire); }
-        [[nodiscard]] uint64_t TemporalReusedHistoryFrames() const noexcept { return m_temporal_reused_history_frames.value.load(std::memory_order_acquire); }
+        [[nodiscard]] uint64_t TemporalCommittedFrames() const noexcept
+        {
+            return m_temporal_committed_frames.value.load(std::memory_order_acquire);
+        }
+        [[nodiscard]] uint64_t TemporalReusedHistoryFrames() const noexcept
+        {
+            return m_temporal_reused_history_frames.value.load(std::memory_order_acquire);
+        }
 
         void                                             Initialize(Hardwares::VulkanDevicePtr device);
         void                                             Shutdown();
@@ -236,14 +242,14 @@ namespace ZEngine::Applications
         void                                             NotifyOverlayFrameComplete();
 
     private:
-        Rendering::Renderers::ViewportExportPass* m_viewport_export = nullptr;
-        TemporalRenderState* m_temporal_state = nullptr;
-        PaddedAtomic<uint64_t> m_temporal_committed_frames = {};
-        PaddedAtomic<uint64_t> m_temporal_reused_history_frames = {};
-        bool m_temporal_pending_history_reuse = false;
-        [[nodiscard]] bool EnsureTemporalRenderState();
-        static void OnTemporalFrameSubmitted(void* context, Rendering::Primitives::Semaphore* timeline, uint64_t value);
-        static void OnTemporalFrameCancelled(void* context);
+        Rendering::Renderers::ViewportExportPass* m_viewport_export                = nullptr;
+        TemporalRenderState*                      m_temporal_state                 = nullptr;
+        PaddedAtomic<uint64_t>                    m_temporal_committed_frames      = {};
+        PaddedAtomic<uint64_t>                    m_temporal_reused_history_frames = {};
+        bool                                      m_temporal_pending_history_reuse = false;
+        [[nodiscard]] bool                        EnsureTemporalRenderState();
+        static void                               OnTemporalFrameSubmitted(void* context, Rendering::Primitives::Semaphore* timeline, uint64_t value);
+        static void                               OnTemporalFrameCancelled(void* context);
         [[nodiscard]] bool                        ValidateFrameState(const RenderFrameState&, const Rendering::Scenes::RenderScene*, Rendering::RenderResourceManager::SceneResourceLease*);
         void                                      WriteFrameState(uint32_t slot, const RenderFrameState&, const Rendering::Scenes::RenderScene*, Rendering::RenderResourceManager::SceneResourceLease&&);
         friend struct ::RRMTestHelper;

@@ -911,9 +911,9 @@ namespace ZEngine::Applications
                     if (m_camera_cut_probe)
                     {
                         constexpr uint64_t CutStart = 12;
-                        constexpr uint64_t CutEnd = 24;
-                        const auto elapsed = submitted.Count - m_steady_start_count;
-                        const bool offset = elapsed >= CutStart && elapsed < CutEnd;
+                        constexpr uint64_t CutEnd   = 24;
+                        const auto         elapsed  = submitted.Count - m_steady_start_count;
+                        const bool         offset   = elapsed >= CutStart && elapsed < CutEnd;
                         if (offset != m_camera_cut_offset)
                         {
                             m_camera_cut_offset = offset;
@@ -1073,10 +1073,10 @@ namespace ZEngine::Applications
             }
             if (m_camera_cut_offset)
             {
-                constexpr float CutDistance = 20.f;
-                constexpr uint32_t MatrixDimension = 4;
-                constexpr uint32_t TranslationColumn = 3;
-                state.Camera.Position.x += CutDistance;
+                constexpr float    CutDistance        = 20.f;
+                constexpr uint32_t MatrixDimension    = 4;
+                constexpr uint32_t TranslationColumn  = 3;
+                state.Camera.Position.x              += CutDistance;
                 for (uint32_t row = 0; row < MatrixDimension; ++row)
                 {
                     state.Camera.View(row, TranslationColumn) -= CutDistance * state.Camera.View(row, 0);

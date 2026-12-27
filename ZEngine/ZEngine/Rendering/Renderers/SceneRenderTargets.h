@@ -139,9 +139,9 @@ namespace ZEngine::Rendering::Renderers
             case SceneRenderTarget::Motion:
             {
                 constexpr uint32_t BytesPerPixel = 16;
-                declaration.Name  = RendererResourceName::FrameMotionRenderTargetName;
-                spec.Format       = Specifications::ImageFormat::R32G32B32A32_SFLOAT;
-                spec.BytePerPixel = BytesPerPixel;
+                declaration.Name                 = RendererResourceName::FrameMotionRenderTargetName;
+                spec.Format                      = Specifications::ImageFormat::R32G32B32A32_SFLOAT;
+                spec.BytePerPixel                = BytesPerPixel;
                 break;
             }
             case SceneRenderTarget::Reactive:
@@ -150,17 +150,17 @@ namespace ZEngine::Rendering::Renderers
             case SceneRenderTarget::TemporalColor:
             {
                 constexpr uint32_t BytesPerPixel = 8;
-                declaration.Name  = RendererResourceName::FrameTemporalColorName;
-                spec.Format       = Specifications::ImageFormat::R16G16B16A16_SFLOAT;
-                spec.BytePerPixel = BytesPerPixel;
+                declaration.Name                 = RendererResourceName::FrameTemporalColorName;
+                spec.Format                      = Specifications::ImageFormat::R16G16B16A16_SFLOAT;
+                spec.BytePerPixel                = BytesPerPixel;
                 break;
             }
             case SceneRenderTarget::TemporalDepth:
             {
                 constexpr uint32_t BytesPerPixel = 8;
-                declaration.Name  = RendererResourceName::FrameTemporalDepthName;
-                spec.Format       = Specifications::ImageFormat::R32G32_SFLOAT;
-                spec.BytePerPixel = BytesPerPixel;
+                declaration.Name                 = RendererResourceName::FrameTemporalDepthName;
+                spec.Format                      = Specifications::ImageFormat::R32G32_SFLOAT;
+                spec.BytePerPixel                = BytesPerPixel;
                 break;
             }
             case SceneRenderTarget::Count:
