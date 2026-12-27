@@ -6,10 +6,14 @@
 #include <ZEngine/Core/VFS/VFSScanner.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Helpers/ThreadPool.h>
+#include <ZEngine/Importers/GltfImporter.h>
+#include <ZEngine/Importers/ImportCoordinator.h>
 #include <gtest/gtest.h>
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -52,6 +56,11 @@ namespace ZEngine::Core::VFS
             context.m_registry = registry;
         }
 
+        static void SetCoordinator(VFSContext& context, ZEngine::Importers::ImportCoordinator* coordinator)
+        {
+            context.m_coordinator = coordinator;
+        }
+
         static void SetScanner(ZEngine::Core::VFS::VFSContext& context, ZEngine::Core::VFS::VFSScanner* scanner, ZEngine::Core::VFS::VFSDirectoryCache* cache)
         {
             context.m_scanner         = scanner;
@@ -66,6 +75,11 @@ namespace ZEngine::Core::VFS
         static void SetFileWatcher(VFSContext& context, VFSFileWatcher* watcher)
         {
             context.m_file_watcher = watcher;
+        }
+
+        static void SetPlatformWatcher(VFSContext& context, IVFSPlatformWatcher* watcher)
+        {
+            context.m_platform_watcher = watcher;
         }
     };
 } // namespace ZEngine::Core::VFS
@@ -208,6 +222,41 @@ TEST(VFSImportPublicationTest, SuppressesArtifactEventDeliveredAfterPublicationE
     manager.Shutdown();
 }
 
+TEST(VFSImportPublicationTest, SceneChangesNotifyListenersWithoutEnqueueingUnsupportedImports)
+{
+    constexpr size_t ArenaMegabytes = 16;
+    MemoryManager    manager{};
+    manager.Initialize(ZMega(ArenaMegabytes), {});
+    {
+        VFSContext      context{};
+        ListenerCounter listener{};
+        context.Initialize(&manager.MainArena);
+        VFSContextTestAccess::Configure(context, ProjectRootNative, &CountEvent, &listener);
+        ZEngine::Importers::ImportCoordinator coordinator{};
+        coordinator.Initialize(&manager.MainArena, &context, nullptr);
+        ZEngine::Importers::GltfImporter gltf{};
+        coordinator.RegisterImporter(&gltf);
+        coordinator.EnableImportDenialAudit();
+        VFSContextTestAccess::SetCoordinator(context, &coordinator);
+
+#if defined(_WIN32)
+        constexpr auto scene_path = "C:\\project\\Scenes\\Default.zescene";
+        constexpr auto mesh_path  = "C:\\project\\Assets\\source.glb";
+#else
+        constexpr auto scene_path = "/project/Scenes/Default.zescene";
+        constexpr auto mesh_path  = "/project/Assets/source.glb";
+#endif
+        VFSContextTestAccess::Deliver(context, MakeEvent(scene_path));
+        EXPECT_EQ(listener.Count, 1);
+        EXPECT_EQ(coordinator.DeniedImportCount(), 0u);
+        VFSContextTestAccess::Deliver(context, MakeEvent(mesh_path));
+        EXPECT_EQ(listener.Count, 2);
+        EXPECT_EQ(coordinator.DeniedImportCount(), 1u);
+        VFSContextTestAccess::SetCoordinator(context, nullptr);
+    }
+    manager.Shutdown();
+}
+
 TEST(VFSImportPublicationTest, NativeWatcherPathsPreserveProjectRootBoundary)
 {
     ZEngine::Core::VFS::VFSContext context{};
@@ -322,20 +371,29 @@ TEST(VFSWatchDeferralTest, PreservesRegistryAndReplaysEventsAfterRelease)
     VFSContextTestAccess::SetRegistry(context, &registry);
     VFSWatchDeferral pause = {};
     ASSERT_TRUE(pause.TryAcquire(&context));
+    EXPECT_FALSE(pause.HasCoverage());
+    uint64_t revision = 0;
+    ASSERT_TRUE(pause.Revision(&revision));
+    EXPECT_EQ(revision, 1u);
     EXPECT_FALSE(pause.Changed());
     VFSContextTestAccess::Deliver(context, MakeEvent(CachePathNative));
     EXPECT_FALSE(pause.Changed());
+    ASSERT_TRUE(pause.Revision(&revision));
+    EXPECT_EQ(revision, 1u);
     auto modified = MakeEvent(ArtifactPathNative);
     auto deleted  = modified;
     deleted.Kind  = WatchEventKind::Deleted;
     VFSContextTestAccess::Deliver(context, modified);
     VFSContextTestAccess::Deliver(context, deleted);
+    ASSERT_TRUE(pause.Revision(&revision));
+    EXPECT_EQ(revision, 3u);
     EXPECT_TRUE(pause.Changed());
     EXPECT_FALSE(pause.Overflowed());
     context.Tick();
     EXPECT_NE(registry.FindByUUID(id), nullptr);
     EXPECT_EQ(listener.Count, 0);
     pause.Reset();
+    EXPECT_FALSE(pause.Revision(&revision));
     VFSWatchDeferral another = {};
     EXPECT_FALSE(another.TryAcquire(&context));
     context.Tick();
@@ -364,6 +422,8 @@ TEST(VFSWatchDeferralTest, OverflowIsReportedAndReplayIsBounded)
     }
     EXPECT_TRUE(pause.Changed());
     EXPECT_TRUE(pause.Overflowed());
+    uint64_t revision = 0;
+    EXPECT_FALSE(pause.Revision(&revision));
     EXPECT_TRUE(context.WatchRecoveryRequired());
     EXPECT_EQ(listener.Count, 0);
     pause.Reset();
@@ -570,6 +630,7 @@ TEST(VFSWatchDeferralTest, PendingAndNewDebouncedEventsCannotPassAnActiveObserva
         watcher.Initialize(&manager.MainArena);
         ASSERT_NE(watcher.Watch(ProjectRootNative, true, [&](const auto& event) { VFSContextTestAccess::Deliver(context, event); }), ZEngine::Core::VFS::INVALID_WATCH_HANDLE);
         VFSContextTestAccess::SetFileWatcher(context, &watcher);
+        VFSContextTestAccess::SetPlatformWatcher(context, &platform);
 
         platform.Events.push_back(MakeEvent(ArtifactPathNative));
         context.Tick();
@@ -579,19 +640,63 @@ TEST(VFSWatchDeferralTest, PendingAndNewDebouncedEventsCannotPassAnActiveObserva
         watcher.Tick(true);
         EXPECT_EQ(listener.Count, 1);
         ASSERT_TRUE(pause.TryAcquire(&context));
+        EXPECT_TRUE(pause.HasCoverage());
 
         platform.Events.push_back(MakeEvent(OtherPathNative));
+        watcher.Tick(false);
+        EXPECT_FALSE(pause.HasCoverage());
         context.Tick();
+        EXPECT_TRUE(pause.HasCoverage());
         EXPECT_TRUE(pause.Changed());
         EXPECT_EQ(listener.Count, 1);
         pause.Reset();
         context.Tick();
         EXPECT_EQ(listener.Count, 2);
         VFSContextTestAccess::SetFileWatcher(context, nullptr);
+        VFSContextTestAccess::SetPlatformWatcher(context, nullptr);
         context.Shutdown();
     }
     manager.Shutdown();
 }
+
+#if defined(__APPLE__)
+TEST(VFSWatchDeferralTest, ResolvedSymlinkRootReceivesAndRetainsNativeChanges)
+{
+    const auto root   = std::filesystem::temp_directory_path() / ("zengine-watch-alias-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto actual = root / "actual";
+    const auto alias  = root / "alias";
+    ASSERT_TRUE(std::filesystem::create_directories(actual));
+    std::filesystem::create_directory_symlink(actual, alias);
+    MemoryManager manager = {};
+    manager.Initialize(ZMega(32), {});
+    VFSContext      context  = {};
+    ListenerCounter listener = {};
+    context.Initialize(&manager.MainArena);
+    context.InitWatcher(alias.string().c_str(), nullptr, nullptr, nullptr, nullptr, &CountEvent, &listener);
+    VFSWatchDeferral pause = {};
+    ASSERT_TRUE(pause.TryAcquire(&context));
+    ASSERT_TRUE(pause.HasCoverage());
+    uint64_t initial = 0;
+    ASSERT_TRUE(pause.Revision(&initial));
+    std::ofstream(actual / "probe.lua") << "return {}\n";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    uint64_t   revision = initial;
+    while (revision == initial && std::chrono::steady_clock::now() < deadline)
+    {
+        context.Tick();
+        (void) pause.Revision(&revision);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_GT(revision, initial);
+    EXPECT_EQ(listener.Count, 0);
+    pause.Reset();
+    context.Tick();
+    EXPECT_GT(listener.Count, 0);
+    context.Shutdown();
+    manager.Shutdown();
+    std::filesystem::remove_all(root);
+}
+#endif
 
 TEST(VFSWatchDeferralTest, RecoveryObservationDetectsAnotherOverflow)
 {

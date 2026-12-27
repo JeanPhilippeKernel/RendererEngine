@@ -1,6 +1,7 @@
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/Panels/AssetImporterPanel.h>
 #include <Tetragrama/Panels/PanelHelpers.h>
+#include <ZEngine/Applications/AppRenderPipeline.h>
 #include <ZEngine/Core/MainThreadScheduler.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/Meta/MetaFileIO.h>
@@ -142,6 +143,11 @@ namespace Tetragrama::Panels
             ZEngine::Helpers::secure_strcpy(task.InstanceName, sizeof(task.InstanceName), "Imported actor");
             panel.m_task_pending = true;
             panel.m_state.value.store(AssetImporterPanel::ImporterState::Importing);
+        }
+        static void SetSource(AssetImporterPanel& panel, ZEngine::Core::Memory::ArenaAllocator& arena, const std::string& workspace, const std::string& source)
+        {
+            panel.m_import_task.Configuration.OutputWorkingSpacePath.init(&arena, workspace.c_str());
+            ZEngine::Helpers::secure_strcpy(panel.m_import_task.SourcePath, sizeof(panel.m_import_task.SourcePath), source.c_str());
         }
         static void Complete(AssetImporterPanel& panel, ZEngine::Core::Containers::ArrayView<ZEngine::Importers::AssetImporterOutput> outputs)
         {
@@ -468,6 +474,18 @@ TEST_F(AssetImporterPanelTest, AutomaticImportKeepsOptionsAvailableIfItCannotSta
     Build();
     EXPECT_TRUE(HasBox("##imp_opt_hdr"));
     EXPECT_FALSE(Access::Idle(importer));
+}
+
+TEST_F(AssetImporterPanelTest, DialogWindowResolutionRejectsUnknownContexts)
+{
+    auto pipeline          = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    auto other             = std::make_unique<ZUIContext>();
+    pipeline->ZUICtx       = &ctx;
+    editor->RenderPipeline = pipeline.get();
+    EXPECT_EQ(editor->WindowForUIContext(&ctx), &picker);
+    EXPECT_EQ(editor->WindowForUIContext(other.get()), nullptr);
+    EXPECT_EQ(editor->WindowForUIContext(nullptr), nullptr);
+    editor->RenderPipeline = nullptr;
 }
 
 TEST_F(AssetImporterPanelTest, ImportNamesUseTheStemAndCustomNamesConsistently)
@@ -831,9 +849,35 @@ TEST_F(AssetImporterPanelTest, RealObjImportCompletesOnMainThreadAndRecoversFrom
         const auto metadata = MetaFileIO::Read(workspace.VFS, destination);
         ASSERT_TRUE(metadata.Succeeded());
         EXPECT_FALSE(metadata.Value().AssetUUID.is_nil());
-        EXPECT_STREQ(metadata.Value().SourcePath, source.c_str());
+        EXPECT_STREQ(metadata.Value().SourcePath, "project://Triangle.OBJ");
         EXPECT_STREQ(metadata.Value().ImporterName, "AssimpImporter");
     }
+}
+
+TEST_F(AssetImporterPanelTest, LongProjectSourceFitsPublishedMetadata)
+{
+    using namespace ZEngine::Core::VFS;
+    using Access = Tetragrama::Panels::AssetImporterPanelTestAccess;
+    WriteMeshIdentity("/mesh.zemesh");
+    const auto workspace = std::filesystem::temp_directory_path().root_path().generic_string();
+    ASSERT_LT(workspace.size(), VFS_MAX_PATH - sizeof(".glb"));
+    const std::string filename(VFS_MAX_PATH - 1 - workspace.size() - (sizeof(".glb") - 1), 'a');
+    const auto        source = workspace + filename + ".glb";
+    ASSERT_EQ(source.size(), VFS_MAX_PATH - 1);
+    ZEngine::Importers::AssetImporterOutput output = {.Type = ZEngine::Importers::AssetFileType::MESH, .Path = "/mesh.zemesh"};
+    Access::Prepare(importer, vfs, memory.MainArena);
+    Access::SetSource(importer, memory.MainArena, workspace, source);
+    Access::Complete(importer, {&output, 1});
+    importer.Poll();
+    ASSERT_TRUE(Access::LastImportSucceeded(importer));
+    const auto meta = MetaFileIO::Read(vfs, VFSPath::Parse("/mesh.zemesh").Value());
+    ASSERT_TRUE(meta.Succeeded());
+    const std::string expected = std::string(VFS_PROJECT_SOURCE_PREFIX) + filename + ".glb";
+    ASSERT_GE(expected.size(), VFS_MAX_PATH);
+    EXPECT_STREQ(meta.Value().SourcePath, expected.c_str());
+    std::string resolved;
+    EXPECT_TRUE(ZEngine::Importers::AssetCodec::ResolveSourceProvenance(workspace, expected, resolved));
+    EXPECT_EQ(resolved, source);
 }
 
 TEST_F(AssetImporterPanelTest, HiddenPanelPollUsesCapturedVFSAndSourceForEveryArtifact)

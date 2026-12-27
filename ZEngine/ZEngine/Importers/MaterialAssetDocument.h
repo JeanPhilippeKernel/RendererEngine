@@ -38,11 +38,13 @@ namespace ZEngine::Importers::AssetCodec
         char        Path[Core::VFS::VFS_MAX_PATH] = {};
     };
 
+    inline constexpr size_t MaterialSourceImporterCapacity = 64;
+
     struct MaterialSourceProvenance
     {
-        char     Path[256]    = {};
-        char     Importer[64] = {};
-        uint32_t Index        = 0;
+        char     Path[Core::VFS::VFS_SOURCE_REFERENCE_CAPACITY] = {};
+        char     Importer[MaterialSourceImporterCapacity]       = {};
+        uint32_t Index                                          = 0;
     };
 
     // Bounded owned wire document, separate from arena-backed runtime material

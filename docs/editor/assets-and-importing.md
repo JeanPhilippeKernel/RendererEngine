@@ -24,6 +24,16 @@ The current import pipeline includes these source families:
 4. Let the editor register and cook the result through the VFS-backed pipeline.
 5. Confirm the imported asset in the content browser before using it in the scene.
 
+glTF and GLB UVs are converted to match the engine's texture orientation by
+default. **Flip UVs** applies an additional inversion. Existing imported meshes
+are unchanged; reimport affected assets with **Flip UVs** off to use the corrected
+default. An asset previously imported with the option enabled should also be
+reimported with it off to retain that appearance.
+
+glTF scene roots must not also be children of another node, and node
+hierarchies must not contain cycles or shared children. The importer reports
+these structural errors; repair the source file before importing it.
+
 ## VFS paths and reimporting
 
 ZEngine 1.0.0 changed asset-importer and codec writes to VFS paths. This makes
@@ -31,6 +41,12 @@ asset routing independent from temporary source paths, but it is a breaking
 change for projects moving from older versions. Read
 [Update and migration](../getting-started/update-and-migration.md) before
 upgrading a project with existing imported content.
+
+For model imports, sources inside the project are recorded as `project://`
+paths relative to its root. Sources outside the project retain their absolute
+native paths and must remain accessible separately. Existing absolute metadata
+is still supported. Recording the source does not provide automatic reimport;
+that workflow is tracked in [issue #602](https://github.com/JeanPhilippeKernel/RendererEngine/issues/602).
 
 For pipeline behavior, memory ownership, deduplication, and GPU binding, see
 [Asset pipeline reference](../reference/asset-pipeline.md).

@@ -1,17 +1,19 @@
 # ZEngine — Scripting and Game Logic
 
 **Priority:** P1 for rapid game-logic iteration
-**Status:** Design — no game-DLL loader, scripting runtime, or public game API is
-implemented.
+**Status:** An opt-in Lua gameplay prototype is implemented for editor Play and
+cooked standalone fixture execution. The language-neutral backend ABI, Lua
+adapter and affected-only source reload are implemented on this branch. A
+native game-DLL loader and a stable public game API remain future work.
 **Depends on:** an explicit game runtime boundary, stable ECS/scene schemas, system
 lifecycle, and platform loading/security policy.
 
 ## Direction
 
-The engine needs a deliberate boundary for product game code before it chooses a
-language or hot-reload mechanism. Compiled game code, embedded languages, and plugins
-have different ABI, tooling, safety, persistence, and reload constraints; none is
-currently a shipped ZEngine interface.
+Lua is the first hosted gameplay language, with a deliberately narrow prototype
+API. Compiled game code, other hosted languages, and plugins have different ABI,
+tooling, safety, persistence, and reload constraints; none is currently a stable
+public ZEngine extension interface. See the [script host and reload proposal](gameplay-script-host-and-reload.md) for the proposed language-neutral direction.
 
 The earlier `GameAPI.h`, `ZGame_*` entry points, loader, and reload sequence were
 design sketches. They do not declare a supported binary contract. In particular, no
@@ -21,9 +23,9 @@ all have a defined teardown/rebuild protocol.
 
 ## Required design decisions
 
-- Choose the first supported model: statically linked game module, native dynamic
-  library, hosted language, or a constrained combination. State supported platforms,
-  toolchains, debug/release compatibility, and distribution model.
+- Define the supported models beyond the Lua prototype: native game modules,
+  additional hosted languages, or a constrained combination. State supported
+  platforms, toolchains, debug/release compatibility, and distribution model.
 - If native dynamic libraries are supported, define a versioned C-compatible ABI with
   opaque handles, explicit ownership, fixed-width types, and callbacks. C ABI text
   fields retain `const char*`; engine-internal C++ APIs use `cstring` where suitable.
@@ -38,11 +40,12 @@ all have a defined teardown/rebuild protocol.
 
 ## Delivery order
 
-1. Publish and test the game/runtime extension boundary without reload.
-2. Add one constrained extension point with explicit initialization and teardown.
-3. Add reload only after quiescence, callback invalidation, schema compatibility, and
-   rollback behavior are proven.
-4. Add a hosted language or third-party SDK on top of that stable boundary.
+1. Implement the language-neutral [backend ABI](gameplay-scripting-backend-abi.md)
+   and Actor-facing Lua lifecycle.
+2. Qualify affected-only Lua code reload, quiescence, callback invalidation,
+   schema compatibility, and pre-publication rollback on supported platforms.
+3. Design language-neutral persistence and qualify additional language backends
+   separately. A native game module or third-party SDK needs its own ABI contract.
 
 ## Acceptance gates
 

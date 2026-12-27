@@ -39,9 +39,18 @@ namespace Tetragrama::Panels
 
     ConsolePanel::~ConsolePanel()
     {
-        if (m_cookie)
+        if (m_initialized)
         {
             ZEngine::Logging::Logger::RemoveEventHandler(m_cookie);
+        }
+    }
+
+    void ConsolePanel::Subscribe()
+    {
+        if (!m_initialized && ZEngine::Logging::Logger::IsInitialized())
+        {
+            m_cookie      = ZEngine::Logging::Logger::AddEventHandler({OnLogEntry, this});
+            m_initialized = true;
         }
     }
 
@@ -97,11 +106,7 @@ namespace Tetragrama::Panels
 
     void ConsolePanel::BuildContent(ZUIContext* ctx, float rect[4])
     {
-        if (!m_initialized)
-        {
-            m_cookie      = ZEngine::Logging::Logger::AddEventHandler({OnLogEntry, this});
-            m_initialized = true;
-        }
+        Subscribe();
 
         float   pw = rect[2] - rect[0];
         float   fh = ZUIGetFrameHeight(ctx);

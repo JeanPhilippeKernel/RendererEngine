@@ -102,6 +102,88 @@ TEST_F(ActorFixture, DestroyMakesHandleStale)
     EXPECT_FALSE(m_scene.IsAlive(id));
 }
 
+class ReentrantDestroyActor : public Actor
+{
+public:
+    Scene* SceneToDestroy = nullptr;
+    int*   DestroyCalls   = nullptr;
+    bool*  HadTransform   = nullptr;
+
+    void   OnDestroy() override
+    {
+        ++*DestroyCalls;
+        *HadTransform = HasComponent<TransformComponent>();
+        SceneToDestroy->DestroyEntity(GetEntityID());
+    }
+};
+
+TEST_F(ActorFixture, EntityDestructionRetiresActorExactlyOnce)
+{
+    int               destroy_calls = 0;
+    bool              had_transform = false;
+    const ActorHandle handle        = m_actors.Create<ReentrantDestroyActor>();
+    auto*             actor         = static_cast<ReentrantDestroyActor*>(m_actors.Access(handle));
+    ASSERT_NE(actor, nullptr);
+    actor->SceneToDestroy = &m_scene;
+    actor->DestroyCalls   = &destroy_calls;
+    actor->HadTransform   = &had_transform;
+    actor->AddComponent<TransformComponent>({});
+    const EntityID entity = actor->GetEntityID();
+
+    m_scene.DestroyEntity(entity);
+
+    EXPECT_EQ(destroy_calls, 1);
+    EXPECT_TRUE(had_transform);
+    EXPECT_FALSE(m_scene.IsAlive(entity));
+    EXPECT_FALSE(m_actors.IsLive(handle));
+    EXPECT_FALSE(m_actors.Find(entity).Valid());
+}
+
+TEST_F(ActorFixture, PreparedActorCanBeDiscardedWithoutDestroyingEntity)
+{
+    const EntityID entity = m_scene.CreateEntity();
+    m_scene.AddComponent<TransformComponent>(entity, {});
+    const ActorHandle prepared = m_actors.PrepareFromEntity(entity);
+    ASSERT_TRUE(prepared.Valid());
+    EXPECT_EQ(m_actors.Find(entity), prepared);
+    EXPECT_FALSE(m_actors.PrepareFromEntity(entity).Valid());
+
+    ASSERT_TRUE(m_actors.DiscardPrepared(prepared));
+    EXPECT_FALSE(m_actors.IsLive(prepared));
+    EXPECT_TRUE(m_scene.IsAlive(entity));
+    EXPECT_TRUE(m_scene.HasComponent<TransformComponent>(entity));
+
+    const ActorHandle active = m_actors.PrepareFromEntity(entity);
+    ASSERT_TRUE(active.Valid());
+    ASSERT_TRUE(m_actors.ActivatePrepared(active));
+    EXPECT_FALSE(m_actors.DiscardPrepared(active));
+    m_actors.Destroy(active);
+    EXPECT_FALSE(m_scene.IsAlive(entity));
+}
+
+TEST_F(ActorFixture, BehaviorRetirementPreservesEntityForSceneReaders)
+{
+    const EntityID    entity = m_scene.CreateEntity();
+    const ActorHandle actor  = m_actors.PrepareFromEntity(entity);
+    ASSERT_TRUE(actor.Valid());
+    uint32_t callbacks = 0;
+    ASSERT_TRUE(m_actors.SetPreparedRetirement(
+        actor,
+        +[](void* context, EntityID) noexcept {
+            ++*static_cast<uint32_t*>(context);
+            return true;
+        },
+        &callbacks));
+    ASSERT_TRUE(m_actors.ActivatePrepared(actor));
+    ASSERT_TRUE(m_actors.RetireBehavior(actor));
+    EXPECT_EQ(callbacks, 1u);
+    EXPECT_TRUE(m_actors.IsLive(actor));
+    EXPECT_TRUE(m_scene.IsAlive(entity));
+    m_actors.Destroy(actor);
+    EXPECT_EQ(callbacks, 1u);
+    EXPECT_FALSE(m_scene.IsAlive(entity));
+}
+
 // 5. OnDestroy fires when Destroy() is called.
 TEST_F(ActorFixture, OnDestroyFiresOnDestroy)
 {

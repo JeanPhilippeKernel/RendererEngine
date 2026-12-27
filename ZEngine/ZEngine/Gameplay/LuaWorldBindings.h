@@ -64,7 +64,7 @@ namespace ZEngine::Gameplay
             if (found == end || !identities[found - schema.Names.begin()].is_nil())
             {
                 field = assignment.Name.data();
-                return "unexpected entity reference assignment";
+                return "unexpected Actor reference assignment";
             }
             identities[found - schema.Names.begin()] = assignment.Target;
         }
@@ -73,7 +73,7 @@ namespace ZEngine::Gameplay
             if (identities[i].is_nil())
             {
                 field = schema.Names[i].data();
-                return "assign an entity from the Outliner";
+                return "assign an Actor from the Outliner";
             }
         }
         output = identities;

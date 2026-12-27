@@ -381,6 +381,16 @@ TEST_F(HierarchyPanelTest, DropRejectsRecycledEntityEvenWhenItReusesTheAuthoredU
     EXPECT_EQ(ecs.GetComponent<ParentComponent>(replacement), nullptr);
 }
 
+TEST_F(HierarchyPanelTest, DestroyedEntityDisappearsFromTheDisplayedWorld)
+{
+    const auto coin = PureEntity("Coin");
+    Frame();
+    ASSERT_NE(FindText("Coin"), nullptr);
+    ecs.DestroyEntity(coin);
+    Frame();
+    EXPECT_EQ(FindText("Coin"), nullptr);
+}
+
 TEST_F(HierarchyPanelTest, SceneEpochReplacementRetiresRenameAndDragState)
 {
     const auto entity = PureEntity("PureGroup");

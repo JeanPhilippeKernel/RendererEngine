@@ -17,6 +17,11 @@ namespace ZEngine::Rendering
     class RenderResourceManager;
 }
 
+namespace ZEngine::ECS
+{
+    class Scene;
+}
+
 namespace ZEngine::Rendering::Scenes
 {
     /// @brief Direct-normal illuminance of the default clear-sky noon sun.
@@ -427,6 +432,8 @@ namespace ZEngine::Rendering::Scenes
 
         uint32_t                              AddMeshInstance(const uuids::uuid& uuid, const char* name);
         void                                  RemoveMeshInstance(uint32_t id, ZEngine::Rendering::RenderResourceManager* rrm = nullptr);
+        /// Remove instances bound to destroyed entities; scene leases retain their assets until retirement.
+        void                                  RemoveDestroyedEntityInstances(const ECS::Scene& scene);
         void                                  SetInstanceTransform(uint32_t id, const Core::Maths::Mat4f& t);
         /// Owner-thread batch joins resolve an array index once, rather than
         /// repeating a persistent-ID scan for each field of each entity.

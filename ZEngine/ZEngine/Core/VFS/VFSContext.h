@@ -103,6 +103,8 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] bool                                      TryBeginWatchDeferral(uint64_t*) noexcept override;
         [[nodiscard]] bool                                      WatchDeferralChanged(uint64_t) const noexcept override;
         [[nodiscard]] bool                                      WatchDeferralOverflowed(uint64_t) const noexcept override;
+        [[nodiscard]] bool                                      WatchDeferralRevision(uint64_t, uint64_t*) const noexcept override;
+        [[nodiscard]] bool                                      WatchDeferralHasCoverage(uint64_t) const noexcept override;
         [[nodiscard]] bool                                      TryBeginWatchRecoveryObservation(uint64_t*) noexcept override;
         [[nodiscard]] bool                                      WatchRecoveryObservationChanged(uint64_t) const noexcept override;
         [[nodiscard]] bool                                      WatchRecoveryObservationOverflowed(uint64_t) const noexcept override;
@@ -204,6 +206,7 @@ namespace ZEngine::Core::VFS
         uint32_t                               m_deferred_watch_head                                               = 0;
         uint32_t                               m_deferred_watch_count                                              = 0;
         uint64_t                               m_watch_deferral_id                                                 = 0;
+        uint64_t                               m_deferred_watch_revision                                           = 0;
         uint64_t                               m_next_watch_deferral_id                                            = 1;
         bool                                   m_watch_deferral_changed                                            = false;
         bool                                   m_deferred_watch_overflow                                           = false;

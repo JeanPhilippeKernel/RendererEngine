@@ -73,6 +73,7 @@ namespace Tetragrama::Panels
         }
 
         Manager.Init(arena);
+        output.Subscribe();
         Manager.DrawMenuBar          = false; // ZUIDockspaceComponent (shell) owns the menu bar
         Manager.DrawBuiltinStatusBar = false; // ZUIStatusBarComponent owns the status bar
         hierarchy.m_layer            = parent;

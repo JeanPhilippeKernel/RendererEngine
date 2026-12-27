@@ -8,7 +8,7 @@
 namespace ZEngine::Gameplay
 {
     inline constexpr size_t           MaxLuaSourceBytes  = 64 * 1024;
-    inline constexpr std::string_view LuaWorldSourceType = "zengine.lua.world.v1";
+    inline constexpr std::string_view LuaWorldSourceType = "zengine.lua.world.v2";
 
     struct LuaWorldSource
     {
@@ -17,6 +17,7 @@ namespace ZEngine::Gameplay
         const LuaActionMap*      Actions    = nullptr; // Shared per scene; borrowed for preparation only.
         LuaEntityReferenceSchema References = {};
         LuaNumberSchema          Numbers    = {};
+        uuids::uuid              Script     = {};
     };
 
     [[nodiscard]] inline ECS::RuntimeBehaviorResources LuaResources(std::span<const LuaWorldSource> sources) noexcept

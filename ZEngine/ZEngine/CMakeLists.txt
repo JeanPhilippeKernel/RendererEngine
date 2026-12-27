@@ -53,6 +53,8 @@ file(GLOB_RECURSE ZENGINE_SOURCES_GAMEPLAY CONFIGURE_DEPENDS
 # The optional Lua target owns the interpreter-dependent world implementation.
 list(REMOVE_ITEM ZENGINE_SOURCES_GAMEPLAY
     ${CMAKE_CURRENT_SOURCE_DIR}/Gameplay/LuaFixedBehavior.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/Gameplay/LuaLiveReload.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/Gameplay/LuaScriptBackend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Gameplay/LuaWorldBehavior.cpp
 )
 file(GLOB_RECURSE ZENGINE_SOURCES_PROFILING CONFIGURE_DEPENDS
@@ -140,6 +142,7 @@ source_group(TREE ${PROJECT_SOURCE_DIR}/../Resources PREFIX "Resources Files" FI
 # ZEngine source files
 #
 add_library(zEngineLib STATIC)
+target_compile_features(zEngineLib PUBLIC cxx_std_20)
 
 target_sources(zEngineLib PUBLIC FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR})
 

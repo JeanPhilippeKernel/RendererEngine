@@ -6,8 +6,11 @@
 
 namespace ZEngine::Core::VFS
 {
-    static constexpr size_t VFS_MAX_PATH       = MAX_FILE_PATH_COUNT;
-    static constexpr size_t VFS_MAX_COMPONENTS = 32;
+    static constexpr size_t VFS_MAX_PATH                  = MAX_FILE_PATH_COUNT;
+    static constexpr size_t VFS_MAX_COMPONENTS            = 32;
+    // Source provenance can add this prefix to a maximum-length relative path.
+    inline constexpr char   VFS_PROJECT_SOURCE_PREFIX[]   = "project://";
+    inline constexpr size_t VFS_SOURCE_REFERENCE_CAPACITY = VFS_MAX_PATH + sizeof(VFS_PROJECT_SOURCE_PREFIX) - 1;
 
     struct VFSPathComponent
     {

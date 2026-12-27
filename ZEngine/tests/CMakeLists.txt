@@ -40,6 +40,11 @@ endif()
 add_executable(ZEngineTests)
 target_sources(ZEngineTests PRIVATE ${TEST_SOURCES})
 target_sources(ZEngineTests PRIVATE Cook/Process/SceneCookCustomSchema.cpp)
+# A separate C target checks that the experimental ABI is usable outside C++.
+add_library(ZEngineScriptABIFixture STATIC "${CMAKE_SOURCE_DIR}/tests/script_backend/FakeBackend.c")
+target_include_directories(ZEngineScriptABIFixture PRIVATE "${CMAKE_SOURCE_DIR}/ZEngine")
+set_target_properties(ZEngineScriptABIFixture PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
+target_link_libraries(ZEngineTests PRIVATE ZEngineScriptABIFixture)
 
 # Use the reviewed contract bytes themselves, also in installed/headless tests.
 set(COOK_MANIFEST_GOLDEN_PATH "${CMAKE_CURRENT_SOURCE_DIR}/Cook/Fixtures/manifest-v1.golden.json")
@@ -79,10 +84,16 @@ configure_file(Rendering/MaterialAlphaShaderSource.h.in "generated/MaterialAlpha
 set_property(SOURCE Rendering/GpuAllocatorTest.cpp Misc/AuxiliaryZUITestSupport.cpp APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-target_link_libraries(ZEngineTests PRIVATE
-    zEngineLib
-    GTest::gtest_main
-)
+if(TARGET ze_gameplay_lua)
+    # These headless integration checks must also run in the normal CI test
+    # executable, not only in the optional desktop gameplay fixture.
+    target_sources(ZEngineTests PRIVATE
+        "${CMAKE_SOURCE_DIR}/tests/scene/lua/LuaScriptBackend_test.cpp"
+        "${CMAKE_SOURCE_DIR}/tests/scene/lua/LuaWorldBackend_test.cpp")
+    target_link_libraries(ZEngineTests PRIVATE ze_gameplay_lua GTest::gtest_main)
+else()
+    target_link_libraries(ZEngineTests PRIVATE zEngineLib GTest::gtest_main)
+endif()
 
 add_executable(SceneDocumentProcess Scene/Process/SceneDocumentProcess.cpp)
 target_link_libraries(SceneDocumentProcess PRIVATE zEngineLib GTest::gtest)

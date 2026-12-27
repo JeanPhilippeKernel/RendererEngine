@@ -299,7 +299,8 @@ m_dense_ids: [{0,1}] [{3,1}]           full EntityID stored for generation check
 
 `Remove(entity 0)` uses swap-and-pop to keep the dense array packed:
 swap `m_dense[0]` with the last element, update `m_sparse` for the moved entity, pop.
-The dense array stays contiguous — `ForEach` iterates it with zero cache misses.
+The dense array stays contiguous, which improves locality when `ForEach` iterates it;
+cache misses still depend on the workload and hardware.
 
 **How they work together**
 

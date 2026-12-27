@@ -1,3 +1,4 @@
+#include <ZEngine/ECS/Scene.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
 #include <ZEngine/Rendering/Scenes/RenderScene.h>
@@ -75,6 +76,36 @@ namespace ZEngine::Rendering::Scenes
             }
         }
 
+        MarkInstancesDirty();
+    }
+
+    void RenderScene::RemoveDestroyedEntityInstances(const ECS::Scene& scene)
+    {
+        size_t first = 0;
+        while (first < Instances.size() && (!Instances[first].Entity.IsValid() || scene.IsAlive(Instances[first].Entity)))
+        {
+            ++first;
+        }
+        if (first == Instances.size())
+        {
+            return;
+        }
+
+        SeqBeginWrite();
+        size_t output = first;
+        for (size_t input = first + 1; input < Instances.size(); ++input)
+        {
+            const auto entity = Instances[input].Entity;
+            if (!entity.IsValid() || scene.IsAlive(entity))
+            {
+                Instances[output++] = Instances[input];
+            }
+        }
+        while (Instances.size() > output)
+        {
+            Instances.pop();
+        }
+        SeqEndWrite();
         MarkInstancesDirty();
     }
 

@@ -199,7 +199,7 @@ namespace Tetragrama::Panels
         void           CancelSelection();
 
         /// @brief Open the file browser dialog synchronously.
-        void           BrowseFile();
+        void           BrowseFile(ZEngine::UI::ZUIContext* context);
         /// @brief Open the file browser dialog asynchronously.
         void           PollFileDialog();
         void           ConsumePendingImport();

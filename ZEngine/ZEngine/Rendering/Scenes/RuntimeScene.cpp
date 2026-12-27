@@ -67,7 +67,7 @@ namespace ZEngine::Rendering::Scenes
             const auto* existing   = std::find_if(sources.begin(), sources.begin() + i, [&](std::string_view other) { return other.data() == lua_source.data(); });
             if (existing != sources.begin() + i)
             {
-                candidate->m_lua_sources[i] = {bindings.Entries[i].Target, candidate->m_lua_sources[static_cast<size_t>(existing - sources.begin())].Source, actions, declaration->References, declaration->Numbers};
+                candidate->m_lua_sources[i] = {bindings.Entries[i].Target, candidate->m_lua_sources[static_cast<size_t>(existing - sources.begin())].Source, actions, declaration->References, declaration->Numbers, declaration->Script};
                 continue;
             }
             auto* destination = static_cast<char*>(candidate->m_instance->Arena()->AllocateNoZero(lua_source.size(), alignof(char)));
@@ -78,7 +78,7 @@ namespace ZEngine::Rendering::Scenes
             }
             candidate->m_lua_sources[i] = {
                 bindings.Entries[i].Target, {destination, lua_source.size()},
-                 actions, declaration->References, declaration->Numbers
+                 actions, declaration->References, declaration->Numbers, declaration->Script
             };
         }
         candidate->m_lua_source_count             = bindings.Count;

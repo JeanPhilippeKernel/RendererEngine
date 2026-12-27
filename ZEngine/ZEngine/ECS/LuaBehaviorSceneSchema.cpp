@@ -52,7 +52,7 @@ namespace ZEngine::ECS
 
         bool Reject(SceneDiagnostics* diagnostics)
         {
-            SceneDiagnosticError(diagnostics, "Invalid Lua behavior binding, entity reference, or number override.");
+            SceneDiagnosticError(diagnostics, "Invalid Lua behavior binding, Actor reference, or number override.");
             return false;
         }
 

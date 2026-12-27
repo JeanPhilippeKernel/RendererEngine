@@ -236,24 +236,35 @@ namespace ZEngine::Importers
         return true;
     }
 
-    static bool HasValidNodeGraph(const fastgltf::Asset& asset)
+    static bool HasValidNodeGraph(const fastgltf::Asset& asset, const char** diagnostic = nullptr)
     {
+        const auto invalid = [&](const char* message) {
+            if (diagnostic)
+            {
+                *diagnostic = message;
+            }
+            return false;
+        };
         if (asset.defaultScene && *asset.defaultScene >= asset.scenes.size())
         {
-            return false;
+            return invalid("glTF default scene index is out of range");
         }
         std::vector<size_t> parents(asset.nodes.size());
         for (const auto& node : asset.nodes)
         {
             if (node.meshIndex && *node.meshIndex >= asset.meshes.size())
             {
-                return false;
+                return invalid("glTF node references a missing mesh");
             }
             for (auto child : node.children)
             {
-                if (child >= asset.nodes.size() || ++parents[child] > 1)
+                if (child >= asset.nodes.size())
                 {
-                    return false; // glTF nodes form trees, not shared-child DAGs.
+                    return invalid("glTF node references a missing child");
+                }
+                if (++parents[child] > 1)
+                {
+                    return invalid("glTF node has more than one parent");
                 }
             }
         }
@@ -262,9 +273,17 @@ namespace ZEngine::Importers
             std::vector<bool> roots(asset.nodes.size());
             for (auto root : scene.nodeIndices)
             {
-                if (root >= asset.nodes.size() || parents[root] != 0 || roots[root])
+                if (root >= asset.nodes.size())
                 {
-                    return false;
+                    return invalid("glTF scene references a missing root node");
+                }
+                if (parents[root] != 0)
+                {
+                    return invalid("glTF scene root is also a child of another node");
+                }
+                if (roots[root])
+                {
+                    return invalid("glTF scene lists a root node more than once");
                 }
                 roots[root] = true;
             }
@@ -289,7 +308,11 @@ namespace ZEngine::Importers
                 }
             }
         }
-        return nodes.size() == asset.nodes.size();
+        if (nodes.size() != asset.nodes.size())
+        {
+            return invalid("glTF node hierarchy contains a cycle");
+        }
+        return true;
     }
 
     static bool FitsScratch(const fastgltf::Asset& asset, size_t available, bool import_materials, bool import_textures, size_t& hierarchy_capacity)
@@ -486,11 +509,16 @@ namespace ZEngine::Importers
                 // Overwrite UVs if present
                 if (uv_it != prim.attributes.end())
                 {
-                    const auto& uv_acc     = asset.accessors[uv_it->accessorIndex];
-                    uint32_t    base_float = vertex_offset * 8 + 6;
+                    constexpr uint32_t VertexFloatStride = 8;
+                    constexpr uint32_t UVFloatOffset     = 6;
+                    const auto&        uv_acc            = asset.accessors[uv_it->accessorIndex];
+                    uint32_t           base_float        = vertex_offset * VertexFloatStride + UVFloatOffset;
                     fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(asset, uv_acc, [&](fastgltf::math::fvec2 uv, std::size_t i) {
-                        out.Vertices[base_float + i * 8 + 0] = uv.x();
-                        out.Vertices[base_float + i * 8 + 1] = uv.y();
+                        out.Vertices[base_float + i * VertexFloatStride + 0] = uv.x();
+                        // glTF uses a top-left image origin. Texture uploads
+                        // use bottom-up rows, so normalize source UVs before
+                        // applying the optional user-requested flip.
+                        out.Vertices[base_float + i * VertexFloatStride + 1] = 1.0f - uv.y();
                     });
                 }
 
@@ -903,8 +931,9 @@ namespace ZEngine::Importers
 
         // Strings remain borrowed throughout this synchronous call. Add source
         // provenance to the local configuration without changing the caller.
-        auto config                   = cfg;
-        config.MaterialSourcePath     = filename;
+        auto       config             = cfg;
+        const auto provenance         = AssetCodec::SourceProvenancePath(cfg.OutputWorkingSpacePath.empty() ? "" : cfg.OutputWorkingSpacePath.c_str(), filename);
+        config.MaterialSourcePath     = provenance.c_str();
         config.MaterialSourceImporter = "GltfImporter";
 
         auto fs_path                  = std::filesystem::path(filename);
@@ -943,11 +972,21 @@ namespace ZEngine::Importers
         }
 
         fastgltf::Asset& asset = result.get();
-        if (!HasValidGltfData(asset) || !HasValidNodeGraph(asset))
+        if (!HasValidGltfData(asset))
         {
             if (on_error)
             {
-                on_error(context, "Invalid glTF buffer range, accessor, triangle count, or node graph");
+                on_error(context, "Invalid glTF buffer range, accessor, or triangle count");
+            }
+            Arena.Clear();
+            return;
+        }
+        const char* graph_error = nullptr;
+        if (!HasValidNodeGraph(asset, &graph_error))
+        {
+            if (on_error)
+            {
+                on_error(context, graph_error);
             }
             Arena.Clear();
             return;

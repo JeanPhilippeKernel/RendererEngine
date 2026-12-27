@@ -2,7 +2,7 @@ add_library(ze_gameplay_fixture_lua INTERFACE)
 target_link_libraries(ze_gameplay_fixture_lua INTERFACE ze_gameplay_lua)
 target_compile_definitions(ze_gameplay_fixture_lua INTERFACE ZENGINE_LUA_MOVEMENT_FIXTURE)
 
-add_executable(GameplayLuaFixtureTests LuaMovement_test.cpp)
+add_executable(GameplayLuaFixtureTests LuaMovement_test.cpp LuaScriptBackend_test.cpp LuaWorldBackend_test.cpp)
 target_compile_definitions(GameplayLuaFixtureTests PRIVATE
     ZENGINE_LUA_SAMPLE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/movement.lua"
     ZENGINE_LUA_COLLECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/collect.lua"

@@ -4,8 +4,8 @@
 #include <ZEngine/ECS/Components/UUIDComponent.h>
 #include <cstdio>
 #if defined(ZENGINE_LUA_MOVEMENT_FIXTURE)
+#include <ZEngine/Engine.h>
 #include <ZEngine/Gameplay/LuaWorldBehavior.h>
-#include <filesystem>
 #include <utility>
 #endif
 
@@ -17,7 +17,7 @@ namespace ZEngine::Tests::GameplayMovementFixture
     inline constexpr float       DriftStartX           = 4.f;
     inline constexpr float       DriftDelta            = 2.f;
     inline const auto            DriftEntity           = uuids::uuid::from_string("ffffffff-ffff-ffff-ffff-fffffffffff0").value();
-    inline std::filesystem::path AuthoringManifestPath = {}; // Set only by the editor test executable.
+    inline Core::VFS::VFSPath    AuthoringManifestPath = {}; // Set only by the editor test executable.
     static_assert(Gameplay::MaxLuaInstances == Gameplay::LuaFixedBehavior::MaxInstances);
 
     // Process-wide counters are observation only; the VM belongs to each world.
@@ -37,7 +37,7 @@ namespace ZEngine::Tests::GameplayMovementFixture
     inline const LuaFixtureState* Presented               = nullptr;
 
     template <bool UseKeyboard>
-    inline void* Prepare(void*, ECS::Scene& world, ECS::RuntimeBehaviorResources resources) noexcept
+    inline void* Prepare(void*, ECS::Scene& world, ECS::ActorManager& actors, ECS::RuntimeBehaviorResources resources) noexcept
     {
         std::span<const Gameplay::LuaWorldSource> cooked_sources = {};
         if (!resources.Read(Gameplay::LuaWorldSourceType, cooked_sources))
@@ -51,7 +51,9 @@ namespace ZEngine::Tests::GameplayMovementFixture
                 return nullptr;
             }
         }
-        auto* state = Gameplay::PrepareLuaWorld(world, cooked_sources, AuthoringManifestPath);
+        auto* engine = Engine::GetContext();
+        const Gameplay::LuaProjectVFS project = {engine ? engine->VFS : nullptr, AuthoringManifestPath};
+        auto*                         state   = Gameplay::PrepareLuaWorld(world, actors, cooked_sources, &project);
         if (state && state->Count)
         {
             ++Observations.Prepared;
@@ -116,7 +118,7 @@ namespace ZEngine::Tests::GameplayMovementFixture
             return Input::InputButtonState{.Held = key == Gameplay::LuaKey::Right};
         };
         const auto step_delta = [&](size_t index) { return inject_fault && index + 1 == fixture.Count ? -dt : dt; };
-        if (!Gameplay::Detail::StepLuaWorld(fixture, world, read_key, step_delta))
+        if (!Gameplay::Detail::StepLuaWorld(fixture, world, read_key, step_delta, false, &commands))
         {
             return false;
         }
@@ -131,7 +133,36 @@ namespace ZEngine::Tests::GameplayMovementFixture
     template <ECS::SystemFn Before = nullptr, ECS::SystemFn After = nullptr, bool UseKeyboard = false>
     [[nodiscard]] bool Configure(Applications::GameApplication& app)
     {
-        return app.ConfigureGameplay({}, 0, {Prepare<UseKeyboard>, Update<UseKeyboard, Before, After>, Release}, ECS::RegisterLuaBehaviorSceneSchema) == Gameplay::ScheduleInstallResult::Installed;
+        const ECS::RuntimeWorldBehavior behavior = {
+            .Prepare = Prepare<UseKeyboard>,
+            .Update  = Update<UseKeyboard, Before, After>,
+            .Release = Release,
+            .FrameUpdate =
+                +[](void* opaque, ECS::Scene& world, float dt, ECS::WorldCommands& commands) noexcept {
+                    auto& state = *static_cast<LuaFixtureState*>(opaque);
+                    if (!state.Count)
+                    {
+                        return true;
+                    }
+                    if (!state.Started)
+                    {
+                        if (!Gameplay::StartLuaWorld(state, world))
+                        {
+                            return false;
+                        }
+                        ++Observations.Started;
+                    }
+                    const auto read_key = [&](Gameplay::LuaKey key) {
+                        if constexpr (UseKeyboard)
+                        {
+                            return Keyboard.Read(key, commands.RuntimeInput());
+                        }
+                        return Input::InputButtonState{.Held = key == Gameplay::LuaKey::Right};
+                    };
+                    return Gameplay::FrameLuaWorld(state, world, dt, read_key, &commands);
+                },
+        };
+        return app.ConfigureGameplay({}, ECS::WorldCommands::DEFAULT_COMMAND_CAPACITY, behavior, ECS::RegisterLuaBehaviorSceneSchema) == Gameplay::ScheduleInstallResult::Installed;
     }
 
     [[nodiscard]] inline bool ConfigurePlayable(Applications::GameApplication& app)

@@ -54,5 +54,9 @@ namespace ZEngine::ECS::Systems
             render_scene.SetInstanceTransform(mc.RenderInstanceId, tc.WorldTransform);
             render_scene.SetInstanceEntity(mc.RenderInstanceId, entity);
         });
+        // A gameplay command can destroy an ECS entity without going through
+        // the editor deletion path. Retire its render instance after joining
+        // live meshes so a reused render ID can bind its new entity first.
+        render_scene.RemoveDestroyedEntityInstances(scene);
     }
 } // namespace ZEngine::ECS::Systems

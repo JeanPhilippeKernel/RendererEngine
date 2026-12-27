@@ -84,6 +84,19 @@ namespace ZEngine::Importers::AssetCodec
         }
     } // namespace
 
+    TEST(MaterialAssetDocumentTest, LongProjectProvenanceIsReadWithoutTruncation)
+    {
+        const std::string provenance = std::string(VFS::VFS_PROJECT_SOURCE_PREFIX) + std::string(VFS::VFS_MAX_PATH - 1, 'a');
+        ASSERT_GE(provenance.size(), VFS::VFS_MAX_PATH);
+        auto input = std::string(MaterialFixture);
+        input.pop_back();
+        input                          += ",\"source_material\":{\"path\":\"" + provenance + "\",\"importer\":\"GltfImporter\",\"index\":0}}";
+        MaterialAssetDocument document  = {};
+        ASSERT_TRUE(ReadMaterialAssetDocument(MaterialBytes(input), &document).Succeeded());
+        EXPECT_TRUE(document.HasSource);
+        EXPECT_STREQ(document.Source.Path, provenance.c_str());
+    }
+
     TEST(MaterialAssetDocumentTest, CallerOwnedReaderRetainsOneDocumentAndResetsAfterFailuresAndOptionalFields)
     {
         MaterialAssetReader reader      = {};

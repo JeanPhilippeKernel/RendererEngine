@@ -1173,6 +1173,12 @@ namespace Tetragrama
         return m_state == State::Playing || m_state == State::Returning || m_state == State::ReturnError;
     }
 
+    bool EditorPlayCaptureHost::MaintainBehavior(void* request) noexcept
+    {
+        const auto mode = m_preparation.Mode();
+        return m_state == State::Playing && m_services_prepared && m_engine && m_session && m_session->OnOwnerThread() && (mode == EditorPlayCoordinator::Mode::Play || mode == EditorPlayCoordinator::Mode::Paused) && m_services.Maintain(*m_engine, request);
+    }
+
     bool EditorPlayCaptureHost::CanCloseCleanAuthoring() const
     {
         return RuntimeActive() && m_session && m_session->OnOwnerThread() && m_session->SuspendedAuthoringIntact() && m_authoring && m_authoring->Session == m_session && !m_authoring->IsDirty();
@@ -1286,7 +1292,7 @@ namespace Tetragrama
         }
         const auto* candidate = m_preparation.Candidate();
         if (!m_capabilities_ready || !candidate || !m_engine || !m_session || !m_session->OnOwnerThread() || !m_authoring || !m_pipeline || !m_assets || !m_engine->App || m_engine->App->CurrentScene != m_authoring || m_engine->Scene != m_session->Scene() || !m_engine->ActorManager || m_engine->ActorManager->BoundScene() != m_engine->Scene || !m_engine->WorldTick || !m_engine->WorldCommands || !m_preparation.AuthoringIntact() || (validate_assets && !m_preparation.ValidateRetainedCandidate(*m_assets, diagnostics)) || &candidate->World() == m_engine->Scene ||
-            candidate->Actors().BoundScene() != &candidate->World() || candidate->Actors().Count() || !candidate->Commands().IsEmpty() || candidate->Tick().SystemCount() || (m_services_prepared && !m_services.PreparedFor(*m_engine, candidate->Instance(), m_generation + 1)))
+            candidate->Actors().BoundScene() != &candidate->World() || (!m_services_prepared && candidate->Actors().Count()) || !candidate->Commands().IsEmpty() || candidate->Tick().SystemCount() || (m_services_prepared && !m_services.PreparedFor(*m_engine, candidate->Instance(), m_generation + 1)))
         {
             result.Result = EditorPlayAdmissionReport::Outcome::Invalidated;
             *output       = result;

@@ -112,6 +112,32 @@ TEST_F(TransformSyncSystemTest, ReusedEntitySlotsBindTheNewGenerationNotTheStale
     EXPECT_FLOAT_EQ(Render.Instances[0].Transform(0, 3), 2.f);
 }
 
+TEST_F(TransformSyncSystemTest, DestroyedEntityRemovesItsRenderInstanceAndPreservesOthers)
+{
+    const auto         destroyed    = Add(10, 1.f);
+    const auto         retained     = Add(20, 2.f);
+    constexpr uint32_t RenderOnlyId = 30;
+    Render.Instances.push({.Id = RenderOnlyId}); // A render-only instance is not an ECS deletion.
+    Sync();
+    for (auto& dirty : Render.InstancesDirty)
+    {
+        dirty.value.store(false);
+    }
+
+    World.DestroyEntity(destroyed);
+    Sync();
+
+    ASSERT_EQ(Render.Instances.size(), 2u);
+    EXPECT_EQ(Render.Instances[0].Id, 20u);
+    EXPECT_EQ(Render.Instances[0].Entity, retained);
+    EXPECT_EQ(Render.Instances[1].Id, RenderOnlyId);
+    EXPECT_FALSE(Render.Instances[1].Entity.IsValid());
+    for (const auto& dirty : Render.InstancesDirty)
+    {
+        EXPECT_TRUE(dirty.value.load());
+    }
+}
+
 TEST_F(TransformSyncSystemTest, LegacyOverCapArraysAreNotSilentlyTruncated)
 {
     const auto     entity = Add(1, 4.f);

@@ -71,7 +71,7 @@ def marker(uuid, name, mesh, x, y, z, behavior="", references=None):
 
 def install_playable_gameplay(directory, scripts, actions, references):
     directory.mkdir(parents=True, exist_ok=True)
-    behaviors = {key: {"script": uuid, "entity_refs": sorted(references[key])} for key, (_, uuid) in scripts.items()}
+    behaviors = {key: {"script": uuid, "actor_refs": sorted(references[key])} for key, (_, uuid) in scripts.items()}
     if "collect.pickup" in behaviors:
         behaviors["collect.pickup"]["number_params"] = {"pickup_radius": {"default": 0.13, "min": 0.01, "max": 5.0}}
     manifest = {"version": 3, "behaviors": behaviors, "actions": actions}
