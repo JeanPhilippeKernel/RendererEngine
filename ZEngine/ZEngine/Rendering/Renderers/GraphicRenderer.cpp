@@ -517,6 +517,7 @@ namespace ZEngine::Rendering::Renderers
                 .TransientBufferBackingCount  = static_cast<uint32_t>(m_transient_buffer_backing_count.value.load(std::memory_order_relaxed)),
             };
 
+            std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t sequence_after = m_memory_statistics_sequence.value.load(std::memory_order_acquire);
             if (sequence_before == sequence_after)
             {
@@ -540,6 +541,7 @@ namespace ZEngine::Rendering::Renderers
                 .Generation = m_frame_output_generation.value.load(std::memory_order_relaxed),
             };
 
+            std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t sequence_after = m_frame_output_sequence.value.load(std::memory_order_acquire);
             if (sequence_before == sequence_after)
             {
