@@ -100,7 +100,7 @@ output directory and run:
 
 ```sh
 python3 tests/scene/prepare_lua_movement_sample.py \
-  --project /path/to/SampleProject/project.json \
+  --project /path/to/Playground/SampleProject/project.json \
   --cooker /path/to/SceneCookProcess --output /path/to/empty-output
 ```
 
@@ -193,7 +193,7 @@ For a macOS visible-window trace, use a copy of the project and a Debug runner:
 ```sh
 runner="$PWD/Result.Darwin.arm64.Debug/Tetragrama/tests/Debug/PlayLifecycleProcess"
 output="$(mktemp -d)"
-cp -R SampleProject "$output/project"
+cp -R Playground/SampleProject "$output/project"
 python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); c = json.loads(p.read_text()); c["sceneList"] = [{"name": "level01", "isDefault": True}]; p.write_text(json.dumps(c, indent=2) + "\n")' "$output/project/project.json"
 mkdir "$output/trace"
 runner_sha256="$(shasum -a 256 "$runner" | cut -d ' ' -f 1)"
