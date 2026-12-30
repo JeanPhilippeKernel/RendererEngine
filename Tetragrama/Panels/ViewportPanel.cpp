@@ -332,7 +332,7 @@ namespace Tetragrama::Panels
 
         {
             // Scene information, bottom-left.
-            const char* scene_name = (app->Configuration && !app->Configuration->ActiveSceneName.empty()) ? app->Configuration->ActiveSceneName.c_str() : "Untitled";
+            const char* scene_name = app->ActiveSceneDisplayName();
             char        info[200]  = {};
             snprintf(info, sizeof(info), "%s  •  Persistent Scene", scene_name);
             ZUIBox* row      = ZUIBeginRow(ctx, "##vp_scene", ZFit(), ZPx(13.f));

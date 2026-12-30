@@ -1903,12 +1903,12 @@ namespace Tetragrama
             Configuration->ReadConfig(&EditorArena, ConfigFile);
         }
 
-        if (Configuration->ActiveSceneName.empty())
+        if (Configuration->DefaultSceneName.empty())
         {
             ZENGINE_CORE_WARN("Editor Scene name is empty")
 
             cstring active_scene = "<empty scene>";
-            Configuration->ActiveSceneName.init(&EditorArena, active_scene);
+            Configuration->DefaultSceneName.init(&EditorArena, active_scene);
         }
         WorkingSpacePath = Configuration->WorkingSpacePath.c_str();
         if (Configuration->EnableLuaGameplay && !m_lua_authoring_manifest.IsValid())
@@ -2038,7 +2038,7 @@ namespace Tetragrama
     void Editor::OverrideWindowConfiguration()
     {
         const char* project_name = Configuration->ProjectName.empty() ? "ZEngine Editor" : Configuration->ProjectName.c_str();
-        const char* scene_name   = Configuration->ActiveSceneName.empty() ? "<empty scene>" : Configuration->ActiveSceneName.c_str();
+        const char* scene_name   = Configuration->DefaultSceneName.empty() ? "<empty scene>" : Configuration->DefaultSceneName.c_str();
         std::string title        = fmt::format("{0} - Active Scene : {1}", project_name, scene_name);
         WindowCfg.EnableVsync    = true;
         WindowCfg.Title.init(&EditorArena, title.c_str());
@@ -2252,7 +2252,7 @@ namespace Tetragrama
         sbar->Initialize(ZUIUILayer, "StatusBar");
         ZUIUILayer->AddComponent(sbar);
         editor_cam_controller->Initialize(&EditorArena, CurrentWindow, ZEngine::Engine::GetContext()->InputManager, this);
-        editor_scene->Initialize(&EditorArena, Configuration->ActiveSceneName.c_str(), Configuration->DefaultSky);
+        editor_scene->Initialize(&EditorArena, Configuration->DefaultSceneName.c_str(), Configuration->DefaultSky);
 
         CameraController = editor_cam_controller;
         CurrentScene     = editor_scene;
@@ -2279,9 +2279,9 @@ namespace Tetragrama
             // Keep an absent default file as an empty-editor startup, but load
             // a present one through the normal transactional scene path.
             std::string directory = {};
-            if (m_cooked_package_directory.empty() && Configuration && !Configuration->ActiveSceneName.empty() && TrySceneDialogDirectory(Configuration->WorkingSpacePath.c_str(), Configuration->ScenePath.c_str(), {}, &directory))
+            if (m_cooked_package_directory.empty() && Configuration && !Configuration->DefaultSceneName.empty() && TrySceneDialogDirectory(Configuration->WorkingSpacePath.c_str(), Configuration->ScenePath.c_str(), {}, &directory))
             {
-                const std::filesystem::path source = std::filesystem::path(directory) / (std::string(Configuration->ActiveSceneName.c_str()) + ".zescene");
+                const std::filesystem::path source = std::filesystem::path(directory) / (std::string(Configuration->DefaultSceneName.c_str()) + ".zescene");
                 std::error_code             error  = {};
                 if (std::filesystem::is_regular_file(source, error) && !error)
                 {
@@ -2812,8 +2812,38 @@ namespace Tetragrama
         return accepted;
     }
 
+    cstring Editor::ActiveSceneDisplayName() const noexcept
+    {
+        if (const auto* scene = AuthoringScene(); scene && scene->Name && scene->Name[0])
+        {
+            return scene->Name;
+        }
+        return Configuration && !Configuration->DefaultSceneName.empty() ? Configuration->DefaultSceneName.c_str() : "Untitled";
+    }
+
+    void Editor::RefreshWindowTitle()
+    {
+        if (!CurrentWindow || !Configuration)
+        {
+            return;
+        }
+        const char* project_name = Configuration->ProjectName.empty() ? "ZEngine Editor" : Configuration->ProjectName.c_str();
+        char        title[sizeof(m_window_title)] = {};
+        const int   length = snprintf(title, sizeof(title), "%s - Active Scene : %s", project_name, ActiveSceneDisplayName());
+        if (length <= 0 || static_cast<size_t>(length) >= sizeof(title) || ZEngine::Helpers::secure_strcmp(title, m_window_title) == 0)
+        {
+            return;
+        }
+        if (ZEngine::Helpers::secure_memcpy(m_window_title, sizeof(m_window_title), title, static_cast<size_t>(length) + 1) != ZEngine::Helpers::MEMORY_OP_SUCCESS)
+        {
+            return;
+        }
+        CurrentWindow->SetTitle({m_window_title, static_cast<size_t>(length)});
+    }
+
     void Editor::OnUpdate(float dt)
     {
+        RefreshWindowTitle();
         if (std::exchange(m_reset_workspace_pending, false) && !m_closing && m_panel_manager)
         {
             ResetDockWorkspace(m_panel_manager->Manager);
@@ -4405,7 +4435,7 @@ namespace Tetragrama
             {
                 continue;
             }
-            ActiveSceneName.init(arena, scene["name"].get<std::string>().c_str());
+            DefaultSceneName.init(arena, scene["name"].get<std::string>().c_str());
             break;
         }
     }

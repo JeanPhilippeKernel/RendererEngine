@@ -781,7 +781,7 @@ namespace
                 }
                 AuthoringWorld = Session.Scene();
                 AuthoringOwner = AuthoringScene();
-                if (!Configuration || Configuration->ActiveSceneName.empty() || !AuthoringOwner->SourcePath.IsValid() || !AuthoringOwner->SourcePath.Stem().Equals(Configuration->ActiveSceneName.c_str()))
+                if (!Configuration || Configuration->DefaultSceneName.empty() || !AuthoringOwner->SourcePath.IsValid() || !AuthoringOwner->SourcePath.Stem().Equals(Configuration->DefaultSceneName.c_str()))
                 {
                     Fail("configured source scene was not published");
                     return;

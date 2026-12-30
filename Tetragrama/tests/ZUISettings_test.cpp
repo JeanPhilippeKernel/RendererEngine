@@ -313,7 +313,7 @@ TEST_F(ZUISettingsTest, ShellUsesSceneTerminologyAndPreservesDirtySceneTitles)
     auto* panel = panels.AddPanel(100);
     panels.AddView(panel, &view);
     configuration.ProjectName.init(&memory.MainArena, "Terminology");
-    configuration.ActiveSceneName.init(&memory.MainArena, "Scene_A");
+    configuration.DefaultSceneName.init(&memory.MainArena, "Scene_A");
     scene.MarkDirty(true);
     Frame();
     EXPECT_NE(Find("##scene_tabs"), nullptr);
@@ -341,7 +341,7 @@ TEST_F(ZUISettingsTest, ShellUsesTheCurrentDocumentNameAfterSceneReplacement)
     Access::Close(settings);
     auto* panel = panels.AddPanel(100);
     panels.AddView(panel, &view);
-    configuration.ActiveSceneName.init(&memory.MainArena, "Startup Scene");
+    configuration.DefaultSceneName.init(&memory.MainArena, "Startup Scene");
     scene.Name = "Untitled Scene";
     Frame();
     EXPECT_NE(Text().find("Untitled Scene"), std::string::npos);

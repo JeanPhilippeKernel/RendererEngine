@@ -70,7 +70,7 @@ namespace Tetragrama
         // New scenes begin with this template, then own and serialize their copy.
         ZEngine::Rendering::Scenes::SkyConfig DefaultSky               = {};
         ZEngine::Core::Containers::String     ProjectName              = {};
-        ZEngine::Core::Containers::String     ActiveSceneName          = {};
+        ZEngine::Core::Containers::String     DefaultSceneName          = {};
         bool                                  DarkTheme                = true;
         bool                                  EnableLuaGameplay        = false;
         int                                   GizmoOperation           = -1;
@@ -148,6 +148,8 @@ namespace Tetragrama
         [[nodiscard]] cstring      EditLuaGameplay(const LuaAuthoringEdit& edit);
         /// The document owner remains stable while the active scene is Play.
         [[nodiscard]] EditorScene* AuthoringScene() const noexcept;
+        /// Name of the scene being edited; falls back to the configured default scene before one is published.
+        [[nodiscard]] cstring      ActiveSceneDisplayName() const noexcept;
         [[nodiscard]] bool         SourceMutationsAllowed() const noexcept
         {
             return Session.OnOwnerThread() && !m_closing && !m_play_capture.BlocksSceneReplacement() && !Session.AuthoringSuspended();
@@ -285,6 +287,7 @@ namespace Tetragrama
 
         virtual void                                        OnInitializing() override;
         virtual void                                        OverrideWindowConfiguration() override;
+        void                                                RefreshWindowTitle();
         virtual void                                        OnInitialized() override;
 
         virtual void                                        OnUpdate(float dt) override;
@@ -646,6 +649,8 @@ namespace Tetragrama
         std::unique_ptr<uint8_t[]>                    m_cooked_capture_pixels           = {};
         std::atomic<uint32_t>                         m_cooked_capture_state            = 0; // 0 idle, 1 requested, 2 in flight, 3 complete, 4 failed
         size_t                                        m_cooked_capture_bytes            = 0;
+        // The main window keeps the pointer it is given, so the title text lives here.
+        char                                          m_window_title[256]               = {};
         uint32_t                                      m_cooked_capture_width            = 0;
         uint32_t                                      m_cooked_capture_height           = 0;
         uint64_t                                      m_cooked_capture_generation       = 0;

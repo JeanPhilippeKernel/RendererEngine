@@ -427,7 +427,7 @@ namespace Tetragrama::Components
         {
             auto*       chrome_app   = (ParentLayer && ParentLayer->CurrentApp) ? reinterpret_cast<EditorPtr>(ParentLayer->CurrentApp) : nullptr;
             auto*       chrome_scene = chrome_app ? chrome_app->AuthoringScene() : nullptr;
-            const char* scene_name   = chrome_app && chrome_app->Configuration && !chrome_app->Configuration->ActiveSceneName.empty() ? chrome_app->Configuration->ActiveSceneName.c_str() : "Untitled";
+            const char* scene_name   = chrome_app && chrome_app->Configuration && !chrome_app->Configuration->DefaultSceneName.empty() ? chrome_app->Configuration->DefaultSceneName.c_str() : "Untitled";
             if (chrome_scene && chrome_scene->Name && chrome_scene->Name[0])
             {
                 scene_name = chrome_scene->Name;
