@@ -246,8 +246,8 @@ namespace
                 const float     color           = ((input.InvalidNeighbor && x == Width / 2 - 1 && y == Width / 2 - 1) || (input.InvalidCenter && x == Width / 2 && y == Width / 2)) ? std::numeric_limits<float>::quiet_NaN() : sampled_color;
                 const bool      chromatic       = (input.ChromaticRed || input.ChromaticBlue) && x == Width / 2 + 1 && y == Width / 2;
                 set(CurrentColor, chromatic ? (input.ChromaticRed ? 1.f : 0.f) : color, chromatic ? 0.f : color, chromatic ? (input.ChromaticBlue ? 1.f : 0.f) : color, 1.f);
-                const float     slope_offset  = input.DepthSlopeX * (static_cast<float>(x) - static_cast<float>(Width / 2));
-                const float     current_depth = input.Depth + slope_offset + (x > Width / 2 ? input.CurrentDepthStep : 0.f);
+                const float slope_offset  = input.DepthSlopeX * (static_cast<float>(x) - static_cast<float>(Width / 2));
+                const float current_depth = input.Depth + slope_offset + (x > Width / 2 ? input.CurrentDepthStep : 0.f);
                 set(CurrentDepth, current_depth, 0.f, 0.f, 0.f);
                 set(MotionVectors, input.MotionX / Width, input.MotionY / Width, input.MotionValid ? 1.f : 0.f, input.Depth);
                 const float history_scale = input.HistoryStep && x < Width / 2 ? 1.f / 3.f : 1.f;

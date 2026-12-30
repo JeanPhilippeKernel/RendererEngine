@@ -9,12 +9,12 @@ layout(set = 2, binding = 13) uniform texture2D ShadowMap3;
 layout(set = 2, binding = 15) uniform sampler ShadowSampler;
 layout(std430, set = 2, binding = 14) readonly buffer ShadowSB
 {
-    mat4 LightViewProjection[4];
-    vec4 Splits;
-    uint Count;
-    uint LightIndex;
+    mat4  LightViewProjection[4];
+    vec4  Splits;
+    uint  Count;
+    uint  LightIndex;
     float BlendFraction;
-    uint Padding;
+    uint  Padding;
 }
 Shadows;
 
@@ -145,8 +145,8 @@ float sample_shadow_map(uint cascade, vec2 uv)
 
 float cascade_shadow(uint cascade, vec3 position, vec3 position_dx, vec3 position_dy, vec3 normal, vec3 light_direction, out bool valid)
 {
-    valid = false;
-    const vec4 clip      = Shadows.LightViewProjection[cascade] * vec4(position, 1.0);
+    valid           = false;
+    const vec4 clip = Shadows.LightViewProjection[cascade] * vec4(position, 1.0);
     if (abs(clip.w) < 1.0e-8)
         return 1.0;
     const vec3 projected = clip.xyz / clip.w;
@@ -155,7 +155,7 @@ float cascade_shadow(uint cascade, vec3 position, vec3 position_dx, vec3 positio
         return 1.0;
     // All cascades currently use the same fixed CascadeResolution (2048).
     // This normalized slope bias is shared; its world-space offset varies by cascade.
-    valid = true;
+    valid                      = true;
     const float bias           = max(0.0008 * (1.0 - max(dot(normal, normalize(-light_direction)), 0.0)), 0.0002);
     const vec2  texel          = 1.0 / vec2(textureSize(sampler2D(ShadowMap0, ShadowSampler), 0));
     // Compare each PCF tap against the receiver plane at that tap, rather
@@ -190,29 +190,29 @@ float directional_shadow(vec3 position, vec3 position_dx, vec3 position_dy, vec3
     const uint count = min(Shadows.Count, 4u);
     if (count == 0u)
         return 1.0;
-    const float depth = -(Camera.View * vec4(position, 1.0)).z;
-    uint cascade = 0u;
+    const float depth   = -(Camera.View * vec4(position, 1.0)).z;
+    uint        cascade = 0u;
     while (cascade < count && depth > Shadows.Splits[cascade])
         ++cascade;
     if (cascade >= count || depth < 0.0)
         return 1.0;
-    bool currentValid;
+    bool        currentValid;
     const float current = cascade_shadow(cascade, position, position_dx, position_dy, normal, light_direction, currentValid);
     if (!currentValid)
     {
         if (cascade + 1u >= count)
             return 1.0;
-        bool nextValid;
+        bool        nextValid;
         const float next = cascade_shadow(cascade + 1u, position, position_dx, position_dy, normal, light_direction, nextValid);
         return nextValid ? next : 1.0;
     }
     const float previousSplit = cascade == 0u ? 0.0 : Shadows.Splits[cascade - 1u];
-    const float blend = cascade_blend_factor(previousSplit, Shadows.Splits[cascade], depth, Shadows.BlendFraction);
+    const float blend         = cascade_blend_factor(previousSplit, Shadows.Splits[cascade], depth, Shadows.BlendFraction);
     if (blend <= 0.0)
         return current;
     if (cascade + 1u >= count)
         return mix(current, 1.0, blend);
-    bool nextValid;
+    bool        nextValid;
     const float next = cascade_shadow(cascade + 1u, position, position_dx, position_dy, normal, light_direction, nextValid);
     return nextValid ? mix(current, next, blend) : current;
 }

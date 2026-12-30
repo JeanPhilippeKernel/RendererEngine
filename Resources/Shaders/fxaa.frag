@@ -28,13 +28,13 @@ void main()
         if (Push.Sharpness > 0.0)
         {
             const vec2 texel = 1.0 / vec2(textureSize(sampler2D(InputColor, LinearClampToEdgeSampler), 0));
-            const vec3 n = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(0.0, -texel.y)).rgb;
-            const vec3 s = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(0.0, texel.y)).rgb;
-            const vec3 e = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(texel.x, 0.0)).rgb;
-            const vec3 w = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(-texel.x, 0.0)).rgb;
-            const vec3 low = min(center, min(min(n, s), min(e, w)));
-            const vec3 high = max(center, max(max(n, s), max(e, w)));
-            OutColor = vec4(clamp(center + Push.Sharpness * (center - 0.25 * (n + s + e + w)), low, high), 1.0);
+            const vec3 n     = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(0.0, -texel.y)).rgb;
+            const vec3 s     = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(0.0, texel.y)).rgb;
+            const vec3 e     = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(texel.x, 0.0)).rgb;
+            const vec3 w     = texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + vec2(-texel.x, 0.0)).rgb;
+            const vec3 low   = min(center, min(min(n, s), min(e, w)));
+            const vec3 high  = max(center, max(max(n, s), max(e, w)));
+            OutColor         = vec4(clamp(center + Push.Sharpness * (center - 0.25 * (n + s + e + w)), low, high), 1.0);
         }
         else
         {
@@ -59,21 +59,22 @@ void main()
     const float reduce      = max((nw + ne + sw + se) * (0.25 * 0.125), 1.0 / 128.0);
     const float inverse_min = 1.0 / (min(abs(direction.x), abs(direction.y)) + reduce);
     direction               = clamp(direction * inverse_min, vec2(-8.0), vec2(8.0)) * texel;
-    const vec3  inner       = 0.5 * (texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * (1.0 / 3.0 - 0.5)).rgb + texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * (2.0 / 3.0 - 0.5)).rgb);
+    const vec3 inner        = 0.5 * (texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * (1.0 / 3.0 - 0.5)).rgb + texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * (2.0 / 3.0 - 0.5)).rgb);
     if (Push.Quality == 0u)
     {
         OutColor = vec4(inner, 1.0);
         return;
     }
-    const vec3  outer       = inner * 0.5 + 0.25 * (texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * -0.5).rgb + texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * 0.5).rgb);
-    const float outer_luma  = luma(outer);
-    vec3 result = outer_luma < low || outer_luma > high ? inner : outer;
+    const vec3  outer      = inner * 0.5 + 0.25 * (texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * -0.5).rgb + texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * 0.5).rgb);
+    const float outer_luma = luma(outer);
+    vec3        result     = outer_luma < low || outer_luma > high ? inner : outer;
     if (Push.Quality >= 2u)
     {
-        const vec3 extended = 0.5 * (texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord - direction * 0.75).rgb + texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * 0.75).rgb);
-        const vec3 candidate = 0.75 * result + 0.25 * extended;
+        const vec3  extended       = 0.5 * (texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord - direction * 0.75).rgb + texture(sampler2D(InputColor, LinearClampToEdgeSampler), TexCoord + direction * 0.75).rgb);
+        const vec3  candidate      = 0.75 * result + 0.25 * extended;
         const float candidate_luma = luma(candidate);
-        if (candidate_luma >= low && candidate_luma <= high) result = candidate;
+        if (candidate_luma >= low && candidate_luma <= high)
+            result = candidate;
     }
     OutColor = vec4(result, 1.0);
 }

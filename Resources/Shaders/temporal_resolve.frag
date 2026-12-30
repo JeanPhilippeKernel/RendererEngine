@@ -41,12 +41,12 @@ bool finiteColor(vec3 value)
 
 void main()
 {
-    const ivec2 size         = textureSize(sampler2D(CurrentColor, LinearClampToEdgeSampler), 0);
-    const ivec2 pixel        = clamp(ivec2(gl_FragCoord.xy), ivec2(0), size - 1);
-    const vec4  source       = texelFetch(sampler2D(CurrentColor, LinearClampToEdgeSampler), pixel, 0);
-    const float currentDepth = texelFetch(sampler2D(CurrentDepth, LinearClampToEdgeSampler), pixel, 0).r;
-    OutColor                 = source;
-    OutDepth                 = vec2(currentDepth, 0.0);
+    const ivec2 size          = textureSize(sampler2D(CurrentColor, LinearClampToEdgeSampler), 0);
+    const ivec2 pixel         = clamp(ivec2(gl_FragCoord.xy), ivec2(0), size - 1);
+    const vec4  source        = texelFetch(sampler2D(CurrentColor, LinearClampToEdgeSampler), pixel, 0);
+    const float currentDepth  = texelFetch(sampler2D(CurrentDepth, LinearClampToEdgeSampler), pixel, 0).r;
+    OutColor                  = source;
+    OutDepth                  = vec2(currentDepth, 0.0);
 
     // Reconstruct within the center's reactive class so opaque background
     // samples cannot bleed into a transparent pixel, or vice versa.
@@ -76,7 +76,7 @@ void main()
             const ivec2 neighbor = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
             // Reuse the center mask; every other mask is fetched at most once
             // and affects both reconstruction and history clipping statistics.
-            const bool reactive = x == 0 && y == 0 ? centerReactive : texelFetch(sampler2D(ReactiveMask, LinearClampToEdgeSampler), neighbor, 0).r > 0.0;
+            const bool  reactive = x == 0 && y == 0 ? centerReactive : texelFetch(sampler2D(ReactiveMask, LinearClampToEdgeSampler), neighbor, 0).r > 0.0;
             if (reactive != centerReactive)
                 continue;
             const vec3 color = texelFetch(sampler2D(CurrentColor, LinearClampToEdgeSampler), neighbor, 0).rgb;
@@ -85,18 +85,18 @@ void main()
             // Projection jitter moves geometry by +jitter in framebuffer pixels
             // on both axes. Sample the shifted image at center + jitter to
             // reconstruct the unjittered pixel center.
-            const vec2 offsetFromJitter = abs(vec2(x, y) - currentJitter);
-            const float weight = max(1.0 - offsetFromJitter.x, 0.0) * max(1.0 - offsetFromJitter.y, 0.0);
-            reconstructed        += weight * color;
-            reconstructionWeight += weight;
+            const vec2  offsetFromJitter  = abs(vec2(x, y) - currentJitter);
+            const float weight            = max(1.0 - offsetFromJitter.x, 0.0) * max(1.0 - offsetFromJitter.y, 0.0);
+            reconstructed                += weight * color;
+            reconstructionWeight         += weight;
             if (!reactive)
             {
-                minimumColor          = min(minimumColor, color);
-                maximumColor          = max(maximumColor, color);
-                const float luminance = dot(color, luminanceWeights);
-                luminanceSum         += luminance;
-                luminanceSquaredSum  += luminance * luminance;
-                sampleCount          += 1.0;
+                minimumColor           = min(minimumColor, color);
+                maximumColor           = max(maximumColor, color);
+                const float luminance  = dot(color, luminanceWeights);
+                luminanceSum          += luminance;
+                luminanceSquaredSum   += luminance * luminance;
+                sampleCount           += 1.0;
             }
         }
     }
@@ -113,14 +113,13 @@ void main()
     // Depth lives in the previous jittered projection, while color history is
     // on the stable grid. Reject either coordinate outside the viewport: edge
     // clamping would invent history for a surface that was not visible.
-    const vec2 previousUV = TexCoord - velocity.xy;
+    const vec2 previousUV     = TexCoord - velocity.xy;
     const vec2 colorHistoryUV = previousUV + vec2(Push.JitterDeltaX, Push.JitterDeltaY) / vec2(size);
-    if (any(lessThan(previousUV, vec2(0.0))) || any(greaterThanEqual(previousUV, vec2(1.0))) ||
-        any(lessThan(colorHistoryUV, vec2(0.0))) || any(greaterThanEqual(colorHistoryUV, vec2(1.0))))
+    if (any(lessThan(previousUV, vec2(0.0))) || any(greaterThanEqual(previousUV, vec2(1.0))) || any(lessThan(colorHistoryUV, vec2(0.0))) || any(greaterThanEqual(colorHistoryUV, vec2(1.0))))
         return;
 
-    const ivec2 historySize   = textureSize(sampler2D(HistoryDepth, LinearClampToEdgeSampler), 0);
-    const ivec2 previousPixel = clamp(ivec2(previousUV * vec2(historySize)), ivec2(0), historySize - 1);
+    const ivec2 historySize          = textureSize(sampler2D(HistoryDepth, LinearClampToEdgeSampler), 0);
+    const ivec2 previousPixel        = clamp(ivec2(previousUV * vec2(historySize)), ivec2(0), historySize - 1);
     // Accept history when the predicted depth matches ANY texel in the 3x3
     // neighbourhood of the reprojected previous-depth texel. A single texel
     // flips between surfaces at silhouettes as the jitter changes.
@@ -145,13 +144,13 @@ void main()
             {
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    const ivec2 offset = axis == 0 ? ivec2(side, 0) : ivec2(0, side);
-                    const float neighborDepth = texelFetch(sampler2D(CurrentDepth, LinearClampToEdgeSampler), clamp(pixel + offset, ivec2(0), size - 1), 0).r;
+                    const ivec2 offset              = axis == 0 ? ivec2(side, 0) : ivec2(0, side);
+                    const float neighborDepth       = texelFetch(sampler2D(CurrentDepth, LinearClampToEdgeSampler), clamp(pixel + offset, ivec2(0), size - 1), 0).r;
                     const float neighborDenominator = neighborDepth * Push.DepthC - Push.DepthA;
                     if (abs(neighborDenominator) < 1e-8)
                         continue;
                     const float neighborView = (Push.DepthB - neighborDepth * Push.DepthD) / neighborDenominator;
-                    const float delta = abs(neighborView - centerView);
+                    const float delta        = abs(neighborView - centerView);
                     if (axis == 0)
                         gradX = min(gradX, delta);
                     else
@@ -161,18 +160,18 @@ void main()
         }
     }
     const float slopeTolerance = (gradX < 1e29 ? gradX : 0.0) + (gradY < 1e29 ? gradY : 0.0);
-    bool depthAccepted = false;
+    bool        depthAccepted  = false;
     for (int dy = -1; dy <= 1 && !depthAccepted; ++dy)
     {
         for (int dx = -1; dx <= 1 && !depthAccepted; ++dx)
         {
-            const ivec2 candidate     = clamp(previousPixel + ivec2(dx, dy), ivec2(0), historySize - 1);
-            const float previousDepth = texelFetch(sampler2D(HistoryDepth, LinearClampToEdgeSampler), candidate, 0).r;
+            const ivec2 candidate           = clamp(previousPixel + ivec2(dx, dy), ivec2(0), historySize - 1);
+            const float previousDepth       = texelFetch(sampler2D(HistoryDepth, LinearClampToEdgeSampler), candidate, 0).r;
             const float previousDenominator = previousDepth * Push.DepthC - Push.DepthA;
             if (!finiteValue(previousDepth) || abs(previousDenominator) < 1e-8)
                 continue;
             const float previousViewDepth = (Push.DepthB - previousDepth * Push.DepthD) / previousDenominator;
-            const float depthTolerance = max(0.001, max(Push.DepthTolerance, 0.0) * max(abs(previousViewDepth), abs(predictedViewDepth))) + 1.5 * slopeTolerance;
+            const float depthTolerance    = max(0.001, max(Push.DepthTolerance, 0.0) * max(abs(previousViewDepth), abs(predictedViewDepth))) + 1.5 * slopeTolerance;
             if (finiteValue(previousViewDepth) && abs(previousViewDepth - predictedViewDepth) <= depthTolerance)
                 depthAccepted = true;
         }
@@ -182,9 +181,9 @@ void main()
 
     // Velocity contains projection jitter. Removing it keeps a stationary
     // surface at the full history weight across the jitter sequence.
-    const vec2  motionPixels        = velocity.xy * vec2(size) - vec2(Push.JitterDeltaX, Push.JitterDeltaY);
-    const float motionFactor        = smoothstep(0.5, 4.0, length(motionPixels));
-    const vec3 previousColor = texture(sampler2D(HistoryColor, LinearClampToEdgeSampler), colorHistoryUV).rgb;
+    const vec2  motionPixels  = velocity.xy * vec2(size) - vec2(Push.JitterDeltaX, Push.JitterDeltaY);
+    const float motionFactor  = smoothstep(0.5, 4.0, length(motionPixels));
+    const vec3  previousColor = texture(sampler2D(HistoryColor, LinearClampToEdgeSampler), colorHistoryUV).rgb;
     if (!finiteColor(previousColor))
         return;
     vec3 clippedHistory = clamp(previousColor, minimumColor, maximumColor);

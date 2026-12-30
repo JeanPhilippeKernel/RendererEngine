@@ -70,7 +70,7 @@ namespace Tetragrama
         // New scenes begin with this template, then own and serialize their copy.
         ZEngine::Rendering::Scenes::SkyConfig DefaultSky               = {};
         ZEngine::Core::Containers::String     ProjectName              = {};
-        ZEngine::Core::Containers::String     DefaultSceneName          = {};
+        ZEngine::Core::Containers::String     DefaultSceneName         = {};
         bool                                  DarkTheme                = true;
         bool                                  EnableLuaGameplay        = false;
         int                                   GizmoOperation           = -1;

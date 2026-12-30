@@ -2827,9 +2827,9 @@ namespace Tetragrama
         {
             return;
         }
-        const char* project_name = Configuration->ProjectName.empty() ? "ZEngine Editor" : Configuration->ProjectName.c_str();
+        const char* project_name                  = Configuration->ProjectName.empty() ? "ZEngine Editor" : Configuration->ProjectName.c_str();
         char        title[sizeof(m_window_title)] = {};
-        const int   length = snprintf(title, sizeof(title), "%s - Active Scene : %s", project_name, ActiveSceneDisplayName());
+        const int   length                        = snprintf(title, sizeof(title), "%s - Active Scene : %s", project_name, ActiveSceneDisplayName());
         if (length <= 0 || static_cast<size_t>(length) >= sizeof(title) || ZEngine::Helpers::secure_strcmp(title, m_window_title) == 0)
         {
             return;
