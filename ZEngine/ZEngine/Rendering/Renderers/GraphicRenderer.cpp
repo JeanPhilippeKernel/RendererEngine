@@ -345,6 +345,7 @@ namespace ZEngine::Rendering::Renderers
     void GraphicRenderer::Deinitialize()
     {
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_acq_rel);
+        std::atomic_thread_fence(std::memory_order_release);
         m_frame_output_index.value.store(UINT64_MAX, std::memory_order_relaxed);
         m_frame_output_generation.value.store(0, std::memory_order_relaxed);
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_release);
@@ -565,6 +566,7 @@ namespace ZEngine::Rendering::Renderers
         }
 
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_acq_rel);
+        std::atomic_thread_fence(std::memory_order_release);
         m_frame_output_index.value.store(output.Index, std::memory_order_relaxed);
         m_frame_output_generation.value.store(output.Generation, std::memory_order_relaxed);
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_release);
@@ -588,6 +590,7 @@ namespace ZEngine::Rendering::Renderers
         const RGTransientStatistics&            transients = RenderGraph->GetTransientStatistics();
 
         m_memory_statistics_sequence.value.fetch_add(1, std::memory_order_acq_rel);
+        std::atomic_thread_fence(std::memory_order_release);
         m_vma_allocation_bytes.value.store(vma.AllocationBytes, std::memory_order_relaxed);
         m_vma_block_bytes.value.store(vma.BlockBytes, std::memory_order_relaxed);
         m_vma_heap_usage_bytes.value.store(vma.HeapUsageBytes, std::memory_order_relaxed);
