@@ -248,6 +248,42 @@ namespace ZEngine::Core::VFS
         m_memory.Reset();
     }
 
+    VFSResult<void> VFSPublicationDirectory::WithRoot(Callback callback, void* context)
+    {
+        if (!callback)
+        {
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
+        }
+        std::lock_guard lock(m_mutex);
+        if (!m_root.IsValid())
+        {
+            return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
+        if (m_child.IsValid())
+        {
+            const auto created = m_root.CreateDir(m_child);
+            if (created.Failed() && created.Error() != VFSError::AlreadyExists)
+            {
+                return created;
+            }
+            auto child = m_root.m_operations->AcquireChild(m_child);
+            if (child.Failed())
+            {
+                return VFSResult<void>::Fail(child.Error());
+            }
+            const auto parent_capabilities = m_root.m_operations->Capabilities();
+            const auto child_capabilities  = child.Value() ? child.Value()->Capabilities() : VFSPublicationCapabilities{};
+            if (!parent_capabilities.BackendIdentity || child_capabilities.BackendIdentity != parent_capabilities.BackendIdentity || !HasGuarantees(child_capabilities.Guarantees, VFS_PUBLICATION_GUARANTEES))
+            {
+                return VFSResult<void>::Fail(VFSError::Unsupported);
+            }
+            // The logical mount pin already covers the target, not its parent.
+            m_root.m_operations = std::move(child.Value());
+            m_child             = {};
+        }
+        return callback(context, m_root);
+    }
+
     VFSPublicationCapabilities VFSRootLease::Capabilities() const
     {
         return m_operations ? m_operations->Capabilities() : VFSPublicationCapabilities{};

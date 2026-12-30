@@ -58,7 +58,8 @@ def main():
     (project / "Settings").mkdir()
     settings_path = project / "Settings" / "Renderer.json"
     settings = {"version": 1, "anti_aliasing": {"method": "none", "fxaa": {
-        "edge_threshold": 0.2, "minimum_edge_threshold": 0.04}}}
+        "edge_threshold": 0.2, "minimum_edge_threshold": 0.04, "quality": "medium"},
+        "taa": {"history_weight": 0.75, "jitter_scale": 0.5, "jitter_samples": 16, "sharpness": 0.25}}}
 
     def source_image(name, import_sky=False):
         settings_path.write_text(json.dumps(settings), encoding="utf-8")
@@ -88,6 +89,27 @@ def main():
     if not effect["changed_pixels"]:
         raise ValueError("FXAA did not change any pixels in the fixture")
 
+    settings["anti_aliasing"]["fxaa"]["quality"] = "low"
+    low_quality = source_image("fxaa-low", True)
+    settings["anti_aliasing"]["fxaa"]["quality"] = "high"
+    high_quality = source_image("fxaa-high", True)
+    quality_effect = compare_region(low_quality, high_quality, region)
+    if not quality_effect["changed_pixels"]:
+        raise ValueError("FXAA quality did not change any pixels in the fixture")
+    filtered = high_quality
+
+    settings["anti_aliasing"]["method"] = "taa"
+    settings["anti_aliasing"]["taa"]["sharpness"] = 0.0
+    taa_unsharpened = source_image("taa-unsharpened", True)
+    settings["anti_aliasing"]["taa"]["sharpness"] = 1.0
+    taa_sharpened = source_image("taa-sharpened", True)
+    sharpness_effect = compare_region(taa_unsharpened, taa_sharpened, region)
+    if not sharpness_effect["changed_pixels"]:
+        raise ValueError("TAA sharpness did not change any pixels in the fixture")
+    settings["anti_aliasing"]["taa"]["sharpness"] = 0.25
+    settings["anti_aliasing"]["method"] = "fxaa"
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
     copied = output / "copied-project"
     shutil.copytree(project, copied)
     cook_output = output / "cooked"
@@ -101,7 +123,9 @@ def main():
     if (manifest["manifest_version"] != 2 or cooked_settings["version"] != 1 or
             cooked_settings["anti_aliasing"]["method"] != "fxaa" or
             abs(cooked_fxaa["edge_threshold"] - 0.2) > 1e-6 or
-            abs(cooked_fxaa["minimum_edge_threshold"] - 0.04) > 1e-6):
+            abs(cooked_fxaa["minimum_edge_threshold"] - 0.04) > 1e-6 or
+            cooked_fxaa["quality"] != "high" or
+            cooked_settings["anti_aliasing"]["taa"] != settings["anti_aliasing"]["taa"]):
         raise ValueError("cooked settings differ from the copied project")
 
     cooked_image = output / "runtime.ppm"
@@ -116,7 +140,7 @@ def main():
     comparison = compare_region(filtered, runtime, region)
     if comparison["changed_pixels"]:
         raise ValueError(f"source and cooked renderer settings differ: {comparison}")
-    print(json.dumps({"fxaa_effect": effect, "source_vs_cooked": comparison}, indent=2))
+    print(json.dumps({"fxaa_effect": effect, "quality_effect": quality_effect, "sharpness_effect": sharpness_effect, "source_vs_cooked": comparison}, indent=2))
 
 
 if __name__ == "__main__":

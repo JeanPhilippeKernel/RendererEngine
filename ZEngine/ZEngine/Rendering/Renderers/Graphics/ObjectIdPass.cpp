@@ -48,7 +48,7 @@ namespace ZEngine::Rendering::Renderers
         commands->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         commands->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         commands->BindPipeline(gp->Pipeline);
-        commands->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1u);
+        commands->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->OverlayCameraHeapOffset, 1u);
         commands->DrawIndirect(scene->GetCulledIndirectBuffer(device->SwapchainPtr->CurrentFrame->Index).Handle, 0, scene->IndirectCommandCount);
         return true;
     }

@@ -676,7 +676,7 @@ namespace ZEngine::Cook::Tests
             const VFS::VFSPath     scenes[] = {Path(SceneFile), Path("/scenes/alternate.scene")};
             const SceneCookRequest request  = {
                 {scenes, (Options.Mode == "write-switch" || Options.Mode == "write-switch-camera" || Options.Mode == "write-switch-no-camera" || Options.Mode == "write-switch-unique-material") ? 2u : 1u},
-                Path("/output"), CookTarget::DesktopVulkanLE64, force
+                Path("/output"), CookTarget::DesktopVulkanLE64, force, true, nullptr
             };
             const SceneCookContext context         = {&source, &Files, &Files, Path("/scratch"), &Schemas, Migrations.IsInitialized() ? &Migrations : nullptr, &adapters, &Allocator, Limits};
             const Digest256        previous_digest = {.Bytes = {{0xa5, 0x5a}}};

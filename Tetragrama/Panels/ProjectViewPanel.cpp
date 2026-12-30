@@ -26,19 +26,20 @@ namespace Tetragrama::Panels
 {
     namespace
     {
-        constexpr float kSurface[4]        = ZUI_TOKEN(Tokens::BgSurface);
-        constexpr float kControl[4]        = ZUI_TOKEN(Tokens::BgControl);
-        constexpr float kHover[4]          = ZUI_TOKEN(Tokens::BgHover);
-        constexpr float kSelection[4]      = ZUI_TOKEN(Tokens::AccentSelection);
-        constexpr float kBorder[4]         = ZUI_TOKEN(Tokens::BorderSubtle);
-        constexpr float kStrong[4]         = ZUI_TOKEN(Tokens::BorderStrong);
-        constexpr float kSelectedBorder[4] = ZUI_TOKEN(Tokens::BorderSelected);
-        constexpr float kText[4]           = ZUI_TOKEN(Tokens::TextPrimary);
-        constexpr float kSecondary[4]      = ZUI_TOKEN(Tokens::TextSecondary);
-        constexpr float kSelectedText[4]   = ZUI_TOKEN(Tokens::TextSelected);
-        constexpr float kDisabledText[4]   = ZUI_TOKEN(Tokens::TextDisabled);
-        constexpr float kToolbarH          = 36.f;
-        constexpr float kTreeW             = 210.f;
+        constexpr float kSurface[4]            = ZUI_TOKEN(Tokens::BgSurface);
+        constexpr float kControl[4]            = ZUI_TOKEN(Tokens::BgControl);
+        constexpr float kHover[4]              = ZUI_TOKEN(Tokens::BgHover);
+        constexpr float kSelection[4]          = ZUI_TOKEN(Tokens::AccentSelection);
+        constexpr float kBorder[4]             = ZUI_TOKEN(Tokens::BorderSubtle);
+        constexpr float kStrong[4]             = ZUI_TOKEN(Tokens::BorderStrong);
+        constexpr float kSelectedBorder[4]     = ZUI_TOKEN(Tokens::BorderSelected);
+        constexpr float kText[4]               = ZUI_TOKEN(Tokens::TextPrimary);
+        constexpr float kSecondary[4]          = ZUI_TOKEN(Tokens::TextSecondary);
+        constexpr float kSelectedText[4]       = ZUI_TOKEN(Tokens::TextSelected);
+        constexpr float kDisabledText[4]       = ZUI_TOKEN(Tokens::TextDisabled);
+        constexpr float kToolbarH              = 36.f;
+        constexpr float kTreeW                 = 210.f;
+        constexpr auto  MaterialStatusDuration = std::chrono::seconds(4);
 
         bool            BeginBrowserMenu(ZUIContext* ctx, const char* key, float width, const ZUISignal* signal = nullptr)
         {
@@ -376,7 +377,15 @@ namespace Tetragrama::Panels
 
     void ProjectViewPanel::TickMaterialShading()
     {
-        m_material_shading_result = m_material_shading.Poll();
+        const auto result = m_material_shading.Poll();
+        if (result != MaterialShadingJob::Result::Idle)
+        {
+            m_material_shading_result = result;
+            if (result != MaterialShadingJob::Result::Pending)
+            {
+                m_material_shading_expires = std::chrono::steady_clock::now() + MaterialStatusDuration;
+            }
+        }
     }
 
     // VFS listing
@@ -1752,13 +1761,20 @@ namespace Tetragrama::Panels
 
     void ProjectViewPanel::DrawStatus(ZUIContext* ctx, int visible_count, float width)
     {
+        if (m_material_shading_result != MaterialShadingJob::Result::Idle && m_material_shading_result != MaterialShadingJob::Result::Pending)
+        {
+            if (std::chrono::steady_clock::now() >= m_material_shading_expires)
+            {
+                m_material_shading_result = MaterialShadingJob::Result::Idle;
+            }
+        }
         constexpr float orange[4] = ZUI_TOKEN(Tokens::AccentOrange);
         auto*           status    = ZUIBeginRow(ctx, "##pv_status", ZFill(), ZPx(25.f)); // Plus the 1 px top divider.
         status->Padding[0] = status->Padding[2] = Metrics::Space12;
         status->Gap                             = Metrics::Space10;
         status->CrossAlign                      = ZUIAlign::Center;
         status->Flags                           = status->Flags | ZUI_ClipChildren;
-        const char* material_status             = m_material_shading_result == MaterialShadingJob::Result::Pending ? "Saving material..." : m_material_shading_result == MaterialShadingJob::Result::Updated ? "Material updated" : m_material_shading_result == MaterialShadingJob::Result::SavedReloadRequired ? "Saved; reopen project to apply" : m_material_shading_result == MaterialShadingJob::Result::Failed ? "Could not update material" : nullptr;
+        const char* material_status             = m_material_shading_result == MaterialShadingJob::Result::Pending ? "Saving material..." : m_material_shading_result == MaterialShadingJob::Result::Updated ? "Material updated" : m_material_shading_result == MaterialShadingJob::Result::Saved ? "Material saved" : m_material_shading_result == MaterialShadingJob::Result::SavedReloadRequired ? "Saved; reopen project to apply" : m_material_shading_result == MaterialShadingJob::Result::Failed ? "Could not update material" : nullptr;
         if (material_status)
         {
             ZUILabelTight(ctx, material_status, m_material_shading_result == MaterialShadingJob::Result::Failed ? orange : kSecondary, ZUIFontSize::Small);

@@ -22,18 +22,38 @@
         "anti_aliasing": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["method", "fxaa"],
+          "required": ["method"],
           "properties": {
             "method": {"enum": ["none", "fxaa", "taa"]},
             "fxaa": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["edge_threshold", "minimum_edge_threshold"],
               "properties": {
                 "edge_threshold": {"type": "number", "minimum": 0, "maximum": 1},
-                "minimum_edge_threshold": {"type": "number", "minimum": 0, "maximum": 1}
+                "minimum_edge_threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                "quality": {"enum": ["low", "medium", "high"]}
+              }
+            },
+            "taa": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cut_distance_near_multiplier": {"type": "number", "minimum": 1, "maximum": 10000},
+                "cut_rotation_degrees": {"type": "number", "minimum": 0, "maximum": 180},
+                "history_weight": {"type": "number", "minimum": 0, "maximum": 0.99},
+                "jitter_samples": {"type": "integer", "minimum": 1, "maximum": 64},
+                "jitter_scale": {"type": "number", "minimum": 0, "maximum": 1},
+                "sharpness": {"type": "number", "minimum": 0, "maximum": 1}
               }
             }
+          }
+        },
+        "shadows": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "caster_extension": {"type": "number", "minimum": 0, "maximum": 10000},
+            "distance": {"type": "number", "minimum": 1, "maximum": 10000}
           }
         }
       }

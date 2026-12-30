@@ -26,8 +26,12 @@ namespace ZEngine::Rendering::Renderers
     {
         GridPass();
         /// Invalid/disabled snapshots retire the pass; they never draw the last valid plane.
-        void                      SetConfig(const Scenes::SceneGridRenderSnapshot& config);
-        void                      SetCameraDepthConvention(bool reverse_z);
+        void SetConfig(const Scenes::SceneGridRenderSnapshot& config);
+        void SetCameraDepthConvention(bool reverse_z);
+        void SetUseOverlayDepth(bool enabled) noexcept
+        {
+            m_use_overlay_depth = enabled;
+        }
         /// Pure, bounded packing. Invalid input preserves the entire output.
         [[nodiscard]] static bool Pack(const Scenes::SceneGridRenderSnapshot& config, bool reverse_z, GridPushConstantData& output);
         bool                      TryBuildGraphicsPipelineDescription(Core::Memory::ArenaAllocator* arena, Specifications::GraphicsPipelineDesc* out) const override;
@@ -41,8 +45,9 @@ namespace ZEngine::Rendering::Renderers
         }
 
     private:
-        GridPushConstantData m_push      = {};
-        bool                 m_enabled   = false;
-        bool                 m_reverse_z = false;
+        GridPushConstantData m_push              = {};
+        bool                 m_enabled           = false;
+        bool                 m_reverse_z         = false;
+        bool                 m_use_overlay_depth = false;
     };
 } // namespace ZEngine::Rendering::Renderers

@@ -12,6 +12,10 @@ namespace ZEngine::Rendering::Renderers
     struct GridLabelPass final : IRenderGraphCallbackPass
     {
         void SetFrame(const GridLabelFrameData& frame);
+        void SetUseOverlayDepth(bool enabled) noexcept
+        {
+            m_use_overlay_depth = enabled;
+        }
         bool TryBuildGraphicsPipelineDescription(Core::Memory::ArenaAllocator* arena, Specifications::GraphicsPipelineDesc* out) const override;
         bool Register(Hardwares::VulkanDevicePtr device, cstring name, const RenderGraphFrameContext& context, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr inspector) override;
         void Prepare(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr scene, RenderGraphResourceInspectorPtr inspector, RenderPasses::RenderPass* pass) override;
@@ -23,8 +27,9 @@ namespace ZEngine::Rendering::Renderers
         }
 
     private:
-        GridLabelFrameData m_frame = {};
-        RGResourceHandle   m_atlas = {};
-        RGResourceHandle   m_depth = {};
+        GridLabelFrameData m_frame             = {};
+        bool               m_use_overlay_depth = false;
+        RGResourceHandle   m_atlas             = {};
+        RGResourceHandle   m_depth             = {};
     };
 } // namespace ZEngine::Rendering::Renderers

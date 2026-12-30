@@ -22,6 +22,7 @@
 #include <ZEngine/ECS/Scene.h>
 #include <ZEngine/ECS/SceneCompatibility.h>
 #include <ZEngine/Importers/MaterialAssetDocument.h>
+#include <ZEngine/Rendering/RendererSettingsFile.h>
 #include <gtest/gtest.h>
 #include <cstdio>
 #include <memory>
@@ -248,7 +249,7 @@ namespace ZEngine::Cook::Tests
             ASSERT_TRUE(Owner.Initialize(Allocator, roots).Succeeded());
             const CookAdapterFns functions[] = {CookEnvironmentAdapter(), MaterialAdapter.Functions(), CookMeshAdapter(), CookTextureAdapter()};
             ASSERT_TRUE(Adapters.Initialize(functions).Succeeded());
-            Request = {.Sources = Sources, .OutputRoot = Path("/output"), .Target = CookTarget::DesktopVulkanLE64};
+            Request = {.Sources = Sources, .OutputRoot = Path("/output"), .Target = CookTarget::DesktopVulkanLE64, .AllowLegacyRendererDefaults = true};
             Context = {
                 .Output = &Files, .Scratch = &Files, .ScratchRoot = Path("/scratch"), .Schemas = &Schemas, .Adapters = &Adapters, .Allocator = &Allocator, .Limits = {.MaxWorkingBytes = ZMega(32), .SceneLimits = {.MaxDecodedBytes = ZKilo(128)}},
                                     .Callbacks = &MaterialAdapter
@@ -375,6 +376,32 @@ namespace ZEngine::Cook::Tests
             EXPECT_EQ(count, 0u);
         }
     };
+
+    TEST_P(SceneCookerTest, MissingRendererSettingsRequireExplicitLegacyOptIn)
+    {
+        Request.AllowLegacyRendererDefaults = false;
+        EXPECT_EQ(Cook().Error(), VFS::VFSError::InvalidPath);
+        EXPECT_TRUE(Diagnostics.HasErrors());
+        Request.AllowLegacyRendererDefaults = true;
+        EXPECT_TRUE(Cook().Succeeded());
+    }
+
+    TEST_P(SceneCookerTest, ProjectWithoutRendererSettingsCooksWithDefaults)
+    {
+        Rendering::RendererSettings renderer = {};
+        renderer.Taa.JitterSamples           = 3;
+        ASSERT_EQ(Rendering::LoadRendererSettings(Files, &renderer).Error(), VFS::VFSError::NotFound);
+        ASSERT_TRUE(Rendering::LoadRendererSettingsOrDefaults(Files, &renderer).Succeeded());
+        EXPECT_EQ(renderer, Rendering::RendererSettings{});
+        Request.AllowLegacyRendererDefaults = false;
+        Request.Renderer                    = &renderer;
+        ASSERT_TRUE(Cook().Succeeded());
+        CookManifest manifest = {};
+        const auto   bytes    = Read(Result.ManifestPath);
+        EXPECT_NE(bytes.find("\"renderer_settings\""), std::string::npos);
+        ASSERT_EQ(manifest.Read(Bytes(bytes), Request.Target, Context.Limits, Allocator, &Diagnostics).Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(manifest.RendererSettings(), Rendering::RendererSettings{});
+    }
 
     TEST_P(SceneCookerTest, PublishesACompletePackageThenIndependentlyCapturedVerifiedNoOp)
     {

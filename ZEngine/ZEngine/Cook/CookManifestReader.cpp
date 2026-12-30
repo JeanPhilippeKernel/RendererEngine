@@ -785,7 +785,7 @@ namespace ZEngine::Cook
         {
             return parse_failure();
         }
-        if (parser.Counts != counts || parser.Version != build.Version || parser.Recipe.Revision != recipe.Revision || parser.Recipe.SchemaKey != recipe.SchemaKey || parser.Recipe.SettingsKey != recipe.SettingsKey || parser.Renderer.AntiAliasingMode != build.Renderer.AntiAliasingMode || parser.Renderer.Fxaa.EdgeThreshold != build.Renderer.Fxaa.EdgeThreshold || parser.Renderer.Fxaa.MinimumEdgeThreshold != build.Renderer.Fxaa.MinimumEdgeThreshold)
+        if (parser.Counts != counts || parser.Version != build.Version || parser.Recipe.Revision != recipe.Revision || parser.Recipe.SchemaKey != recipe.SchemaKey || parser.Recipe.SettingsKey != recipe.SettingsKey || parser.Renderer != build.Renderer)
         {
             return fail(CookDiagnosticCode::InvalidManifest, VFS::VFSError::Corrupted, "Manifest changed during typed parsing.");
         }

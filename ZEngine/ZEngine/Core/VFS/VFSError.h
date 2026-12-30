@@ -19,6 +19,7 @@ namespace ZEngine::Core::VFS
         Corrupted         = 10,
         Cancelled         = 11,
         SizeLimitExceeded = 12,
+        Busy              = 13,
     };
 
     template <typename T>

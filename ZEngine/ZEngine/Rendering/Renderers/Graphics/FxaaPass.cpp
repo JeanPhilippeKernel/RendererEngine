@@ -1,4 +1,5 @@
 #include <ZEngine/Rendering/Renderers/Graphics/FxaaPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalResolvePass.h>
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
 
 using namespace ZEngine::Rendering::Specifications;
@@ -16,7 +17,7 @@ namespace ZEngine::Rendering::Renderers
 
     bool FxaaPass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
-        if (!device || !res_builder)
+        if (!m_enabled || !device || !res_builder)
         {
             return false;
         }
@@ -97,6 +98,13 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->EndRenderPass();
     }
 
+    float FxaaPass::SharpnessForFrame() const noexcept
+    {
+        // This pass records on the primary after the temporal resolve's
+        // dependency, including when the resolve itself used the primary.
+        return m_settings.AntiAliasingMode == AntiAliasing::Taa && m_temporal_resolve && m_temporal_resolve->Recorded() ? m_settings.Taa.Sharpness : 0.f;
+    }
+
     bool FxaaPass::RecordDraw(Hardwares::VulkanDevicePtr const device, RenderGraphResourceInspectorPtr /*res_inspector*/, Rendering::Scenes::SceneDataPtr const /*scene*/, RenderPasses::RenderPass* const pass, Buffers::FramebufferVNext* const /*framebuffer*/, Hardwares::CommandBufferPtr const command_buffer)
     {
         auto* const graphic_pass = static_cast<RenderPasses::GraphicPass*>(pass);
@@ -109,8 +117,10 @@ namespace ZEngine::Rendering::Renderers
             uint32_t Enabled;
             float    EdgeThreshold;
             float    MinimumEdgeThreshold;
+            uint32_t Quality;
+            float    Sharpness;
         };
-        const PushConstants constants = {m_settings.AntiAliasingMode == AntiAliasing::Fxaa ? 1u : 0u, m_settings.Fxaa.EdgeThreshold, m_settings.Fxaa.MinimumEdgeThreshold};
+        const PushConstants constants = {m_settings.AntiAliasingMode == AntiAliasing::Fxaa ? 1u : 0u, m_settings.Fxaa.EdgeThreshold, m_settings.Fxaa.MinimumEdgeThreshold, static_cast<uint32_t>(m_settings.Fxaa.Quality), SharpnessForFrame()};
         command_buffer->PushConstants(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
         constexpr uint32_t FullscreenTriangleVertices = 3;
         command_buffer->Draw(FullscreenTriangleVertices, 1, 0, 0);

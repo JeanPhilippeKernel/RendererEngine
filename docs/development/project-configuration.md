@@ -20,9 +20,13 @@ Hub. This keeps project creation and installed-engine selection consistent.
 The editor owns the separate project file `Settings/Renderer.json`. Commit it
 with the project so renderer choices travel to other machines. A missing file
 uses defaults; if startup finds an invalid or unsupported file, renderer editing
-is disabled, and project cooking fails until it is corrected. Build Game
-captures the settings in its cooked manifest, so the standalone game does not
-read the source project.
+is disabled. The macOS Build Game prototype loads these settings and includes them
+in the cooked manifest. A general production project-cook entry point is not yet
+implemented; cook callers must load the file with `LoadRendererSettingsOrDefaults`
+and pass the settings in
+`SceneCookRequest::Renderer`. The cooker rejects omitted settings unless the
+caller explicitly requests legacy v1 defaults. A cooked runtime uses manifest settings and does
+not read the source project.
 Use a compatible engine version on the other machine; older versions may not
 understand newer renderer settings or cooked manifest versions.
 
@@ -38,6 +42,23 @@ understand newer renderer settings or cooked manifest versions.
 
 The available methods are `none`, `fxaa`, and `taa`. The FXAA thresholds must be
 finite values from 0 to 1 and are retained while another method is selected.
+The optional `fxaa` and `taa` objects may omit individual controls;
+omitted controls use engine defaults. TAA controls are `history_weight`,
+`jitter_scale`, `jitter_samples`, `sharpness`, `cut_distance_near_multiplier`,
+and `cut_rotation_degrees`. Camera translation is treated as a cut when it
+exceeds the near-plane distance times the multiplier; rotation uses degrees.
+The default multiplier of 100 gives the former 10-unit threshold at a 0.1-unit
+near plane. At other near planes the threshold scales proportionally (1 unit
+at 0.01, 100 units at 1); adjust the multiplier for your scene and camera speed.
+Duplicate
+or unknown fields are rejected. The project file is formatted for readability;
+cooked manifests serialize the parsed settings canonically, independent of the
+project file's whitespace or float spelling. Cooked manifests omit default
+FXAA quality and TAA controls for compatibility with older v2 readers; non-default
+controls require a runtime that understands the extended v2 renderer fields.
+The Shadows section controls shadow distance and the distance searched toward
+the light for casters. Defaults are 200 and 100 world units, respectively.
+Non-default shadow controls also require a runtime that supports those fields.
 
 For a Lua project, enable Lua gameplay in the Hub when creating the project or
 in **Project Info → Gameplay** before reopening it. The Hub persists the optional

@@ -908,6 +908,7 @@ namespace ZEngine::Applications
                         m_steady_generation  = submitted.Generation;
                         m_steady_start_ns    = TimestampNs();
                     }
+#ifdef ZENGINE_ENABLE_CAMERA_CUT_PROBE
                     if (m_camera_cut_probe)
                     {
                         constexpr uint64_t CutStart = 12;
@@ -920,6 +921,7 @@ namespace ZEngine::Applications
                             ZENGINE_CORE_INFO("[CameraCutProbe] offset={} submitted_frames={} accepted_frames={} history_frames={}", offset, elapsed, RenderPipeline->TemporalCommittedFrames(), RenderPipeline->TemporalReusedHistoryFrames())
                         }
                     }
+#endif
                     if (submitted.Count - m_steady_start_count < m_steady_frames)
                     {
                         return;
@@ -1071,6 +1073,7 @@ namespace ZEngine::Applications
             {
                 return Fail("active runtime camera is invalid");
             }
+#ifdef ZENGINE_ENABLE_CAMERA_CUT_PROBE
             if (m_camera_cut_offset)
             {
                 constexpr float    CutDistance        = 20.f;
@@ -1082,6 +1085,7 @@ namespace ZEngine::Applications
                     state.Camera.View(row, TranslationColumn) -= CutDistance * state.Camera.View(row, 0);
                 }
             }
+#endif
             state.SceneResources = active->Resources().InitialResources();
         }
     }
@@ -1259,10 +1263,12 @@ namespace ZEngine::Applications
         m_steady_frames = frames;
     }
 
+#ifdef ZENGINE_ENABLE_CAMERA_CUT_PROBE
     void StandaloneRuntimeApplication::EnableCameraCutProbe() noexcept
     {
         m_camera_cut_probe = true;
     }
+#endif
 
     void StandaloneRuntimeApplication::ConfigurePostSteadyFrames(uint32_t frames) noexcept
     {

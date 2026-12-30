@@ -5,6 +5,7 @@
 #include <ZEngine/Importers/MaterialAssetDocument.h>
 #include <ZEngine/Importers/MaterialShadingEdit.h>
 #include <ZEngine/Managers/AssetManager.h>
+#include <utility>
 
 namespace Tetragrama::Panels
 {
@@ -61,21 +62,30 @@ namespace Tetragrama::Panels
             m_pending = false;
             if (m_reloading && m_result == Result::Updated)
             {
-                auto*               assets  = Managers::AssetManager::Instance();
-                AssetRecordSnapshot current = {};
-                if (!assets || !assets->Registry || !assets->Registry->TryReadRecord(m_meta.AssetUUID, &current) || current.Record.Path != m_path || current.Record.State != AssetState::Stale || !assets->Registry->TryFinishImport(current, m_meta))
+                auto* assets = Managers::AssetManager::Instance();
+                if (!assets || !assets->Registry || !assets->Registry->TryFinishImport(m_expected, m_meta))
                 {
                     m_result = Result::SavedReloadRequired;
+                    if (assets && assets->Registry)
+                    {
+                        assets->Registry->MarkWatchRecoveryRequired();
+                    }
                 }
             }
-            if (!m_reloading && m_result == Result::Updated && !m_cancelled.value.load(std::memory_order_acquire))
+            else if (m_reloading && m_result == Result::SavedReloadRequired)
             {
-                auto*               assets  = Managers::AssetManager::Instance();
-                AssetRecordSnapshot current = {};
-                if (assets && assets->Registry && assets->Registry->TryReadRecord(m_meta.AssetUUID, &current) && current.Record.Path == m_path && current.Record.State == AssetState::Loaded)
+                RollbackStale();
+            }
+            if (!m_reloading && m_result == Result::Updated)
+            {
+                auto*               assets     = Managers::AssetManager::Instance();
+                AssetRecordSnapshot current    = {};
+                const bool          registered = assets && assets->Registry && assets->Registry->TryReadRecord(m_meta.AssetUUID, &current) && current.Record.Path == m_path;
+                if (registered && current.Record.State == AssetState::Loaded && !m_cancelled.value.load(std::memory_order_acquire))
                 {
-                    assets->Registry->MarkStale(m_meta.AssetUUID);
-                    if (assets->Registry->UpdateMeta(m_meta.AssetUUID, m_meta, AssetState::Stale) && assets->Registry->TryReadRecord(m_meta.AssetUUID, &m_expected))
+                    m_expected              = current;
+                    m_expected.Record.State = AssetState::Stale;
+                    if (assets->Registry->TrySetStateIfUnchanged(current, AssetState::Stale))
                     {
                         m_reloading = true;
                         m_pending   = true;
@@ -85,13 +95,25 @@ namespace Tetragrama::Panels
                             return Result::Pending;
                         }
                         m_pending = false;
+                        RollbackStale();
                     }
                 }
-                m_result = Result::SavedReloadRequired;
+                m_result = registered && (current.Record.State == AssetState::Loaded || current.Record.State == AssetState::Stale || current.Record.State == AssetState::Importing) ? Result::SavedReloadRequired : Result::Saved;
             }
             FinishPublication();
         }
-        return m_pending ? Result::Pending : m_result;
+        return m_pending ? Result::Pending : std::exchange(m_result, Result::Idle);
+    }
+
+    void MaterialShadingJob::RollbackStale()
+    {
+        auto* assets = Managers::AssetManager::Instance();
+        if (assets && assets->Registry && !assets->Registry->WatchRecoveryRequired() && !assets->Registry->TrySetStateIfUnchanged(m_expected, AssetState::Loaded))
+        {
+            // Another publication won the race; do not overwrite it. Request a
+            // registry recovery if the saved source still needs reconciliation.
+            assets->Registry->MarkWatchRecoveryRequired();
+        }
     }
 
     void MaterialShadingJob::Close()

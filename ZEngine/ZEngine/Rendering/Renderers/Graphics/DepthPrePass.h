@@ -7,6 +7,14 @@ namespace ZEngine::Rendering::Renderers
 {
     struct DepthPrePass : public IRenderGraphCallbackPass
     {
+        void SetOverlay(bool overlay) noexcept
+        {
+            m_overlay = overlay;
+        }
+        void SetEnabled(bool enabled) noexcept
+        {
+            m_enabled = enabled;
+        }
         bool         Register(Hardwares::VulkanDevicePtr const device, cstring name, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr res_inspector) override;
         /// @brief Builds the static PSO recipe for the scene depth pre-pass.
         bool         TryBuildGraphicsPipelineDescription(Core::Memory::ArenaAllocator* arena, Specifications::GraphicsPipelineDesc* out) const override;
@@ -17,5 +25,9 @@ namespace ZEngine::Rendering::Renderers
         {
             return true;
         }
+
+    private:
+        bool m_overlay = false;
+        bool m_enabled = true;
     };
 } // namespace ZEngine::Rendering::Renderers

@@ -112,6 +112,47 @@ namespace ZEngine::Tests
         }
     };
 
+    TEST_F(VFSMemoryRootLeaseTest, PreparedPublicationDirectoryDefersCreationAndPinsOnlyTarget)
+    {
+        VFS::VFSMemoryBackend sibling = {};
+        ASSERT_TRUE(sibling.InitializeOwned(ZKilo(512), 64).Succeeded());
+        ASSERT_TRUE(Context.Mount(&sibling, MemoryPath("/engine"), 1).Succeeded());
+        Helpers::Ref<VFS::VFSPublicationDirectory> directory = {};
+        ASSERT_TRUE(Context.PreparePublicationDirectory(MemoryPath("/Settings"), &directory).Succeeded());
+        ASSERT_TRUE(directory);
+        EXPECT_FALSE(Context.Exists(MemoryPath("/Settings")).Value());
+        EXPECT_EQ(Context.Mount(&sibling, MemoryPath("/Settings/nested"), 1).Error(), VFS::VFSError::Busy);
+        EXPECT_EQ(Context.Unmount(VFS::VFSPath::Root()).Error(), VFS::VFSError::AlreadyExists);
+        EXPECT_TRUE(Context.Unmount(MemoryPath("/engine")).Succeeded());
+        ASSERT_TRUE(directory->WithRoot([](void*, VFS::VFSPublicationRootLease& root) { return VFS::WriteFileAtomically(root, MemoryRelative("Renderer.json"), MemoryOld); }, nullptr).Succeeded());
+        EXPECT_TRUE(Context.Exists(MemoryPath("/Settings/Renderer.json")).Value());
+        EXPECT_FALSE(Context.Exists(MemoryPath("/Renderer.json")).Value());
+        directory.reset();
+    }
+
+    TEST_F(VFSMemoryRootLeaseTest, PreparedPublicationDirectorySurvivesContextShutdown)
+    {
+        Helpers::Ref<VFS::VFSPublicationDirectory> directory = {};
+        ASSERT_TRUE(Context.PreparePublicationDirectory(MemoryPath("/Settings"), &directory).Succeeded());
+        Context.Shutdown();
+        ASSERT_TRUE(directory->WithRoot([](void*, VFS::VFSPublicationRootLease& root) { return VFS::WriteFileAtomically(root, MemoryRelative("Renderer.json"), MemoryNew); }, nullptr).Succeeded());
+        EXPECT_TRUE(Backend.Exists(MemoryPath("/Settings/Renderer.json")));
+    }
+
+    TEST_F(VFSMemoryRootLeaseTest, PreparedPublicationDirectorySupportsMountRootAndRejectsShadowedTargets)
+    {
+        VFS::VFSMemoryBackend mounted = {};
+        ASSERT_TRUE(mounted.InitializeOwned(ZKilo(512), 64).Succeeded());
+        ASSERT_TRUE(Context.Mount(&mounted, MemoryPath("/Settings"), 1).Succeeded());
+        Helpers::Ref<VFS::VFSPublicationDirectory> directory = {};
+        ASSERT_TRUE(Context.PreparePublicationDirectory(MemoryPath("/Settings"), &directory).Succeeded());
+        ASSERT_TRUE(directory->WithRoot([](void*, VFS::VFSPublicationRootLease& root) { return VFS::WriteFileAtomically(root, MemoryRelative("Renderer.json"), MemoryOld); }, nullptr).Succeeded());
+        EXPECT_TRUE(mounted.Exists(MemoryPath("/Renderer.json")));
+        directory.reset();
+        ASSERT_TRUE(Context.Mount(&mounted, MemoryPath("/Settings/nested"), 2).Succeeded());
+        EXPECT_EQ(Context.PreparePublicationDirectory(MemoryPath("/Settings"), &directory).Error(), VFS::VFSError::Unsupported);
+    }
+
     TEST_F(VFSMemoryRootLeaseTest, AtomicPublicationAndNoReplacePreserveOldBytes)
     {
         EXPECT_TRUE(VFS::HasGuarantees(Root.QueryPublicationCapabilities().Guarantees, VFS::VFS_PUBLICATION_GUARANTEES));
@@ -138,7 +179,7 @@ namespace ZEngine::Tests
         EXPECT_TRUE(Root.Overlaps(child).Value());
         Root.Reset();
         EXPECT_EQ(Context.Unmount(VFS::VFSPath::Root()).Error(), VFS::VFSError::AlreadyExists);
-        EXPECT_EQ(Context.Mount(&Backend, MemoryPath("/output/desktop-vulkan-le64"), 1).Error(), VFS::VFSError::AlreadyExists);
+        EXPECT_EQ(Context.Mount(&Backend, MemoryPath("/output/desktop-vulkan-le64"), 1).Error(), VFS::VFSError::Busy);
         EXPECT_EQ(Backend.Rename(MemoryPath("/output"), MemoryPath("/moved")).Error(), VFS::VFSError::AlreadyExists);
         EXPECT_EQ(Backend.Remove(MemoryPath("/output/desktop-vulkan-le64")).Error(), VFS::VFSError::AlreadyExists);
         ASSERT_TRUE(VFS::WriteFileAtomically(child, MemoryRelative("manifest.json"), MemoryOld).Succeeded());

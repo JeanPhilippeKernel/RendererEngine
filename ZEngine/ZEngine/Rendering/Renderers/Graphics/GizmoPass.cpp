@@ -238,7 +238,7 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->BindPipeline(gp->Pipeline);
         command_buffer->BindVertexBuffer(m_buffers[m_slot]);
-        command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1);
+        command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->OverlayCameraHeapOffset, 1);
         command_buffer->PushConstants(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(extent), extent);
         command_buffer->Draw(6, m_count, 0, 0);
         return true;

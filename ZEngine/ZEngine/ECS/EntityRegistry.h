@@ -57,6 +57,7 @@ namespace ZEngine::ECS
         }
 
     private:
+        friend struct EntityRegistryTestAccess;
         Core::Containers::Array<EntitySlot> m_slots;
         Core::Containers::Array<uint32_t>   m_free_list;
         uint32_t                            m_alive_count = 0;

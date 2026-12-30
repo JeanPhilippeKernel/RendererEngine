@@ -41,9 +41,29 @@ Right-click a material in the content browser and choose **Set material Lit** or
 uses it, including in the game. Lit materials respond to scene lighting; Unlit
 materials display their base color independently of lighting. The content
 browser reports whether the change was applied or the project must be reopened.
+The editor checks for changes before replacing the file, but the VFS cannot
+make that check and replacement atomic. Avoid editing the same material in an
+external tool while a shading change is being saved; a simultaneous edit can
+be overwritten.
 
 glTF materials using `KHR_materials_unlit` import as Unlit. The viewport's
 Lit/Unlit menu is a separate visualization setting and does not change assets.
+Unlit material color is still composited in the scene's HDR image, tone mapped
+with the scene, and passed through the selected anti-aliasing method. Its final
+display color is therefore not a byte-for-byte match for the authored base color.
+The Unlit viewport mode bypasses ACES, so the same material can appear brighter
+there than in Lit viewport mode.
+
+Materials imported before `KHR_materials_unlit` support retain their existing
+shading model. Reimport the source or use **Set material Unlit** to update them;
+review any authored material edits before reimporting.
+
+The first active directional light with a valid direction casts the single
+cascaded shadow set. Explicit per-light shadow selection is not yet available.
+The cascades blend at their boundaries and fade out at shadow distance.
+
+With TAA, the grid and labels use an unjittered depth pre-pass. Object picking
+uses its own unjittered ID and depth buffers; gizmos do not depth-test.
 
 ## VFS paths and reimporting
 

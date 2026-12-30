@@ -8,9 +8,11 @@
 #include <ZEngine/Rendering/Scenes/RenderScene.h>
 #include <ZEngine/Rendering/Scenes/SkyEnvironment.h>
 #include <ZEngine/Rendering/Shadows/CascadeShadowData.h>
+#include <ZEngine/Rendering/TemporalJitter.h>
 #include <array>
 
 struct RRMTestHelper;
+struct GraphicRendererSettingsTestAccess;
 
 namespace ZEngine::Rendering::Renderers
 {
@@ -21,6 +23,7 @@ namespace ZEngine::Rendering::Renderers
     struct ObjectIdPass;
     struct ObjectIdPickRequest;
     struct GridPass;
+    struct DepthPrePass;
     struct GridLabelPass;
     struct GridLabelFrameData;
     struct GizmoPass;
@@ -91,7 +94,7 @@ namespace ZEngine::Rendering::Renderers
         /// Release explicit CPU binding owners before RRM shutdown, after the
         /// render thread has joined. Does not discard accepted GPU use gates.
         void                                                           ReleaseSceneResourceBindingsAfterReadersJoined();
-        Hardwares::CommandBuffer*                                      DrawScene(uint8_t frame_index, uint8_t thread_index, Hardwares::CommandBufferPtr const cb, const Cameras::CameraFrameData& camera, const Scenes::PreparedSceneFrame* initial_frame = nullptr);
+        Hardwares::CommandBuffer*                                      DrawScene(uint8_t frame_index, uint8_t thread_index, Hardwares::CommandBufferPtr const cb, const Cameras::CameraFrameData& camera, const Cameras::CameraFrameData& overlay_camera, const Scenes::PreparedSceneFrame* initial_frame = nullptr);
         /// @brief Accepts an immutable main-thread sky snapshot carried by the frame mailbox.
         bool                                                           HasPreparedSceneTargets(RenderResourceManager::SceneResourcePreparationId resources, uint32_t width, uint32_t height);
         bool                                                           ApplySkyConfig(const Scenes::SkyConfig& sky, const Scenes::SkyCelestialLight& celestial_light, uint64_t revision, uint64_t scene_generation = 0, RenderResourceManager::SceneResourcePreparationId resources = {});
@@ -103,9 +106,17 @@ namespace ZEngine::Rendering::Renderers
         void                                                           BeginSkyFrame(const Cameras::CameraFrameData& camera);
         void                                                           SetViewMode(SceneViewMode mode);
         void                                                           SetRendererSettings(const RendererSettings& settings);
-        [[nodiscard]] bool                                             PrepareTemporalFrame(uint32_t frame_index, uint32_t width, uint32_t height, Core::Containers::ArrayView<const Core::Maths::Mat4f> previous_transforms, Core::Containers::ArrayView<const uint32_t> previous_validity, const Core::Maths::Mat4f& previous_view_projection, bool history_valid);
-        void                                                           DisableTemporalFrame();
-        [[nodiscard]] bool                                             TemporalFrameRecorded() const noexcept
+        [[nodiscard]] const Shadows::CascadeShadowData&                ShadowData() const noexcept
+        {
+            return m_shadow_data;
+        }
+        /// @brief Prepare history using the current minus previous accepted jitter in render pixels.
+        [[nodiscard]] bool        PrepareTemporalFrame(uint32_t frame_index, uint32_t width, uint32_t height, Core::Containers::ArrayView<const Core::Maths::Mat4f> previous_transforms, Core::Containers::ArrayView<const uint32_t> previous_validity, const Core::Maths::Mat4f& previous_view_projection, bool history_valid, TemporalJitter jitter_delta, TemporalJitter current_jitter, const Core::Maths::Mat4f& projection);
+        [[nodiscard]] static bool SupportsTemporalProjection(const Core::Maths::Mat4f& projection) noexcept;
+        void                      DisableTemporalFrame();
+        void                      AbandonTemporalFrameAfterDeviceIdle();
+        [[nodiscard]] bool        TemporalSubmissionPending() const noexcept;
+        [[nodiscard]] bool        TemporalFrameRecorded() const noexcept
         {
             return m_temporal_frame_recorded;
         }
@@ -113,7 +124,7 @@ namespace ZEngine::Rendering::Renderers
         {
             return m_temporal_history_reused;
         }
-        [[nodiscard]] bool                     PrepareCascadeShadows(uint32_t frame_index, const Cameras::CameraFrameData& camera, const Scenes::LightArrayUBO& lights);
+        [[nodiscard]] bool                     PrepareCascadeShadows(uint32_t frame_index, const Cameras::CameraFrameData& camera, const Scenes::LightArrayUBO& lights, const ShadowSettings& settings);
         void                                   ApplyGridConfig(const Scenes::SceneGridRenderSnapshot& cfg);
         void                                   ApplyGridLabels(const GridLabelFrameData& frame);
         void                                   ApplyGizmo(const GizmoFrameData& frame);
@@ -133,6 +144,7 @@ namespace ZEngine::Rendering::Renderers
 
     private:
         friend struct ::RRMTestHelper;
+        friend struct ::GraphicRendererSettingsTestAccess;
         bool SubmitSkySnapshot(const Scenes::SkyConfig& sky, const Scenes::SkyCelestialLight& celestial_light, uint64_t revision, Scenes::SkyEnvironmentPublication publication, const RenderResourceManager::SceneEnvironmentPreparation* preparation = nullptr);
         void ReleaseSceneEnvironmentPreparation();
         void EndScenePipelinePreparation();
@@ -220,10 +232,12 @@ namespace ZEngine::Rendering::Renderers
         uint64_t                                                                                        m_presented_render_sky_revision            = 0;
         bool                                                                                            m_scene_sky_cancelled                      = false;
         bool                                                                                            m_sky_frame_acquired                       = false;
+        bool                                                                                            m_shadow_build_failed                      = false;
         ObjectIdPass*                                                                                   m_object_id_pass                           = nullptr;
         LightingPass*                                                                                   m_lighting_pass                            = nullptr;
         Shadows::CascadeShadowData                                                                      m_shadow_data                              = {};
         TransparentPass*                                                                                m_transparent_pass                         = nullptr;
+        DepthPrePass*                                                                                   m_overlay_depth_pass                       = nullptr;
         GridPass*                                                                                       m_grid_pass                                = nullptr;
         GridLabelPass*                                                                                  m_grid_label_pass                          = nullptr;
         GizmoPass*                                                                                      m_gizmo_pass                               = nullptr;
@@ -240,11 +254,16 @@ namespace ZEngine::Rendering::Renderers
         TemporalHistoryImages*                                                                          m_temporal_history_images                  = nullptr;
         Core::Containers::FixedArray<Core::Memory::BufferView, Scenes::SceneData::MAX_FRAMES_IN_FLIGHT> m_temporal_transform_buffers               = {};
         Core::Containers::FixedArray<Core::Memory::BufferView, Scenes::SceneData::MAX_FRAMES_IN_FLIGHT> m_temporal_validity_buffers                = {};
-        bool                                                                                            m_temporal_buffers_imported                = false;
+        float                                                                                           m_temporal_history_weight                  = TaaSettings::DefaultHistoryWeight;
+        RendererSettings                                                                                m_applied_renderer_settings                = {};
+        bool                                                                                            m_renderer_settings_applied                = false;
+        bool                                                                                            m_renderer_settings_need_apply             = false;
         bool                                                                                            m_temporal_frame_active                    = false;
         bool                                                                                            m_temporal_frame_recorded                  = false;
         bool                                                                                            m_temporal_history_reused                  = false;
+        bool                                                                                            m_temporal_projection_warning              = false;
         ToneMappingPass*                                                                                m_tone_mapping_pass                        = nullptr;
+        ToneMappingPass*                                                                                m_direct_tone_mapping_pass                 = nullptr;
         SelectionOutlinePass*                                                                           m_selection_outline_pass                   = nullptr;
         SkyAtmosphereTransmittancePass*                                                                 m_sky_atmosphere_transmittance_pass        = nullptr;
         SkyAtmosphereMultiscatteringPass*                                                               m_sky_atmosphere_multiscattering_pass      = nullptr;

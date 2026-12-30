@@ -6,7 +6,7 @@ namespace ZEngine::Rendering::Renderers
 {
     bool CascadeShadowPass::Register(Hardwares::VulkanDevicePtr, cstring, const RenderGraphFrameContext&, RenderGraphResourceBuilderPtr builder, RenderGraphResourceInspectorPtr)
     {
-        if (!builder || m_index >= Shadows::CascadeCount)
+        if (!builder || !m_data || m_index >= Shadows::CascadeCount || m_index >= m_data->Count)
         {
             return false;
         }
@@ -18,6 +18,7 @@ namespace ZEngine::Rendering::Renderers
         builder->ReadBindless();
         // Use the unculled candidates: objects outside the camera may cast into it.
         builder->ReadIndirectBuffer(RendererBufferName::CullingInput);
+        builder->ReadIndirectBuffer(RendererBufferName::ShadowIndirect);
         const auto target = DescribeSceneTarget(static_cast<SceneRenderTarget>(static_cast<uint32_t>(SceneRenderTarget::Shadow0) + m_index), Shadows::CascadeResolution, Shadows::CascadeResolution);
         builder->WriteDepthAttachment(target.Name, target.Spec);
         return true;
@@ -76,7 +77,18 @@ namespace ZEngine::Rendering::Renderers
         commands->BindPipeline(graphics->Pipeline);
         commands->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
         commands->PushConstants(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Core::Maths::Mat4f), &m_data->LightViewProjection[m_index]);
-        commands->DrawIndirect(scene->ActiveCullingInputBuffer->Handle, offsetof(Scenes::FrustumCullingInput, Command), scene->OpaqueIndirectCommandCount, sizeof(Scenes::FrustumCullingInput));
+        if (scene->ShadowIndirectValid)
+        {
+            if (scene->ShadowIndirectCounts[m_index])
+            {
+                const auto offset = VkDeviceSize(m_index) * Scenes::SceneData::MAX_DRAW_COMMANDS * sizeof(VkDrawIndirectCommand);
+                commands->DrawIndirect(scene->ShadowIndirectBuffers[device->SwapchainPtr->CurrentFrame->Index].Handle, offset, scene->ShadowIndirectCounts[m_index], sizeof(VkDrawIndirectCommand));
+            }
+        }
+        else
+        {
+            commands->DrawIndirect(scene->ActiveCullingInputBuffer->Handle, offsetof(Scenes::FrustumCullingInput, Command), scene->OpaqueIndirectCommandCount, sizeof(Scenes::FrustumCullingInput));
+        }
         return true;
     }
 } // namespace ZEngine::Rendering::Renderers

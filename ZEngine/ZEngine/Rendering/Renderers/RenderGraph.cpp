@@ -406,7 +406,7 @@ namespace ZEngine::Rendering::Renderers
             // Occlusion queries cannot be emitted by the graph's secondary path:
             // that path does not enable occlusion-query inheritance. Keep query
             // writers on the graphics primary where the graph also resets them.
-            if (!pass.IsActive() || !pass.Callback || !pass.RequiresRenderPass || !pass.Handle || !pass.QueryWrites.empty())
+            if (!pass.IsActive() || !pass.Callback || !pass.Callback->AllowSecondaryRecording() || !pass.RequiresRenderPass || !pass.Handle || !pass.QueryWrites.empty())
             {
                 return false;
             }
@@ -3368,10 +3368,12 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
 
-            // Record one dependency level at a time. Playback is deliberately
-            // deferred until every level has been recorded: queue batches may
-            // span levels, and their sorted-order submission plan remains the
-            // authoritative source of timeline waits and ownership transfers.
+            // Record one dependency level at a time. Every worker batch joins
+            // before primary-only passes record below. Primary fallbacks then
+            // follow sorted dependency order during playback, so a pass may
+            // safely observe an earlier dependency's recording result.
+            // Queue batches may span levels; their sorted-order submission plan
+            // remains the authority for waits and ownership transfers.
             for (const auto& level : TopologyLevels)
             {
                 bool     worker_has_work[Helpers::ThreadPool::MAX_WORKERS] = {};
@@ -4431,6 +4433,11 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraph::ImportBuffer(cstring name, const Core::Memory::BufferView* buffer, RGResourceState initial_state)
     {
         return SetImportedResource({.Name = name, .Kind = RGResourceKind::Buffer, .Buffer = buffer, .InitialState = initial_state});
+    }
+
+    bool RenderGraph::UpdateOrImportBuffer(cstring name, const Core::Memory::BufferView* buffer)
+    {
+        return buffer && *buffer && (UpdateImportedBuffer(name, buffer) || ImportBuffer(name, buffer).Valid());
     }
 
     bool RenderGraph::UpdateImportedBuffer(cstring name, const Core::Memory::BufferView* buffer)

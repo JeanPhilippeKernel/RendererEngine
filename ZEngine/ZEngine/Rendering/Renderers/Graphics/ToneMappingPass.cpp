@@ -1,3 +1,4 @@
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalResolvePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/ToneMappingPass.h>
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
 
@@ -12,7 +13,7 @@ namespace ZEngine::Rendering::Renderers
 
     bool ToneMappingPass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
-        if (!device || !res_builder)
+        if (!m_enabled || !device || !res_builder)
         {
             return false;
         }
@@ -24,9 +25,10 @@ namespace ZEngine::Rendering::Renderers
             return false;
         }
 
-        const auto* input = m_use_temporal_scene_color ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
+        m_registered_temporal = m_use_temporal_scene_color && (!m_temporal_resolve || m_temporal_resolve->Registered());
+        const auto* input     = m_registered_temporal ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
         res_builder->ReadTexture(input, "SceneColor");
-        const auto target = DescribeSceneTarget(SceneRenderTarget::ToneMapped, width, height);
+        const auto target = DescribeSceneTarget(m_direct_output ? SceneRenderTarget::Color : SceneRenderTarget::ToneMapped, width, height);
         res_builder->WriteColorAttachment(target.Name, target.Spec);
         return true;
     }
@@ -53,7 +55,7 @@ namespace ZEngine::Rendering::Renderers
             return;
         }
 
-        const auto*                   input       = m_use_temporal_scene_color ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
+        const auto*                   input       = m_registered_temporal ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
         const Textures::TextureHandle scene_color = res_inspector->GetRenderTarget(input);
         if (!scene_color.Valid())
         {

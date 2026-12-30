@@ -36,7 +36,7 @@ namespace ZEngine::Rendering::Renderers
         }
         const auto atlas = builder->ImportTexture(GridLabelAtlasName, m_frame.Atlas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         m_atlas          = builder->ReadTexture(atlas, "FontAtlas");
-        m_depth          = builder->ReadTexture(RendererResourceName::FrameDepthRenderTargetName, "SceneDepth");
+        m_depth          = builder->ReadTexture(m_use_overlay_depth ? RendererResourceName::FrameOverlayDepthName : RendererResourceName::FrameDepthRenderTargetName, "SceneDepth");
         if (!m_atlas.Valid() || !m_depth.Valid())
         {
             return false;

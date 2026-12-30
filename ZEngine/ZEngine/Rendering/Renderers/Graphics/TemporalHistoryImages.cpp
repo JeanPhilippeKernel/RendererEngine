@@ -1,5 +1,6 @@
 #include <ZEngine/Rendering/Renderers/Graphics/TemporalHistoryImages.h>
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
+#include <limits>
 
 namespace ZEngine::Rendering::Renderers
 {
@@ -49,6 +50,40 @@ namespace ZEngine::Rendering::Renderers
         m_device  = &device;
         m_enabled = true;
         return true;
+    }
+
+    void TemporalHistoryImages::Disable() noexcept
+    {
+        m_enabled     = false;
+        m_has_history = false;
+        if (m_pending_submission)
+        {
+            m_invalidate_after_submission = true;
+        }
+    }
+
+    void TemporalHistoryImages::Discard() noexcept
+    {
+        Disable();
+        if (m_pending_submission)
+        {
+            m_discard_after_submission = true;
+        }
+        else if (m_device && m_images[0][ColorIndex].Valid())
+        {
+            Release(*m_device);
+        }
+    }
+
+    void TemporalHistoryImages::AbandonAfterDeviceIdle() noexcept
+    {
+        m_pending_submission = false;
+        m_submission_ticket  = 0;
+        Disable();
+        if (m_device)
+        {
+            Release(*m_device);
+        }
     }
 
     Textures::TextureHandle TemporalHistoryImages::ReadColor() const noexcept
@@ -147,34 +182,54 @@ namespace ZEngine::Rendering::Renderers
         {
             return false;
         }
-        if (graph_recorded && history_read_recorded && m_copied && m_transition_recorded && device.SwapchainPtr)
+        const bool complete = graph_recorded && history_read_recorded && m_copied && m_transition_recorded;
+        if (device.SwapchainPtr && m_next_submission_ticket != std::numeric_limits<uint64_t>::max())
         {
-            m_pending_submission = true;
-            device.SwapchainPtr->EnqueueRenderWorkSubmittedCallback(&OnSubmitted, this, &OnCancelled);
-            return true;
+            m_pending_submission       = true;
+            m_discard_after_submission = !complete;
+            m_submission_ticket        = m_next_submission_ticket++;
+            device.SwapchainPtr->EnqueueRenderWorkSubmittedTicketCallback(&OnSubmitted, this, m_submission_ticket, &OnCancelled);
+            return complete;
         }
-        else
-        {
-            Release(device);
-            return false;
-        }
+        // Without a submission callback, keep the images until an explicit
+        // idle recovery or shutdown; recorded graph work may still reference them.
+        m_enabled                  = false;
+        m_has_history              = false;
+        m_pending_submission       = true; // Forces idle recovery even without a callback.
+        m_discard_after_submission = true;
+        return false;
     }
 
-    void TemporalHistoryImages::OnSubmitted(void* context, Primitives::Semaphore*, uint64_t)
+    void TemporalHistoryImages::OnSubmitted(void* context, uint64_t ticket, Primitives::Semaphore*, uint64_t)
     {
-        auto& owner                            = *static_cast<TemporalHistoryImages*>(context);
+        auto& owner = *static_cast<TemporalHistoryImages*>(context);
+        if (!owner.m_pending_submission || !ticket || ticket != owner.m_submission_ticket)
+        {
+            return;
+        }
         owner.m_initialized[owner.m_read_slot] = true;
         owner.m_read_slot                      = 1u - owner.m_read_slot;
         owner.m_initialized[owner.m_read_slot] = true;
-        owner.m_has_history                    = !owner.m_discard_after_submission;
+        owner.m_has_history                    = !owner.m_discard_after_submission && !owner.m_invalidate_after_submission;
         owner.m_pending_submission             = false;
-        owner.m_discard_after_submission       = false;
+        owner.m_submission_ticket              = 0;
+        if (owner.m_discard_after_submission && owner.m_device)
+        {
+            owner.Release(*owner.m_device);
+        }
+        owner.m_discard_after_submission    = false;
+        owner.m_invalidate_after_submission = false;
     }
 
-    void TemporalHistoryImages::OnCancelled(void* context)
+    void TemporalHistoryImages::OnCancelled(void* context, uint64_t ticket)
     {
-        auto& owner                = *static_cast<TemporalHistoryImages*>(context);
+        auto& owner = *static_cast<TemporalHistoryImages*>(context);
+        if (!owner.m_pending_submission || !ticket || ticket != owner.m_submission_ticket)
+        {
+            return;
+        }
         owner.m_pending_submission = false;
+        owner.m_submission_ticket  = 0;
         if (owner.m_device)
         {
             owner.Release(*owner.m_device);
@@ -194,14 +249,15 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
         }
-        m_initialized              = {};
-        m_extent                   = {};
-        m_read_slot                = 0;
-        m_has_history              = false;
-        m_enabled                  = false;
-        m_copied                   = false;
-        m_transition_recorded      = false;
-        m_discard_after_submission = false;
+        m_initialized                 = {};
+        m_extent                      = {};
+        m_read_slot                   = 0;
+        m_has_history                 = false;
+        m_enabled                     = false;
+        m_copied                      = false;
+        m_transition_recorded         = false;
+        m_discard_after_submission    = false;
+        m_invalidate_after_submission = false;
     }
 
     void TemporalHistoryImages::Deinitialize(Hardwares::VulkanDevicePtr device)

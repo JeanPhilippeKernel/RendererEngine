@@ -7,6 +7,7 @@
 #include <ZEngine/Helpers/ThreadPool.h>
 #include <ZEngine/Importers/TextureImporter.h>
 #include <ZEngine/Managers/AssetManager.h>
+#include <ZEngine/Rendering/Meshes/RetainedMaterialBinding.h>
 #include <ZEngine/Rendering/RenderHandle.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
 #include <ZEngine/Rendering/Renderers/AuxiliaryZUIRenderer.h>
@@ -1584,7 +1585,28 @@ TEST_F(FrameMaterialTest, EveryShaderFieldParticipatesInVersionDeduplication)
     material.AlphaMode = Materials::AlphaMode::Blend;
     ASSERT_TRUE(Manager->GetFrameMaterialVersion(material, &index, &snapshot));
     EXPECT_NE(index, original_index);
-    EXPECT_EQ(RRMDecodeTestHelper::FrameMaterialCount(*Manager), 31u);
+    material.AlphaMode = Materials::AlphaMode::Legacy;
+    material.Shading   = Materials::ShadingModel::Unlit;
+    ASSERT_TRUE(Manager->GetFrameMaterialVersion(material, &index, &snapshot));
+    EXPECT_NE(index, original_index);
+    EXPECT_EQ(snapshot.Material.Shading, Materials::ShadingModel::Unlit);
+    material.Shading = Materials::ShadingModel::Lit;
+    ASSERT_TRUE(Manager->GetFrameMaterialVersion(material, &index, &snapshot));
+    EXPECT_EQ(index, original_index);
+    EXPECT_EQ(RRMDecodeTestHelper::FrameMaterialCount(*Manager), 32u);
+}
+
+TEST(MaterialBindingFingerprintTest, ShadingChangesFingerprintAndRestoresOriginalWhenReverted)
+{
+    Meshes::MeshMaterial  material = {};
+    Core::Hash::Digest256 lit = {}, unlit = {}, restored = {};
+    ASSERT_TRUE(Meshes::FingerprintMaterialBinding(material, {}, &lit));
+    material.Shading = Materials::ShadingModel::Unlit;
+    ASSERT_TRUE(Meshes::FingerprintMaterialBinding(material, {}, &unlit));
+    EXPECT_NE(lit, unlit);
+    material.Shading = Materials::ShadingModel::Lit;
+    ASSERT_TRUE(Meshes::FingerprintMaterialBinding(material, {}, &restored));
+    EXPECT_EQ(lit, restored);
 }
 
 class TextureReplacementTest : public ResourceVersionTest

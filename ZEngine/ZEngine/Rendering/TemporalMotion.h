@@ -20,7 +20,8 @@ namespace ZEngine::Rendering
     // The caller provides disjoint output and scratch storage. Scratch needs one
     // word per current instance plus one per previous instance when history is
     // valid. Invalid IDs and unknown geometry versions deliberately produce no
-    // history; duplicate valid entity/mesh pairs reject the whole operation.
+    // history; duplicate valid entity/mesh pairs are treated as ambiguous and
+    // receive no per-instance motion history. Other instances remain reusable.
     // No allocation occurs. Failure leaves the output arrays untouched.
     [[nodiscard]] bool BuildTemporalPreviousTransforms(Core::Containers::ArrayView<const TemporalMotionInstance> current, Core::Containers::ArrayView<const TemporalMotionInstance> previous, bool history_valid, Core::Containers::ArrayView<uint32_t> scratch, Core::Containers::ArrayView<Core::Maths::Mat4f> previous_transforms, Core::Containers::ArrayView<uint32_t> valid) noexcept;
 

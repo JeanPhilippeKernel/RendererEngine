@@ -67,6 +67,8 @@ namespace ZEngine::Rendering::Renderers
         }
         if (profile == RGSceneDescriptorProfile::ToneMapping && type == Specifications::DescriptorType::SAMPLED_IMAGE && std::strcmp(name, "SceneColor") == 0)
         {
+            // Prepared initial frames do not use TAA. On subsequent graph
+            // compilation ToneMappingPass::Prepare rebinds the current input.
             return composited ? SceneRenderTarget::HdrComposited : SceneRenderTarget::HdrColor;
         }
         struct Recipe

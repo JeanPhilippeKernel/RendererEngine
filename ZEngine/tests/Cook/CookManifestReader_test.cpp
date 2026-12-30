@@ -210,11 +210,15 @@ namespace ZEngine::Cook
 
     TEST_F(CookManifestReaderTest, RendererSettingsRequireVersionTwoAndInvalidDataIsRejected)
     {
-        constexpr double EdgeThreshold    = 0.2;
-        constexpr double MinimumThreshold = 0.04;
-        constexpr double InvalidThreshold = 2.0;
-        auto             ledger           = GoldenJSON();
-        auto             result           = ReadJSON(ledger);
+        constexpr double   EdgeThreshold    = 0.2;
+        constexpr double   MinimumThreshold = 0.04;
+        constexpr double   InvalidThreshold = 2.0;
+        constexpr double   HistoryWeight    = 0.75;
+        constexpr double   JitterScale      = 0.5;
+        constexpr double   Sharpness        = 0.25;
+        constexpr uint32_t JitterSamples    = 16;
+        auto               ledger           = GoldenJSON();
+        auto               result           = ReadJSON(ledger);
         ASSERT_TRUE(result.Succeeded());
         ASSERT_EQ(result.Value(), CookManifestReadStatus::Valid);
         EXPECT_EQ(Manifest.RendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
@@ -229,11 +233,44 @@ namespace ZEngine::Cook
         ASSERT_EQ(result.Value(), CookManifestReadStatus::Valid);
         EXPECT_EQ(Manifest.RendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
         EXPECT_FLOAT_EQ(Manifest.RendererSettings().Fxaa.EdgeThreshold, static_cast<float>(EdgeThreshold));
+        EXPECT_EQ(Manifest.RendererSettings().Fxaa.Quality, Rendering::FxaaQuality::Medium);
+        EXPECT_EQ(Manifest.RendererSettings().Taa, Rendering::TaaSettings{});
+        ledger["renderer_settings"]["anti_aliasing"]["fxaa"]["quality"] = "high";
+        ledger["renderer_settings"]["anti_aliasing"]["taa"]             = {
+            {"history_weight", HistoryWeight},
+            {"jitter_samples", JitterSamples},
+            {  "jitter_scale",   JitterScale},
+            {     "sharpness",     Sharpness}
+        };
+        result = ReadJSON(ledger);
+        ASSERT_TRUE(result.Succeeded());
+        ASSERT_EQ(result.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(Manifest.RendererSettings().Fxaa.Quality, Rendering::FxaaQuality::High);
+        EXPECT_EQ(Manifest.RendererSettings().Taa.JitterSamples, JitterSamples);
         ledger["manifest_version"] = 1;
         ExpectRebuild(ledger);
         ledger["manifest_version"]                                             = CookManifestRendererVersion;
         ledger["renderer_settings"]["anti_aliasing"]["fxaa"]["edge_threshold"] = InvalidThreshold;
         ExpectRebuild(ledger);
+    }
+
+    TEST_F(CookManifestReaderTest, EmptyFxaaControlsUseDefaults)
+    {
+        auto ledger                 = GoldenJSON();
+        ledger["manifest_version"]  = CookManifestRendererVersion;
+        ledger["renderer_settings"] = {
+            {      "version",                                                        1},
+            {"anti_aliasing", {{"method", "fxaa"}, {"fxaa", nlohmann::json::object()}}}
+        };
+        const auto result = ReadJSON(ledger);
+        ASSERT_TRUE(result.Succeeded());
+        ASSERT_EQ(result.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(Manifest.RendererSettings().Fxaa, Rendering::FxaaSettings{});
+        ledger["renderer_settings"]["anti_aliasing"].erase("fxaa");
+        const auto missing = ReadJSON(ledger);
+        ASSERT_TRUE(missing.Succeeded());
+        ASSERT_EQ(missing.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(Manifest.RendererSettings().Fxaa, Rendering::FxaaSettings{});
     }
 
     TEST_F(CookManifestReaderTest, FixedParserStateRefusesOneByteShortBeforeAllocatingAndPreservesThePreviousManifest)

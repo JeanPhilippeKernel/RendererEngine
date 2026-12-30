@@ -16,9 +16,9 @@ namespace ZEngine::Rendering::Renderers
         builder->ReadBuffer(RendererBufferName::Material, "MatSB");
         builder->ReadBuffer(RendererBufferName::Light, "LightSB");
         builder->ReadBuffer(RendererBufferName::Shadows, "ShadowSB");
-        for (const auto* name : RendererResourceName::ShadowMapNames)
+        for (uint32_t index = 0; index < Shadows::CascadeCount; ++index)
         {
-            builder->ReadTexture(name, name);
+            builder->ReadTexture(ShadowInput(index), RendererResourceName::ShadowMapNames[index]);
         }
         builder->ReadIndirectBuffer(RendererBufferName::CulledIndirect);
         builder->ReadBindless();
@@ -64,12 +64,12 @@ namespace ZEngine::Rendering::Renderers
         gp->SetTexture("BrdfIntegrationLut", m_environment_lighting.BrdfIntegrationLut);
         if (inspector)
         {
-            for (const auto* name : RendererResourceName::ShadowMapNames)
+            for (uint32_t index = 0; index < Shadows::CascadeCount; ++index)
             {
-                const auto shadow = inspector->GetRenderTarget(name);
+                const auto shadow = inspector->GetRenderTarget(ShadowInput(index));
                 if (shadow.Valid())
                 {
-                    gp->SetTexture(name, shadow);
+                    gp->SetTexture(RendererResourceName::ShadowMapNames[index], shadow);
                 }
             }
         }

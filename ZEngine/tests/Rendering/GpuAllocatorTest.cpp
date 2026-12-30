@@ -102,18 +102,22 @@ namespace
             return VK_FALSE;
         }
 
-        bool Create(bool validate = false, bool dynamic_rendering = false, bool synchronize_validation = false)
+        bool Create(bool validate = false, bool dynamic_rendering = false, bool synchronize_validation = false, bool include_general_messages = true)
         {
-            VkApplicationInfo app_info                                 = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO};
-            app_info.apiVersion                                        = VK_API_VERSION_1_3;
+            VkApplicationInfo app_info                          = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO};
+            app_info.apiVersion                                 = VK_API_VERSION_1_3;
 
-            VkInstanceCreateInfo instance_info                         = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-            instance_info.pApplicationInfo                             = &app_info;
+            VkInstanceCreateInfo instance_info                  = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            instance_info.pApplicationInfo                      = &app_info;
 
-            const char*                        extensions[4]           = {};
-            uint32_t                           extension_count         = 0;
-            const char*                        validation_layer        = "VK_LAYER_KHRONOS_validation";
-            VkDebugUtilsMessengerCreateInfoEXT debug                   = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT, .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT, .pfnUserCallback = &ReportValidation, .pUserData = this};
+            const char*                        extensions[4]    = {};
+            uint32_t                           extension_count  = 0;
+            const char*                        validation_layer = "VK_LAYER_KHRONOS_validation";
+            VkDebugUtilsMessengerCreateInfoEXT debug            = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT, .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT, .pfnUserCallback = &ReportValidation, .pUserData = this};
+            if (include_general_messages)
+            {
+                debug.messageType |= VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
+            }
             const VkValidationFeatureEnableEXT synchronization_feature = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
             VkValidationFeaturesEXT            validation_features     = {.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT, .enabledValidationFeatureCount = 1, .pEnabledValidationFeatures = &synchronization_feature};
             if (validate)
@@ -2870,9 +2874,48 @@ TEST_F(GpuAllocatorTest, DynamicGizmoJoinedStrokesHaveNoOpaqueGapsOrTranslucentO
 }
 
 #include "DelayedReadbackGpuFixture.h"
+
+TEST_F(DelayedReadbackGpuFixture, AbandonedAcquireSignalIsConsumedBeforeSemaphoreReuse)
+{
+    using namespace ZEngine;
+    RRMUploadBatchTestHelper::InitializeGraphicsQueue(*Device, Memory.MainArena, Queue);
+    Rendering::Primitives::Semaphore acquired = {};
+    struct WaitOnExit
+    {
+        VkDevice Device;
+        ~WaitOnExit()
+        {
+            (void) vkDeviceWaitIdle(Device);
+        }
+    } wait_on_exit{Vulkan.Device};
+    ASSERT_EQ(acquired.Initialize(Vulkan.Device), VK_SUCCESS);
+    Hardwares::FrameContext frame           = {};
+    frame.Acquired                          = &acquired;
+    Swapchain.Device                        = Device.get();
+    Swapchain.SwapchainImageCount           = 1;
+    const VkSemaphoreSubmitInfo signal      = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = acquired.GetHandle(), .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    const VkSubmitInfo2         signal_work = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    ASSERT_EQ(vkQueueSubmit2(Queue, 1, &signal_work, VK_NULL_HANDLE), VK_SUCCESS);
+    ASSERT_TRUE(Swapchain.ApplyAcquireResult(frame, VK_SUCCESS, 0));
+    ASSERT_TRUE(Swapchain.HasAbandonedFrame());
+    ASSERT_EQ(Swapchain.PrepareAbandonedFrameRecovery(), VK_SUCCESS);
+    ASSERT_EQ(Swapchain.WaitForAbandonedWork(), VK_SUCCESS);
+    Swapchain.FinishAbandonedFrameRecovery();
+    EXPECT_FALSE(Swapchain.HasAbandonedFrame());
+    EXPECT_EQ(Swapchain.Recreation, Hardwares::RecreationState::Pending);
+
+    // A binary semaphore may be signalled again only after its previous signal
+    // has been consumed by the recovery submission.
+    ASSERT_EQ(vkQueueSubmit2(Queue, 1, &signal_work, VK_NULL_HANDLE), VK_SUCCESS);
+    const VkSemaphoreSubmitInfo wait      = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = acquired.GetHandle(), .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    const VkSubmitInfo2         wait_work = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait};
+    ASSERT_EQ(vkQueueSubmit2(Queue, 1, &wait_work, VK_NULL_HANDLE), VK_SUCCESS);
+    ASSERT_EQ(vkDeviceWaitIdle(Vulkan.Device), VK_SUCCESS);
+}
 #include "GizmoGraphFixture.h"
 #include "GridLabelGraphFixture.h"
 #include "MaterialAlphaGpuFixture.h"
+#include "TemporalResolveGpuFixture.h"
 
 TEST_F(GpuAllocatorTest, PassDescriptorBanksIsolateShaderUsersAndRetireGenerations)
 {

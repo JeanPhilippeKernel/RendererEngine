@@ -12,7 +12,9 @@ layout(std430, set = 2, binding = 14) readonly buffer ShadowSB
     mat4 LightViewProjection[4];
     vec4 Splits;
     uint Count;
-    uint Padding[3];
+    uint LightIndex;
+    float BlendFraction;
+    uint Padding;
 }
 Shadows;
 
@@ -131,29 +133,29 @@ vec3 pbr_point(GpuPointLight light, vec3 WorldPos, vec3 N, vec3 V, vec3 albedo, 
 float sample_shadow_map(uint cascade, vec2 uv)
 {
     if (cascade == 0u)
-        return texture(sampler2D(ShadowMap0, ShadowSampler), uv).r;
+        return textureLod(sampler2D(ShadowMap0, ShadowSampler), uv, 0.0).r;
     if (cascade == 1u)
-        return texture(sampler2D(ShadowMap1, ShadowSampler), uv).r;
+        return textureLod(sampler2D(ShadowMap1, ShadowSampler), uv, 0.0).r;
     if (cascade == 2u)
-        return texture(sampler2D(ShadowMap2, ShadowSampler), uv).r;
-    return texture(sampler2D(ShadowMap3, ShadowSampler), uv).r;
+        return textureLod(sampler2D(ShadowMap2, ShadowSampler), uv, 0.0).r;
+    return textureLod(sampler2D(ShadowMap3, ShadowSampler), uv, 0.0).r;
 }
 
-float directional_shadow(vec3 position, vec3 position_dx, vec3 position_dy, vec3 normal, vec3 light_direction)
+#include "cascade_blend.glsl"
+
+float cascade_shadow(uint cascade, vec3 position, vec3 position_dx, vec3 position_dy, vec3 normal, vec3 light_direction, out bool valid)
 {
-    if (Shadows.Count == 0u)
-        return 1.0;
-    const float depth   = -(Camera.View * vec4(position, 1.0)).z;
-    uint        cascade = 0u;
-    while (cascade < min(Shadows.Count, 4u) && depth > Shadows.Splits[cascade])
-        ++cascade;
-    if (cascade >= min(Shadows.Count, 4u) || depth < 0.0)
-        return 1.0;
+    valid = false;
     const vec4 clip      = Shadows.LightViewProjection[cascade] * vec4(position, 1.0);
+    if (abs(clip.w) < 1.0e-8)
+        return 1.0;
     const vec3 projected = clip.xyz / clip.w;
     const vec2 uv        = projected.xy * 0.5 + 0.5;
     if (projected.z <= 0.0 || projected.z >= 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
         return 1.0;
+    // All cascades currently use the same fixed CascadeResolution (2048).
+    // This normalized slope bias is shared; its world-space offset varies by cascade.
+    valid = true;
     const float bias           = max(0.0008 * (1.0 - max(dot(normal, normalize(-light_direction)), 0.0)), 0.0002);
     const vec2  texel          = 1.0 / vec2(textureSize(sampler2D(ShadowMap0, ShadowSampler), 0));
     // Compare each PCF tap against the receiver plane at that tap, rather
@@ -183,13 +185,45 @@ float directional_shadow(vec3 position, vec3 position_dx, vec3 position_dy, vec3
     return visibility / 9.0;
 }
 
+float directional_shadow(vec3 position, vec3 position_dx, vec3 position_dy, vec3 normal, vec3 light_direction)
+{
+    const uint count = min(Shadows.Count, 4u);
+    if (count == 0u)
+        return 1.0;
+    const float depth = -(Camera.View * vec4(position, 1.0)).z;
+    uint cascade = 0u;
+    while (cascade < count && depth > Shadows.Splits[cascade])
+        ++cascade;
+    if (cascade >= count || depth < 0.0)
+        return 1.0;
+    bool currentValid;
+    const float current = cascade_shadow(cascade, position, position_dx, position_dy, normal, light_direction, currentValid);
+    if (!currentValid)
+    {
+        if (cascade + 1u >= count)
+            return 1.0;
+        bool nextValid;
+        const float next = cascade_shadow(cascade + 1u, position, position_dx, position_dy, normal, light_direction, nextValid);
+        return nextValid ? next : 1.0;
+    }
+    const float previousSplit = cascade == 0u ? 0.0 : Shadows.Splits[cascade - 1u];
+    const float blend = cascade_blend_factor(previousSplit, Shadows.Splits[cascade], depth, Shadows.BlendFraction);
+    if (blend <= 0.0)
+        return current;
+    if (cascade + 1u >= count)
+        return mix(current, 1.0, blend);
+    bool nextValid;
+    const float next = cascade_shadow(cascade + 1u, position, position_dx, position_dy, normal, light_direction, nextValid);
+    return nextValid ? mix(current, next, blend) : current;
+}
+
 vec3 shadePbr(vec3 WorldPos, vec3 WorldPosDx, vec3 WorldPosDy, vec3 N, vec3 albedo, float roughness, float metallic, float ao, vec3 emissive)
 {
     vec3 V  = normalize(Camera.Position.xyz - WorldPos);
 
     vec3 Lo = vec3(0.0);
     for (uint i = 0; i < LightBuffer.DirectionalCount; ++i)
-        Lo += pbr_directional(LightBuffer.DirectionalLights[i], N, V, albedo, roughness, metallic) * (i == 0u ? directional_shadow(WorldPos, WorldPosDx, WorldPosDy, N, LightBuffer.DirectionalLights[i].Direction.xyz) : 1.0);
+        Lo += pbr_directional(LightBuffer.DirectionalLights[i], N, V, albedo, roughness, metallic) * (i == Shadows.LightIndex ? directional_shadow(WorldPos, WorldPosDx, WorldPosDy, N, LightBuffer.DirectionalLights[i].Direction.xyz) : 1.0);
     for (uint i = 0; i < LightBuffer.PointCount; ++i)
         Lo += pbr_point(LightBuffer.PointLights[i], WorldPos, N, V, albedo, roughness, metallic);
 

@@ -58,6 +58,37 @@ TEST(TemporalJitterTest, ProjectionShiftsByPixelsWithoutChangingDepthOrHomogeneo
     }
 }
 
+TEST(TemporalJitterTest, StationaryProjectionMotionMatchesTheDifferenceOfSubmittedJitters)
+{
+    constexpr uint32_t Width       = 1280;
+    constexpr uint32_t Height      = 720;
+    constexpr uint32_t Samples     = 8;
+    constexpr uint32_t WRow        = 3;
+    constexpr uint32_t ZColumn     = 2;
+    const Vec4f        point       = {1.f, 2.f, -4.f, 1.f};
+    auto               perspective = Identity<Mat4f>();
+    perspective(WRow, ZColumn)     = -1.f;
+    perspective(WRow, WRow)        = 0.f;
+    for (const auto& projection : {Identity<Mat4f>(), perspective})
+    {
+        for (uint32_t index = 0; index < Samples; ++index)
+        {
+            TemporalJitter current = {}, previous = {};
+            ASSERT_TRUE(TemporalJitterSample(index, Samples, &current));
+            ASSERT_TRUE(TemporalJitterSample((index + Samples - 1) % Samples, Samples, &previous));
+            Mat4f current_projection = {}, previous_projection = {};
+            ASSERT_TRUE(ApplyTemporalJitter(projection, Width, Height, current, &current_projection));
+            ASSERT_TRUE(ApplyTemporalJitter(projection, Width, Height, previous, &previous_projection));
+            const auto  current_clip  = current_projection * point;
+            const auto  previous_clip = previous_projection * point;
+            const float x             = (current_clip.x / current_clip.w - previous_clip.x / previous_clip.w) * 0.5f * Width;
+            const float y             = (current_clip.y / current_clip.w - previous_clip.y / previous_clip.w) * 0.5f * Height;
+            EXPECT_NEAR(x, current.X - previous.X, 1.e-4f);
+            EXPECT_NEAR(y, current.Y - previous.Y, 1.e-4f);
+        }
+    }
+}
+
 TEST(TemporalJitterTest, InvalidInputsPreserveTheDestination)
 {
     auto       destination = Identity<Mat4f>();

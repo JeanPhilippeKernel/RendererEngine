@@ -750,6 +750,30 @@ TEST_F(AssetRegistryTest, ImportPublicationReportsAConsumerFailureAfterCommit)
     EXPECT_EQ(snapshot.Record.State, AssetState::Loaded);
 }
 
+TEST_F(AssetRegistryTest, ConditionalStateRollbackDoesNotOverwriteANewerRecord)
+{
+    const auto   id                      = MakeUUID();
+    MetaFileData meta                    = {};
+    meta.AssetUUID                       = id;
+    constexpr Managers::AssetHandle Slot = 0x10000007u;
+    ASSERT_TRUE(m_registry.RegisterLoaded(id, Managers::AssetType::TEXTURE, P("/asset.png"), meta, Slot).IsOk());
+    AssetRecordSnapshot loaded = {};
+    ASSERT_TRUE(m_registry.TryReadRecord(id, &loaded));
+    ASSERT_TRUE(m_registry.TrySetStateIfUnchanged(loaded, AssetState::Stale));
+    auto stale         = loaded;
+    stale.Record.State = AssetState::Stale;
+    ASSERT_TRUE(m_registry.TrySetStateIfUnchanged(stale, AssetState::Loaded));
+    ASSERT_TRUE(m_registry.TrySetStateIfUnchanged(loaded, AssetState::Stale));
+    constexpr uint64_t ChangedHash = 42;
+    meta.SourceHash                = ChangedHash;
+    ASSERT_TRUE(m_registry.UpdateMeta(id, meta, AssetState::Stale));
+    EXPECT_FALSE(m_registry.TrySetStateIfUnchanged(stale, AssetState::Loaded));
+    AssetRecordSnapshot changed = {};
+    ASSERT_TRUE(m_registry.TryReadRecord(id, &changed));
+    EXPECT_EQ(changed.Record.State, AssetState::Stale);
+    EXPECT_EQ(changed.Record.Meta.SourceHash, meta.SourceHash);
+}
+
 TEST_F(AssetRegistryTest, ImportShutdownCancelsQueuedCallbacksEvenWhenDispatchIsPaused)
 {
     VFSMemoryBackend backend = {};

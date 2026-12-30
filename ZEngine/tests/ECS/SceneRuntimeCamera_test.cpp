@@ -13,6 +13,32 @@ using ZEngine::ECS::Components::UUIDComponent;
 
 namespace ZEngine::ECS
 {
+    struct EntityRegistryTestAccess
+    {
+        static void SetGeneration(EntityRegistry& registry, uint32_t index, uint32_t generation)
+        {
+            registry.m_slots[index].Generation = generation;
+        }
+    };
+
+    TEST(SceneRuntimeCameraIdentityTest, ExhaustedEntityGenerationNeverWrapsToZero)
+    {
+        Core::Memory::MemoryManager memory = {};
+        memory.Initialize(ZMega(4), {});
+        EntityRegistry registry = {};
+        registry.Initialize(&memory.MainArena);
+        const auto     first = registry.Create();
+        const EntityID last  = {first.Index, std::numeric_limits<uint32_t>::max() - 1};
+        EntityRegistryTestAccess::SetGeneration(registry, last.Index, last.Generation);
+        ASSERT_TRUE(registry.IsAlive(last));
+        registry.Destroy(last);
+        const auto next = registry.Create();
+        EXPECT_NE(next.Index, last.Index);
+        EXPECT_NE(next.Generation, 0u);
+        EXPECT_TRUE(registry.IsAlive(next));
+        EXPECT_FALSE(registry.IsAlive(last));
+        memory.Shutdown();
+    }
     class SceneRuntimeCameraTest : public testing::Test
     {
     protected:
@@ -56,6 +82,7 @@ namespace ZEngine::ECS
         World.SynchronizeHierarchy();
         EXPECT_FALSE(Capture());
         ASSERT_TRUE(Capture(Second));
+        EXPECT_GT(Frame.TemporalCameraId, 1u);
         EXPECT_FLOAT_EQ(Frame.Position.x, 1.f);
         EXPECT_FLOAT_EQ(Frame.Position.y, 2.f);
         EXPECT_FLOAT_EQ(Frame.Position.z, 3.f);
@@ -66,6 +93,7 @@ namespace ZEngine::ECS
         EXPECT_FLOAT_EQ(Frame.Projection(1, 1) / Frame.Projection(0, 0), -1600.f / 900.f);
         World.GetComponent<CameraComponent>(second)->IsMain = false;
         ASSERT_TRUE(Capture());
+        EXPECT_GT(Frame.TemporalCameraId, 1u);
         EXPECT_FLOAT_EQ(Frame.Position.x, 0.f);
         World.GetComponent<CameraComponent>(first)->IsMain = false;
         EXPECT_FALSE(Capture());

@@ -15,10 +15,21 @@ format, asset migration, CLI, or game packager is introduced by this design.
 
 Project cooks may also produce manifest v2. It retains the v1 fields and adds
 the required `renderer_settings` object from `Settings/Renderer.json`; old v1
-packages remain readable and use default renderer settings. The v2 reader
-rejects missing, malformed, unsupported or extra renderer fields. Renderer
-settings change the published manifest but do not change encoded scene or asset
-objects. This project data is distinct from the v1 cook recipe `settings` field.
+packages remain readable and use default renderer settings. During pre-stable
+development the v2 renderer object was extended with optional `fxaa.quality`
+and `taa` controls. The `fxaa` object and its individual controls may be
+omitted and default to edge threshold 0.125, minimum edge
+threshold 0.03125, and medium quality. When TAA controls are absent, current
+readers use history weight 0.9, jitter scale 1, eight jitter samples,
+sharpness 0, a cut distance of 100 near-plane lengths, and a 45-degree cut
+rotation. Writers omit the extended fields from cooked manifests when they
+retain their defaults, preserving compatibility with the original strict v2
+schema. Non-default extended fields are emitted and older strict runtimes can
+reject those manifests; use a compatible runtime or recook with default settings.
+Required fields, malformed values and unknown or duplicate fields are still
+rejected. Renderer settings change the published
+manifest but do not change encoded scene or asset objects. This project data is
+distinct from the v1 cook recipe `settings` field.
 The matching structural schema is [manifest v2](scene-cooker-manifest-v2.schema.json).
 
 The machine-readable shape is [manifest-v1.schema.json](scene-cooker-manifest-v1.schema.json).

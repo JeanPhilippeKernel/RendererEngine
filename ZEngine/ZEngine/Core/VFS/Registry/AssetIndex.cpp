@@ -339,6 +339,19 @@ namespace ZEngine::Core::VFS
         return true;
     }
 
+    bool AssetIndex::TrySetStateIfUnchanged(const AssetRecordSnapshot& expected, AssetState new_state)
+    {
+        std::unique_lock lock(m_mutex);
+        const auto*      handle = m_by_uuid.find(expected.Record.UUID);
+        auto*            record = handle ? m_handles.Access(*handle) : nullptr;
+        if (!MatchesAssetRecordSnapshot(handle, record, expected))
+        {
+            return false;
+        }
+        record->State = new_state;
+        return true;
+    }
+
     bool AssetIndex::Remove(Helpers::Handle<AssetRecord> handle)
     {
         std::unique_lock lock(m_mutex);

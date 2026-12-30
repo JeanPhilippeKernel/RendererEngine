@@ -353,8 +353,8 @@ namespace ZEngine::Cook::Tests
                 return SetupFailure("mounts", mounted_input.Failed() ? mounted_input.Error() : mounted_output.Error());
             }
             Rendering::RendererSettings renderer      = {};
-            const auto                  renderer_read = Rendering::LoadRendererSettings(source_files, &renderer);
-            if (renderer_read.Failed() && renderer_read.Error() != VFS::VFSError::NotFound)
+            const auto                  renderer_read = Rendering::LoadRendererSettingsOrDefaults(source_files, &renderer);
+            if (renderer_read.Failed())
             {
                 return SetupFailure("project renderer settings", renderer_read.Error());
             }
@@ -436,7 +436,7 @@ namespace ZEngine::Cook::Tests
                 CookFrozenInputSource  source(owner);
                 const SceneCookRequest request = {
                     {inputs.Scenes.data(), inputs.SceneCount},
-                    Path("/output"), CookTarget::DesktopVulkanLE64, run == 2, &renderer
+                    Path("/output"), CookTarget::DesktopVulkanLE64, run == 2, false, &renderer
                 };
                 const SceneCookContext context = {&source, &output_files, &output_files, Path("/scratch"), &schemas, nullptr, &adapters, &allocator, limits};
                 SceneCookResult        result  = {};
@@ -496,7 +496,7 @@ namespace ZEngine::Cook::Tests
                 CookFrozenInputSource  source(owner);
                 const SceneCookRequest request = {
                     {inputs.Scenes.data(), inputs.SceneCount},
-                    Path("/output"), CookTarget::DesktopVulkanLE64, true, &renderer
+                    Path("/output"), CookTarget::DesktopVulkanLE64, true, false, &renderer
                 };
                 const SceneCookContext context = {&source, &output_files, &output_files, Path("/scratch"), &schemas, nullptr, &adapters, &allocator, bounded};
                 SceneCookResult        result  = first;

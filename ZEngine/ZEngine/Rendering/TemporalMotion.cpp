@@ -81,13 +81,6 @@ namespace ZEngine::Rendering
                 Core::Containers::HeapSortState<uint32_t> state = {};
                 Core::Containers::HeapSort(order, state, [&](uint32_t left, uint32_t right) { return Before(instances[left], instances[right]); });
             }
-            for (size_t index = 1; index < instances.size(); ++index)
-            {
-                if (SameIdentity(instances[order[index - 1]], instances[order[index]]))
-                {
-                    return false;
-                }
-            }
             return true;
         }
     } // namespace
@@ -106,17 +99,20 @@ namespace ZEngine::Rendering
             return false;
         }
         size_t old_index = 0;
-        for (uint32_t index : current_order)
+        for (size_t position = 0; position < current_order.size(); ++position)
         {
-            const auto& instance = current[index];
+            const uint32_t index             = current_order[position];
+            const auto&    instance          = current[index];
+            const bool     ambiguous_current = (position > 0 && SameIdentity(instance, current[current_order[position - 1]])) || (position + 1 < current_order.size() && SameIdentity(instance, current[current_order[position + 1]]));
             while (old_index < old_count && Before(previous[previous_order[old_index]], instance))
             {
                 ++old_index;
             }
-            const auto* match          = old_index < old_count ? &previous[previous_order[old_index]] : nullptr;
-            const bool  reusable       = match && SameIdentity(instance, *match) && instance.GeometryVersion && instance.GeometryVersion == match->GeometryVersion;
-            previous_transforms[index] = reusable ? match->Transform : instance.Transform;
-            valid[index]               = reusable ? 1u : 0u;
+            const auto* match              = old_index < old_count ? &previous[previous_order[old_index]] : nullptr;
+            const bool  ambiguous_previous = match && old_index + 1 < old_count && SameIdentity(*match, previous[previous_order[old_index + 1]]);
+            const bool  reusable           = !ambiguous_current && !ambiguous_previous && match && SameIdentity(instance, *match) && instance.GeometryVersion && instance.GeometryVersion == match->GeometryVersion;
+            previous_transforms[index]     = reusable ? match->Transform : instance.Transform;
+            valid[index]                   = reusable ? 1u : 0u;
         }
         return true;
     }

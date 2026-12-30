@@ -24,6 +24,12 @@ def pixel(image, x, y):
     return tuple(data[offset:offset + 3])
 
 
+def supports_camera_cut_probe(engine, timeout):
+    help_output = subprocess.run([str(engine), "--help"], check=True, timeout=timeout,
+                                 capture_output=True, text=True)
+    return "--cookedCameraCutProbe" in help_output.stdout
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cooker", required=True, type=Path)
@@ -31,12 +37,17 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--require-validation", action="store_true")
+    parser.add_argument("--require-camera-cut-probe", action="store_true",
+                        help="fail if the runtime was built without the camera-cut probe")
     args = parser.parse_args()
     cooker = args.cooker.resolve(strict=True)
     engine = args.obelisk.resolve(strict=True)
     output = args.output.resolve(strict=True)
     if args.timeout <= 0 or not output.is_dir() or any(output.iterdir()):
         parser.error("--output must be an existing empty directory and --timeout positive")
+    has_camera_cut_probe = supports_camera_cut_probe(engine, args.timeout)
+    if args.require_camera_cut_probe and not has_camera_cut_probe:
+        parser.error("Obelisk lacks --cookedCameraCutProbe; build with ZENGINE_ENABLE_CAMERA_CUT_PROBE=ON")
 
     baseline = output / "baseline"
     baseline.mkdir()
@@ -156,20 +167,23 @@ def main():
         return steady_log, accepted, reused
 
     _, baseline_accepted, baseline_reused = steady_run("steady-baseline", False)
-    cut_log, cut_accepted, cut_reused = steady_run("camera-cut", True)
-    phases = re.findall(r"\[CameraCutProbe\] offset=(true|false) submitted_frames=(\d+) "
-                        r"accepted_frames=(\d+) history_frames=(\d+)", cut_log)
-    if len(phases) != 2 or [phase[0] for phase in phases] != ["true", "false"]:
-        raise ValueError(f"camera-cut probe did not complete both transitions: {phases}")
-    if (cut_accepted - cut_reused) < (baseline_accepted - baseline_reused) + 2:
-        raise ValueError("camera cuts did not cause two additional history rejections")
-    if int(phases[1][3]) - int(phases[0][3]) < 3 or cut_reused - int(phases[1][3]) < 3:
-        raise ValueError("temporal history did not recover after both camera cuts")
+    camera_cut = {"skipped": "Obelisk was built without the camera-cut probe"}
+    if has_camera_cut_probe:
+        cut_log, cut_accepted, cut_reused = steady_run("camera-cut", True)
+        phases = re.findall(r"\[CameraCutProbe\] offset=(true|false) submitted_frames=(\d+) "
+                            r"accepted_frames=(\d+) history_frames=(\d+)", cut_log)
+        if len(phases) != 2 or [phase[0] for phase in phases] != ["true", "false"]:
+            raise ValueError(f"camera-cut probe did not complete both transitions: {phases}")
+        if (cut_accepted - cut_reused) < (baseline_accepted - baseline_reused) + 2:
+            raise ValueError("camera cuts did not cause two additional history rejections")
+        if int(phases[1][3]) - int(phases[0][3]) < 3 or cut_reused - int(phases[1][3]) < 3:
+            raise ValueError("temporal history did not recover after both camera cuts")
+        camera_cut = {"accepted": cut_accepted, "reused": cut_reused, "phases": phases}
     print(json.dumps({"opaque_intermediate_pixels": {"none": none_edges, "taa": taa_edges},
                       "transparent_interior": {"none": transparent_color, "taa": taa_color},
                       "accepted_frames": int(match[1]), "history_frames": int(match[2]),
                       "steady_baseline": {"accepted": baseline_accepted, "reused": baseline_reused},
-                      "camera_cut": {"accepted": cut_accepted, "reused": cut_reused, "phases": phases},
+                      "camera_cut": camera_cut,
                       "source_vs_cooked": comparison}, indent=2))
 
 

@@ -29,6 +29,7 @@ namespace ZEngine::Rendering::Renderers
         Reactive,
         TemporalColor,
         TemporalDepth,
+        OverlayDepth,
         Count
     };
 
@@ -65,6 +66,10 @@ namespace ZEngine::Rendering::Renderers
         {
             case SceneRenderTarget::Depth:
                 declaration.Name = RendererResourceName::FrameDepthRenderTargetName;
+                spec.Format      = Specifications::ImageFormat::DEPTH_STENCIL_FROM_DEVICE;
+                break;
+            case SceneRenderTarget::OverlayDepth:
+                declaration.Name = RendererResourceName::FrameOverlayDepthName;
                 spec.Format      = Specifications::ImageFormat::DEPTH_STENCIL_FROM_DEVICE;
                 break;
             case SceneRenderTarget::AlbedoAO:

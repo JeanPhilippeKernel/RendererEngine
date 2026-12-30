@@ -286,7 +286,7 @@ namespace ZEngine::Tests
         EXPECT_TRUE(Root.Overlaps(child).Value());
         Root.Reset();
         EXPECT_EQ(Context.Unmount(RootPath("/assets")).Error(), VFS::VFSError::AlreadyExists);
-        EXPECT_EQ(Context.Mount(&Disk, RootPath("/assets/output/desktop-vulkan-le64"), 1).Error(), VFS::VFSError::AlreadyExists);
+        EXPECT_EQ(Context.Mount(&Disk, RootPath("/assets/output/desktop-vulkan-le64"), 1).Error(), VFS::VFSError::Busy);
         ASSERT_TRUE(VFS::WriteFileAtomically(child, Relative("manifest.json"), OldContent).Succeeded());
         ExpectBytes(child, Relative("manifest.json"), OldContent);
         child.Reset();
@@ -462,9 +462,11 @@ namespace ZEngine::Tests
     TEST_F(VFSDiskRootLeaseTest, ActivePinsRejectOverlappingMountMutationsButAllowUnrelatedMounts)
     {
         EXPECT_EQ(Context.Unmount(RootPath("/assets")).Error(), VFS::VFSError::AlreadyExists);
-        EXPECT_EQ(Context.Mount(&Disk, RootPath("/assets/output/child"), 10).Error(), VFS::VFSError::AlreadyExists);
-        EXPECT_EQ(Context.Mount(&Disk, VFS::VFSPath::Root(), 0).Error(), VFS::VFSError::AlreadyExists);
+        EXPECT_EQ(Context.Mount(&Disk, RootPath("/assets/output"), 10).Error(), VFS::VFSError::Busy);
+        EXPECT_EQ(Context.Mount(&Disk, RootPath("/assets/output/child"), 10).Error(), VFS::VFSError::Busy);
+        EXPECT_EQ(Context.Mount(&Disk, VFS::VFSPath::Root(), 0).Error(), VFS::VFSError::Busy);
         ASSERT_TRUE(Context.Mount(&Disk, RootPath("/unrelated"), 10).Succeeded());
+        EXPECT_EQ(Context.Mount(&Disk, RootPath("/unrelated"), 10).Error(), VFS::VFSError::AlreadyExists);
         ASSERT_TRUE(Context.Unmount(RootPath("/unrelated")).Succeeded());
         Root.Reset();
         EXPECT_TRUE(Context.Unmount(RootPath("/assets")).Succeeded());

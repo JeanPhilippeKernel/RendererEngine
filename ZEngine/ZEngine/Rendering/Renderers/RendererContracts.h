@@ -8,6 +8,7 @@ namespace ZEngine::Rendering::Renderers
     struct RendererResourceName
     {
         inline static constexpr const char*                                  FrameDepthRenderTargetName         = "g_frame_depth_render_target";
+        inline static constexpr const char*                                  FrameOverlayDepthName              = "FrameOverlayDepth";
         inline static constexpr const char*                                  FrameSharedRenderTargetName        = "g_frame_shared_render_target";
         inline static constexpr const char*                                  FrameHdrColorRenderTargetName      = "g_frame_hdr_color_render_target";
         /// Distinct HDR destination: composition never samples its attachment.
@@ -38,6 +39,7 @@ namespace ZEngine::Rendering::Renderers
         inline constexpr const char* Material            = "MaterialStorageBuffer";
         inline constexpr const char* Light               = "LightStorageBuffer";
         inline constexpr const char* CullingInput        = "FrustumCullingInputBuffer";
+        inline constexpr const char* ShadowIndirect      = "ShadowIndirectBuffer";
         inline constexpr const char* CulledIndirect      = "FrustumCulledIndirectBuffer";
         inline constexpr const char* SelectionTokenState = "SelectionTokenStateBuffer";
         inline constexpr const char* GlobalVertex        = "GlobalVertexStorageBuffer";

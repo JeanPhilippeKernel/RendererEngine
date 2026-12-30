@@ -3,6 +3,7 @@
 #include <Tetragrama/Editor.h>
 #include <Tetragrama/Panels/SettingsPanel.h>
 #include <ZEngine/Applications/AppRenderPipeline.h>
+#include <ZEngine/Applications/TemporalRenderState.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
 #include <ZEngine/Core/VFS/VFSContext.h>
 #include <ZEngine/Core/VFS/VFSMemoryBackend.h>
@@ -28,6 +29,48 @@
 using namespace ZEngine::UI;
 using ZEngine::Helpers::secure_strlen;
 
+struct TemporalFailureTestAccess
+{
+    static bool Ensure(ZEngine::Applications::AppRenderPipeline& pipeline, uint32_t instances = 0)
+    {
+        return pipeline.EnsureTemporalRenderState(instances);
+    }
+    static void SetRetry(ZEngine::Applications::AppRenderPipeline& pipeline, uint32_t frames)
+    {
+        pipeline.m_temporal_retry_frames = frames;
+        pipeline.m_temporal_state_failed.value.store(true);
+    }
+    static void SetStatus(ZEngine::Applications::AppRenderPipeline& pipeline, ZEngine::Applications::AppRenderPipeline::TemporalStatus status)
+    {
+        pipeline.m_temporal_status.value.store(status);
+    }
+    static uint64_t Prepare(ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        ZEngine::Rendering::Cameras::CameraFrameData camera = {};
+        ZEngine::Rendering::TemporalViewFrame        frame  = {};
+        return pipeline.m_temporal_state->Prepare(1, 1, 640, 480, camera, {}, &frame, {}) ? frame.Temporal.Ticket : 0;
+    }
+    static bool Cancel(ZEngine::Applications::AppRenderPipeline& pipeline, uint64_t ticket)
+    {
+        return pipeline.m_temporal_state->Cancel(ticket);
+    }
+    static uint32_t Retry(const ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        return pipeline.m_temporal_retry_frames;
+    }
+    static bool UsesEmbeddedStorage(const ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        return pipeline.m_temporal_state == &pipeline.m_temporal_storage;
+    }
+    static void Shutdown(ZEngine::Applications::AppRenderPipeline& pipeline)
+    {
+        if (pipeline.m_temporal_state)
+        {
+            pipeline.m_temporal_state->Shutdown();
+        }
+    }
+};
+
 namespace Tetragrama::Panels
 {
     struct SettingsPanelTestAccess
@@ -52,9 +95,52 @@ namespace Tetragrama::Panels
         {
             return component.m_sky_sections[index];
         }
+        static void OpenShadows(SettingsPanel& panel)
+        {
+            panel.m_shadows_section = true;
+        }
+        static void SetJitterSlider(SettingsPanel& panel, float value)
+        {
+            panel.m_renderer_jitter_slider = value;
+        }
+        static void SetDraftJitter(SettingsPanel& panel, uint32_t value)
+        {
+            panel.m_renderer_draft.Taa.JitterSamples = value;
+        }
+        static void SetDraftMethod(SettingsPanel& panel, ZEngine::Rendering::AntiAliasing method)
+        {
+            panel.m_renderer_draft.AntiAliasingMode = method;
+        }
+        static void SetRendererDraft(SettingsPanel& panel, const ZEngine::Rendering::RendererSettings& draft)
+        {
+            panel.m_renderer_draft       = draft;
+            panel.m_renderer_initialized = true;
+            panel.m_renderer_dirty       = true;
+        }
+        static uint32_t DraftJitter(const SettingsPanel& panel)
+        {
+            return panel.m_renderer_draft.Taa.JitterSamples;
+        }
+        static float JitterSlider(const SettingsPanel& panel)
+        {
+            return panel.m_renderer_jitter_slider;
+        }
+        static bool RendererDirty(const SettingsPanel& panel)
+        {
+            return panel.m_renderer_dirty;
+        }
+        static bool RendererPreviewActive(const Tetragrama::Editor& editor)
+        {
+            return editor.m_renderer_preview_active;
+        }
         static void BindRendererProject(Tetragrama::Editor& editor, ZEngine::Core::VFS::IVFSContext* project)
         {
-            editor.m_renderer_settings_project = project;
+            (void) editor.BindRendererSettingsProject(project);
+        }
+        static void SetSceneCloseGuard(Tetragrama::Editor& editor, bool publishing, bool opening)
+        {
+            editor.m_publishing_scene      = publishing;
+            editor.m_processing_scene_open = opening;
         }
     };
 } // namespace Tetragrama::Panels
@@ -699,12 +785,126 @@ TEST_F(ZUISettingsTest, RendererUsesCollapsibleSectionsAndDisablesChangesWithout
     Frame();
     EXPECT_NE(Find("##settings_rows_Anti-Aliasing"), nullptr);
     EXPECT_NE(Find("##settings_rows_FXAA"), nullptr);
+    EXPECT_NE(Find("##settings_rows_TAA"), nullptr);
+    ASSERT_NE(Find("##taa_history"), nullptr);
+    EXPECT_TRUE(Find("##taa_history")->Flags & ZUI_Disabled);
     ASSERT_NE(Find("##renderer_edge"), nullptr);
     EXPECT_TRUE(Find("##renderer_edge")->Flags & ZUI_Disabled);
+    ASSERT_NE(Find("##renderer_edge_row_label"), nullptr);
+    ASSERT_NE(Find("##renderer_min_edge_row_label"), nullptr);
+    ASSERT_NE(Find("##taa_history_row_label"), nullptr);
+    ASSERT_NE(Find("##taa_scale_row_label"), nullptr);
+    ASSERT_NE(Find("##taa_sharpness_row_label"), nullptr);
+    ASSERT_NE(Find("##taa_samples_row_label"), nullptr);
+    EXPECT_NE(Find("##renderer_edge_row_label")->Key, Find("##taa_history_row_label")->Key);
     ASSERT_NE(Find("Apply##renderer_apply"), nullptr);
     EXPECT_TRUE(Find("Apply##renderer_apply")->Flags & ZUI_Disabled);
     Toggle("##ch_FXAA", true);
     EXPECT_EQ(Find("##settings_rows_FXAA"), nullptr);
+}
+
+TEST_F(ZUISettingsTest, ReportsUnavailableTemporalHistory)
+{
+    auto                                  pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    auto                                  device      = std::make_unique<ZEngine::Hardwares::VulkanDevice>();
+    ZEngine::Core::Memory::ArenaAllocator empty_arena = {};
+    device->Arena                                     = &empty_arena;
+    pipeline->Device                                  = device.get();
+    editor->RenderPipeline                            = pipeline.get();
+    Access::Open(settings, RendererPage);
+    Frame();
+    Access::SetDraftMethod(settings, ZEngine::Rendering::AntiAliasing::Taa);
+    EXPECT_TRUE(pipeline->TemporalAntiAliasingAvailable());
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline));
+    EXPECT_FALSE(pipeline->TemporalAntiAliasingAvailable());
+    device->Arena = &memory.MainArena;
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline));
+    Frame();
+    EXPECT_NE(Text().find("TAA is unavailable: history allocation failed."), std::string::npos);
+    for (uint32_t i = 1; i < ZEngine::Applications::AppRenderPipeline::TemporalRetryFrames; ++i)
+    {
+        EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline));
+    }
+    EXPECT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline));
+    EXPECT_TRUE(pipeline->TemporalAntiAliasingAvailable());
+    Frame();
+    EXPECT_EQ(Text().find("TAA is unavailable"), std::string::npos);
+    TemporalFailureTestAccess::Shutdown(*pipeline);
+    editor->RenderPipeline = nullptr;
+}
+
+TEST_F(ZUISettingsTest, ReportsSpecificTemporalFailureReasons)
+{
+    using Status           = ZEngine::Applications::AppRenderPipeline::TemporalStatus;
+    auto pipeline          = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    editor->RenderPipeline = pipeline.get();
+    Access::Open(settings, RendererPage);
+    Frame();
+    Access::SetDraftMethod(settings, ZEngine::Rendering::AntiAliasing::Taa);
+    for (const auto& [status, message] : {
+         std::pair{         Status::InstanceLimit,    "scene exceeds the instance limit"},
+         std::pair{ Status::ProjectionUnsupported,    "camera projection is unsupported"},
+         std::pair{Status::FramePreparationFailed,     "camera or scene data is invalid"},
+         std::pair{  Status::GpuPreparationFailed, "GPU resources could not be prepared"}
+    })
+    {
+        TemporalFailureTestAccess::SetStatus(*pipeline, status);
+        Frame();
+        EXPECT_NE(Text().find(message), std::string::npos);
+        if (status == Status::InstanceLimit)
+            EXPECT_EQ(Text().find("engine will retry"), std::string::npos);
+    }
+    editor->RenderPipeline = nullptr;
+}
+
+TEST_F(ZUISettingsTest, TemporalBackoffDoesNotBlockExistingCapacity)
+{
+    auto pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    auto device      = std::make_unique<ZEngine::Hardwares::VulkanDevice>();
+    device->Arena    = &memory.MainArena;
+    pipeline->Device = device.get();
+    ASSERT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline, 64));
+    TemporalFailureTestAccess::SetRetry(*pipeline, 2);
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline, 128));
+    EXPECT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline, 32));
+    EXPECT_TRUE(pipeline->TemporalAntiAliasingAvailable());
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline, 128));
+    EXPECT_FALSE(pipeline->TemporalAntiAliasingAvailable());
+    EXPECT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline, 128));
+    TemporalFailureTestAccess::Shutdown(*pipeline);
+}
+
+TEST_F(ZUISettingsTest, PendingTemporalTicketDoesNotArmAllocationBackoff)
+{
+    auto pipeline    = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    auto device      = std::make_unique<ZEngine::Hardwares::VulkanDevice>();
+    device->Arena    = &memory.MainArena;
+    pipeline->Device = device.get();
+    ASSERT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline, 64));
+    EXPECT_TRUE(TemporalFailureTestAccess::UsesEmbeddedStorage(*pipeline));
+    const uint64_t ticket = TemporalFailureTestAccess::Prepare(*pipeline);
+    ASSERT_NE(ticket, 0u);
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline, 64));
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline, 128));
+    EXPECT_TRUE(pipeline->TemporalAntiAliasingAvailable());
+    EXPECT_EQ(TemporalFailureTestAccess::Retry(*pipeline), 0u);
+    ASSERT_TRUE(TemporalFailureTestAccess::Cancel(*pipeline, ticket));
+    EXPECT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline, 64));
+    TemporalFailureTestAccess::Shutdown(*pipeline);
+}
+
+TEST_F(ZUISettingsTest, ExcessTemporalInstancesReportUnavailableAndRecover)
+{
+    auto pipeline              = std::make_unique<ZEngine::Applications::AppRenderPipeline>();
+    auto device                = std::make_unique<ZEngine::Hardwares::VulkanDevice>();
+    device->Arena              = &memory.MainArena;
+    pipeline->Device           = device.get();
+    constexpr uint32_t TooMany = ZEngine::Rendering::Scenes::SceneFrameData::MaxInstances + 1;
+    EXPECT_FALSE(TemporalFailureTestAccess::Ensure(*pipeline, TooMany));
+    EXPECT_FALSE(pipeline->TemporalAntiAliasingAvailable());
+    EXPECT_TRUE(TemporalFailureTestAccess::Ensure(*pipeline));
+    EXPECT_TRUE(pipeline->TemporalAntiAliasingAvailable());
+    TemporalFailureTestAccess::Shutdown(*pipeline);
 }
 
 TEST_F(ZUISettingsTest, ApplyingRendererChangesPersistsThemAndUpdatesTheEditor)
@@ -730,6 +930,15 @@ TEST_F(ZUISettingsTest, ApplyingRendererChangesPersistsThemAndUpdatesTheEditor)
     Toggle("FXAA");
     EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
     EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    ctx.EnterPressed = false;
+    Frame();
+    Toggle("##combo_btn_##fxaa_quality");
+    ctx.EnterPressed = false;
+    Frame();
+    ASSERT_NE(Find("High"), nullptr);
+    Toggle("High");
+    EXPECT_EQ(editor->EffectiveRendererSettings().Fxaa.Quality, Rendering::FxaaQuality::High);
+    EXPECT_EQ(editor->ProjectRendererSettings().Fxaa.Quality, Rendering::FxaaQuality::Medium);
     Rendering::RendererSettings unsaved = {};
     EXPECT_EQ(Rendering::LoadRendererSettings(project, &unsaved).Error(), VFS::VFSError::NotFound);
     ctx.EnterPressed = false;
@@ -740,6 +949,13 @@ TEST_F(ZUISettingsTest, ApplyingRendererChangesPersistsThemAndUpdatesTheEditor)
     Frame();
     ctx.ArrowRightPressed = false;
     EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    ctx.FocusKey         = Key("##taa_history");
+    ctx.KeyboardFocus    = true;
+    ctx.ArrowLeftPressed = true;
+    Frame();
+    ctx.ArrowLeftPressed = false;
+    EXPECT_LT(editor->EffectiveRendererSettings().Taa.HistoryWeight, Rendering::TaaSettings{}.HistoryWeight);
+    EXPECT_FLOAT_EQ(editor->ProjectRendererSettings().Taa.HistoryWeight, Rendering::TaaSettings{}.HistoryWeight);
     Toggle("Apply##renderer_apply");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (editor->RendererSettingsOperationState() == Tetragrama::Editor::RendererSettingsOperation::Saving && std::chrono::steady_clock::now() < deadline)
@@ -753,7 +969,126 @@ TEST_F(ZUISettingsTest, ApplyingRendererChangesPersistsThemAndUpdatesTheEditor)
     Rendering::RendererSettings saved = {};
     ASSERT_TRUE(Rendering::LoadRendererSettings(project, &saved).Succeeded());
     EXPECT_EQ(saved.AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    EXPECT_EQ(saved.Fxaa.Quality, Rendering::FxaaQuality::High);
     EXPECT_FLOAT_EQ(saved.Fxaa.EdgeThreshold, editor->ProjectRendererSettings().Fxaa.EdgeThreshold);
+    EXPECT_FLOAT_EQ(saved.Taa.HistoryWeight, editor->ProjectRendererSettings().Taa.HistoryWeight);
+    EXPECT_LT(saved.Taa.HistoryWeight, Rendering::TaaSettings{}.HistoryWeight);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, ShadowControlsPreviewAndSaveProjectSettings)
+{
+    namespace VFS                 = ZEngine::Core::VFS;
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Access::Open(settings, RendererPage);
+    Access::OpenShadows(settings);
+    Frame();
+    ASSERT_NE(Find("##shadow_distance"), nullptr);
+    ASSERT_NE(Find("##shadow_caster"), nullptr);
+    ctx.FocusKey          = Key("##shadow_distance");
+    ctx.KeyboardFocus     = true;
+    ctx.ArrowRightPressed = true;
+    Frame();
+    ctx.ArrowRightPressed = false;
+    EXPECT_TRUE(Access::RendererDirty(settings));
+    EXPECT_TRUE(Access::RendererPreviewActive(*editor));
+    EXPECT_GT(editor->EffectiveRendererSettings().Shadows.Distance, ZEngine::Rendering::ShadowSettings{}.Distance);
+    const auto preview = editor->EffectiveRendererSettings();
+    ASSERT_TRUE(editor->SetProjectRendererSettings(preview));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (editor->RendererSettingsOperationState() == Tetragrama::Editor::RendererSettingsOperation::Saving && std::chrono::steady_clock::now() < deadline)
+    {
+        editor->PollRendererSettingsOperation();
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saved);
+    ZEngine::Rendering::RendererSettings saved = {};
+    ASSERT_TRUE(ZEngine::Rendering::LoadRendererSettings(project, &saved).Succeeded());
+    EXPECT_EQ(saved.Shadows, preview.Shadows);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, JitterSliderPreviewsOnlyWhenTheRoundedSequenceChanges)
+{
+    namespace VFS                 = ZEngine::Core::VFS;
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Access::Open(settings, RendererPage);
+    Frame();
+    Frame();
+    constexpr float FractionalSliderValue = 7.6f;
+    Access::SetJitterSlider(settings, FractionalSliderValue);
+    ctx.ActiveKey         = Key("##taa_samples");
+    ctx.MouseDown[0]      = true;
+    ctx.FocusKey          = Key("##taa_samples");
+    ctx.KeyboardFocus     = true;
+    ctx.ArrowRightPressed = true;
+    Frame();
+    EXPECT_FALSE(Access::RendererDirty(settings));
+    EXPECT_FALSE(Access::RendererPreviewActive(*editor));
+    // This row is below the test host's visible area, so focus is retired at
+    // the end of each frame. Restore it for the second simulated key press.
+    ctx.FocusKey          = Key("##taa_samples");
+    ctx.KeyboardFocus     = true;
+    ctx.ArrowRightPressed = true;
+    Frame();
+    ctx.ArrowRightPressed = false;
+    EXPECT_TRUE(Access::RendererDirty(settings));
+    EXPECT_TRUE(Access::RendererPreviewActive(*editor));
+    EXPECT_EQ(editor->EffectiveRendererSettings().Taa.JitterSamples, 9u);
+    ctx.MouseDown[0] = false;
+    ctx.ActiveKey    = 0;
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, JitterSliderResynchronizesAndShowsTheRoundedValue)
+{
+    namespace VFS                 = ZEngine::Core::VFS;
+    VFS::VFSMemoryBackend backend = {};
+    ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    Access::Open(settings, RendererPage);
+    Frame();
+    Frame();
+    constexpr uint32_t ReloadedSequence = 16;
+    Access::SetDraftJitter(settings, ReloadedSequence);
+    Frame();
+    EXPECT_EQ(Access::DraftJitter(settings), ReloadedSequence);
+    EXPECT_FLOAT_EQ(Access::JitterSlider(settings), static_cast<float>(ReloadedSequence));
+    EXPECT_FALSE(Access::RendererDirty(settings));
+    EXPECT_FALSE(Access::RendererPreviewActive(*editor));
+    constexpr uint32_t RoundedSequence = 9;
+    constexpr float    HalfwayValue    = 8.5f;
+    Access::SetDraftJitter(settings, RoundedSequence);
+    Access::SetJitterSlider(settings, HalfwayValue);
+    ctx.ActiveKey    = Key("##taa_samples");
+    ctx.MouseDown[0] = true;
+    Frame();
+    auto* row = Find("##taa_samples_row");
+    ASSERT_NE(row, nullptr);
+    EXPECT_NE(Text(row).find("9"), std::string::npos);
+    EXPECT_EQ(Access::DraftJitter(settings), RoundedSequence);
+    EXPECT_FALSE(Access::RendererDirty(settings));
+    ctx.MouseDown[0] = false;
+    ctx.ActiveKey    = 0;
+    Frame();
+    EXPECT_FLOAT_EQ(Access::JitterSlider(settings), static_cast<float>(RoundedSequence));
+    EXPECT_FALSE(Access::RendererDirty(settings));
     Access::BindRendererProject(*editor, nullptr);
     project.Shutdown();
 }
@@ -836,9 +1171,23 @@ TEST_F(ZUISettingsTest, RendererSaveFinishesAfterThePanelCloses)
     draft.AntiAliasingMode            = Rendering::AntiAliasing::Fxaa;
     ASSERT_TRUE(editor->PreviewRendererSettings(draft));
     ASSERT_TRUE(editor->SetProjectRendererSettings(draft));
+    Access::SetRendererDraft(settings, draft);
+    Access::Close(settings);
+    settings.DiscardRendererDraft();
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    EXPECT_TRUE(Access::RendererDirty(settings));
     EXPECT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saving);
+    const auto settings_path = VFS::VFSPath::Parse("/Settings");
+    ASSERT_TRUE(settings_path.Succeeded());
+    const auto exists = project.Exists(settings_path.Value());
+    ASSERT_TRUE(exists.Succeeded());
+    EXPECT_FALSE(exists.Value());
     editor->DiscardRendererSettingsPreview();
     EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    // The save owns its rooted publication authority and remains safe if the
+    // editor releases the project VFS before the queued worker runs.
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
     gate.Release.store(true, std::memory_order_release);
     while (editor->RendererSettingsOperationState() == Tetragrama::Editor::RendererSettingsOperation::Saving && std::chrono::steady_clock::now() < deadline)
     {
@@ -846,14 +1195,16 @@ TEST_F(ZUISettingsTest, RendererSaveFinishesAfterThePanelCloses)
         std::this_thread::yield();
     }
     ASSERT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Saved);
+    VFS::VFSContext reopened = {};
+    reopened.Initialize(&memory.MainArena);
+    ASSERT_TRUE(reopened.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
     Rendering::RendererSettings saved = {};
-    ASSERT_TRUE(Rendering::LoadRendererSettings(project, &saved).Succeeded());
+    ASSERT_TRUE(Rendering::LoadRendererSettings(reopened, &saved).Succeeded());
     EXPECT_EQ(saved.AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
-    Access::BindRendererProject(*editor, nullptr);
-    project.Shutdown();
+    reopened.Shutdown();
 }
 
-TEST_F(ZUISettingsTest, RendererSaveRefusalPreservesThePreviewAndSavedSettings)
+TEST_F(ZUISettingsTest, ClosingAfterFailedRendererSaveDiscardsDraftAndFailure)
 {
     namespace VFS       = ZEngine::Core::VFS;
     namespace Rendering = ZEngine::Rendering;
@@ -876,12 +1227,73 @@ TEST_F(ZUISettingsTest, RendererSaveRefusalPreservesThePreviewAndSavedSettings)
     draft.AntiAliasingMode            = Rendering::AntiAliasing::Fxaa;
     ASSERT_TRUE(editor->PreviewRendererSettings(draft));
     ASSERT_TRUE(editor->SetProjectRendererSettings(draft));
+    Access::SetRendererDraft(settings, draft);
+    Access::Open(settings, 1); // The save fails while a different page is shown.
     editor->PollRendererSettingsOperation();
     EXPECT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Failed);
-    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::Fxaa);
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    Access::Close(settings);
+    settings.DiscardRendererDraft();
+    EXPECT_FALSE(Access::RendererDirty(settings));
+    EXPECT_EQ(editor->RendererSettingsOperationState(), Tetragrama::Editor::RendererSettingsOperation::Idle);
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
     EXPECT_EQ(editor->ProjectRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
     Rendering::RendererSettings saved = {};
     EXPECT_EQ(Rendering::LoadRendererSettings(project, &saved).Error(), VFS::VFSError::NotFound);
+    Access::Open(settings, RendererPage);
+    Frame();
+    EXPECT_EQ(Text().find("Renderer settings were not saved."), std::string::npos);
+    EXPECT_FALSE(Access::RendererDirty(settings));
+    EXPECT_EQ(editor->EffectiveRendererSettings().AntiAliasingMode, Rendering::AntiAliasing::None);
+    Access::BindRendererProject(*editor, nullptr);
+    project.Shutdown();
+}
+
+TEST_F(ZUISettingsTest, EarlyClosingReleasesTheEditorsSettingsMountPin)
+{
+    namespace VFS = ZEngine::Core::VFS;
+    for (bool publishing : {false, true})
+    {
+        VFS::VFSMemoryBackend backend = {};
+        ASSERT_TRUE(backend.InitializeOwned(ZMega(4), 128).Succeeded());
+        VFS::VFSContext project = {};
+        project.Initialize(&memory.MainArena);
+        ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+        Access::BindRendererProject(*editor, &project);
+        ASSERT_TRUE(editor->CanEditProjectRendererSettings());
+        EXPECT_EQ(project.Unmount(VFS::VFSPath::Root()).Error(), VFS::VFSError::AlreadyExists);
+        Access::SetSceneCloseGuard(*editor, publishing, !publishing);
+        editor->OnClosing();
+        EXPECT_FALSE(editor->CanEditProjectRendererSettings());
+        EXPECT_TRUE(project.Unmount(VFS::VFSPath::Root()).Succeeded());
+        Access::SetSceneCloseGuard(*editor, false, false);
+        project.Shutdown();
+    }
+}
+
+TEST_F(ZUISettingsTest, ReadOnlyProjectDisablesRendererPreviewAndSaving)
+{
+    namespace VFS                                = ZEngine::Core::VFS;
+    ZEngine::Tests::TemporaryDirectory directory = {};
+    std::error_code                    error     = {};
+    ASSERT_TRUE(directory.Create("zengine_renderer_readonly", error));
+    const auto          native  = directory.Path().generic_u8string();
+    VFS::VFSDiskBackend backend = {};
+    backend.Initialize(reinterpret_cast<cstring>(native.c_str()), VFS::VFSBackendCaps::Read, &memory.MainArena);
+    VFS::VFSContext project = {};
+    project.Initialize(&memory.MainArena);
+    ASSERT_TRUE(project.Mount(&backend, VFS::VFSPath::Root(), 0).Succeeded());
+    Access::BindRendererProject(*editor, &project);
+    EXPECT_FALSE(editor->CanEditProjectRendererSettings());
+    auto draft             = editor->ProjectRendererSettings();
+    draft.AntiAliasingMode = ZEngine::Rendering::AntiAliasing::Taa;
+    EXPECT_FALSE(editor->PreviewRendererSettings(draft));
+    EXPECT_FALSE(editor->SetProjectRendererSettings(draft));
+    Access::Open(settings, RendererPage);
+    Frame();
+    ASSERT_NE(Find("##taa_history"), nullptr);
+    EXPECT_TRUE(Find("##taa_history")->Flags & ZUI_Disabled);
+    EXPECT_NE(Text().find("Renderer settings are unavailable for this project."), std::string::npos);
     Access::BindRendererProject(*editor, nullptr);
     project.Shutdown();
 }

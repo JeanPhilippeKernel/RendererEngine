@@ -240,7 +240,7 @@ namespace ZEngine::Hardwares
         void                              BindGraphicsPipeline(VkPipeline pipeline, VkPipelineLayout layout);
         void                              BindGraphicsDescriptorSets(uint32_t count, const VkDescriptorSet* sets);
         void                              BindPipeline(Rendering::Renderers::Pipelines::IPipeline* const pipeline);
-        void                              DrawIndirect(VkBuffer buffer, uint32_t offset, uint32_t draw_count, uint32_t stride = sizeof(VkDrawIndirectCommand));
+        void                              DrawIndirect(VkBuffer buffer, VkDeviceSize offset, uint32_t draw_count, uint32_t stride = sizeof(VkDrawIndirectCommand));
         void                              DrawIndexedIndirect(VkBuffer buffer, uint32_t offset, uint32_t count);
         void                              Dispatch(uint32_t group_count_x, uint32_t group_count_y = 1, uint32_t group_count_z = 1);
         void                              DrawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance);
@@ -557,6 +557,7 @@ namespace ZEngine::Hardwares
         bool                      m_auxiliary_queue_in_use[AuxiliaryQueueCount] = {};
 
         friend struct CommandBuffer;
+        friend struct DeviceSwapchainTestAccess;
         friend struct ::RRMUploadBatchTestHelper;
         friend class Rendering::RenderResourceManager;
 

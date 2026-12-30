@@ -1,0 +1,6 @@
+#pragma once
+namespace ZEngine::Tests
+{
+    inline constexpr char TemporalResolveVertex[] = R"TEMPORAL(@TEMPORAL_RESOLVE_VERTEX_SOURCE@)TEMPORAL";
+    inline constexpr char TemporalResolveFragment[] = R"TEMPORAL(@TEMPORAL_RESOLVE_FRAGMENT_SOURCE@)TEMPORAL";
+}

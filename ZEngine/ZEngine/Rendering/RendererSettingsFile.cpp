@@ -7,6 +7,13 @@ namespace ZEngine::Rendering
     using namespace Core;
     using namespace Core::VFS;
 
+    namespace
+    {
+        constexpr size_t SerializedSettingsCapacity = 2048;
+        constexpr size_t MaxSettingsBytes           = 4096;
+        static_assert(SerializedSettingsCapacity <= MaxSettingsBytes);
+    } // namespace
+
     VFSResult<void> LoadRendererSettings(IVFSContext& project, RendererSettings* output)
     {
         if (!output)
@@ -23,11 +30,10 @@ namespace ZEngine::Rendering
         {
             return VFSResult<void>::Fail(opened.Error());
         }
-        auto*                                             file             = opened.Value();
-        constexpr size_t                                  MaxSettingsBytes = 4096;
-        Containers::FixedArray<uint8_t, MaxSettingsBytes> bytes            = {};
-        const auto                                        size             = file->Size();
-        VFSResult<size_t>                                 read             = VFSResult<size_t>::Fail(VFSError::SizeLimitExceeded);
+        auto*                                             file  = opened.Value();
+        Containers::FixedArray<uint8_t, MaxSettingsBytes> bytes = {};
+        const auto                                        size  = file->Size();
+        VFSResult<size_t>                                 read  = VFSResult<size_t>::Fail(VFSError::SizeLimitExceeded);
         if (size.Succeeded() && size.Value() <= bytes.size())
         {
             read = file->ReadAll({bytes.data(), static_cast<size_t>(size.Value())});
@@ -52,11 +58,26 @@ namespace ZEngine::Rendering
         return VFSResult<void>::Ok();
     }
 
+    VFSResult<void> LoadRendererSettingsOrDefaults(IVFSContext& project, RendererSettings* output)
+    {
+        if (!output)
+        {
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
+        }
+        RendererSettings loaded = {};
+        const auto       result = LoadRendererSettings(project, &loaded);
+        if (result.Failed() && result.Error() != VFSError::NotFound)
+        {
+            return result;
+        }
+        *output = loaded;
+        return VFSResult<void>::Ok();
+    }
+
     VFSResult<void> SaveRendererSettings(IVFSContext& project, const RendererSettings& settings)
     {
-        constexpr size_t                                         SerializedSettingsCapacity = 512;
-        Containers::FixedArray<char, SerializedSettingsCapacity> bytes                      = {};
-        size_t                                                   size                       = 0;
+        Containers::FixedArray<char, SerializedSettingsCapacity> bytes = {};
+        size_t                                                   size  = 0;
         if (!SerializeRendererSettings(settings, {bytes.data(), bytes.size()}, &size))
         {
             return VFSResult<void>::Fail(VFSError::Corrupted);
@@ -77,10 +98,9 @@ namespace ZEngine::Rendering
 
     VFSResult<void> SaveRendererSettings(VFSPublicationRootLease& settings_root, const RendererSettings& settings)
     {
-        constexpr size_t                                         SerializedSettingsCapacity = 512;
-        Containers::FixedArray<char, SerializedSettingsCapacity> bytes                      = {};
-        size_t                                                   size                       = 0;
-        const auto                                               path                       = VFSRelativePath::Parse("Renderer.json");
+        Containers::FixedArray<char, SerializedSettingsCapacity> bytes = {};
+        size_t                                                   size  = 0;
+        const auto                                               path  = VFSRelativePath::Parse("Renderer.json");
         if (path.Failed() || !SerializeRendererSettings(settings, {bytes.data(), bytes.size()}, &size))
         {
             return VFSResult<void>::Fail(VFSError::Corrupted);

@@ -853,7 +853,7 @@ namespace Tetragrama
 
     void Editor::CloseEngineSettings()
     {
-        if (!m_panel_manager)
+        if (m_closing || !m_panel_manager)
         {
             return;
         }
@@ -1517,15 +1517,8 @@ namespace Tetragrama
             manager.ResetLayout();
             return;
         }
-        // Settings can be built by a floating host. Do not move or close that
-        // host while its panel manager is still traversing the current frame.
-        ZEngine::Core::MainThreadScheduler::Post(this, [](void* context) {
-            auto* editor = static_cast<Editor*>(context);
-            if (!editor->m_closing && editor->m_panel_manager)
-            {
-                editor->ResetDockWorkspace(editor->m_panel_manager->Manager);
-            }
-        });
+        // Run on the next update, after all panel traversal has finished.
+        m_reset_workspace_pending = true;
     }
 
     void Editor::ResetDockWorkspace(ZEngine::UI::ZUIPanelManager& manager)
@@ -1665,7 +1658,11 @@ namespace Tetragrama
         }
         auto&    frame    = *static_cast<ObjectPickFrame*>(context);
         uint32_t expected = static_cast<uint32_t>(ObjectPickPhase::Submitted);
-        (void) frame.Phase.value.compare_exchange_strong(expected, static_cast<uint32_t>(ObjectPickPhase::Free), std::memory_order_acq_rel, std::memory_order_acquire);
+        if (!frame.Phase.value.compare_exchange_strong(expected, static_cast<uint32_t>(ObjectPickPhase::Free), std::memory_order_acq_rel, std::memory_order_acquire))
+        {
+            expected = static_cast<uint32_t>(ObjectPickPhase::Recording);
+            (void) frame.Phase.value.compare_exchange_strong(expected, static_cast<uint32_t>(ObjectPickPhase::Free), std::memory_order_acq_rel, std::memory_order_acquire);
+        }
     }
 
     void Editor::UpdateCameraRevision(const ZEngine::Rendering::Cameras::CameraFrameData& camera)
@@ -2166,6 +2163,11 @@ namespace Tetragrama
         return m_loaded_scene && m_loaded_scene->HasCookedRendererSettings() ? m_loaded_scene->CookedRendererSettings() : m_renderer_preview_active ? m_renderer_preview : m_renderer_settings;
     }
 
+    bool Editor::RendererSettingsFromCookedScene() const
+    {
+        return m_loaded_scene && m_loaded_scene->HasCookedRendererSettings();
+    }
+
     void Editor::OnInitialized()
     {
         auto* engine = ZEngine::Engine::GetContext();
@@ -2174,7 +2176,10 @@ namespace Tetragrama
             const auto loaded = ZEngine::Rendering::LoadRendererSettings(*engine->VFS, &m_renderer_settings);
             if (loaded.Succeeded() || loaded.Error() == ZEngine::Core::VFS::VFSError::NotFound)
             {
-                m_renderer_settings_project = engine->VFS;
+                if (!BindRendererSettingsProject(engine->VFS))
+                {
+                    ZENGINE_CORE_WARN("[Editor] Could not prepare project renderer settings for saving")
+                }
             }
             else
             {
@@ -2618,6 +2623,7 @@ namespace Tetragrama
         }
         frame->ShowGrid         = Session.GizmoSettings().ShowGrid;
         frame->RendererSettings = EffectiveRendererSettings();
+        frame->SceneViewMode    = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
         frame->GridLabelFont    = CaptureGridLabelFont();
         frame->RenderOverlay    = EnableRenderOverlay;
         frame->FramebufferW     = CurrentWindow ? CurrentWindow->GetWidth() : 0;
@@ -2667,6 +2673,7 @@ namespace Tetragrama
             return false;
         }
         frame.RendererSettings = EffectiveRendererSettings();
+        frame.SceneViewMode    = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
         return m_play_capture.ReserveRuntimeFrameSlot(frame);
     }
 
@@ -2807,6 +2814,10 @@ namespace Tetragrama
 
     void Editor::OnUpdate(float dt)
     {
+        if (std::exchange(m_reset_workspace_pending, false) && !m_closing && m_panel_manager)
+        {
+            ResetDockWorkspace(m_panel_manager->Manager);
+        }
         PollRendererSettingsOperation();
         if (m_panel_manager && !m_panel_manager->settings.Visible)
         {
@@ -3720,13 +3731,15 @@ namespace Tetragrama
 
     void Editor::OnClosing()
     {
+        // A queued save retains its own pin; the editor must release its copy
+        // even when recursive scene retirement defers the rest of shutdown.
+        (void) BindRendererSettingsProject(nullptr);
         // Legacy retirement callbacks cannot recursively tear down the newly
         // published owner. The normal host close runs after this transition.
         if (m_publishing_scene || m_processing_scene_open)
         {
             return;
         }
-        m_renderer_settings_project = nullptr;
         DiscardRendererSettingsPreview();
         if (m_cooked_startup)
         {

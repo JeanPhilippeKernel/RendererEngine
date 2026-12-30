@@ -8,6 +8,27 @@
 
 using namespace ZEngine::Applications;
 
+TEST(RenderFrameRequestGuardTest, CancelsBegunPicksUnlessOwnershipWasTransferred)
+{
+    uint32_t                object_cancellations = 0, hover_cancellations = 0;
+    RenderObjectPickRequest object = {}, hover = {};
+    object.Context   = &object_cancellations;
+    hover.Context    = &hover_cancellations;
+    object.Cancelled = hover.Cancelled = [](void* context) { ++*static_cast<uint32_t*>(context); };
+    {
+        RenderFrameRequestGuard guard(object, true, hover, true, nullptr, 0);
+    }
+    EXPECT_EQ(object_cancellations, 1u);
+    EXPECT_EQ(hover_cancellations, 1u);
+    {
+        RenderFrameRequestGuard guard(object, true, hover, true, nullptr, 0);
+        guard.ObjectSubmitted();
+        guard.HoverSubmitted();
+    }
+    EXPECT_EQ(object_cancellations, 1u);
+    EXPECT_EQ(hover_cancellations, 1u);
+}
+
 TEST(PreparedSceneViewTest, RejectsAChangedCameraOrDrawable)
 {
     ZEngine::Rendering::Scenes::SceneInitialView prepared = {};

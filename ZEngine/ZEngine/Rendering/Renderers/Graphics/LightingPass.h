@@ -4,11 +4,16 @@
 #include <ZEngine/Rendering/Renderers/RenderGraph.h>
 #include <ZEngine/Rendering/SceneViewMode.h>
 #include <ZEngine/Rendering/Scenes/RenderScene.h>
+#include <ZEngine/Rendering/Shadows/CascadeShadowData.h>
 
 namespace ZEngine::Rendering::Renderers
 {
     struct LightingPass : public IRenderGraphCallbackPass
     {
+        void SetShadowData(const Shadows::CascadeShadowData* data) noexcept
+        {
+            m_shadow_data = data;
+        }
         void SetViewMode(SceneViewMode mode)
         {
             m_view_mode = mode;
@@ -27,8 +32,10 @@ namespace ZEngine::Rendering::Renderers
         }
 
     protected:
-        EnvironmentLightingResources m_environment_lighting = {};
-        Rendering::Scenes::SkyConfig m_sky_config           = {};
-        SceneViewMode                m_view_mode            = SceneViewMode::Lit;
+        [[nodiscard]] cstring             ShadowInput(uint32_t index) const noexcept;
+        const Shadows::CascadeShadowData* m_shadow_data          = nullptr;
+        EnvironmentLightingResources      m_environment_lighting = {};
+        Rendering::Scenes::SkyConfig      m_sky_config           = {};
+        SceneViewMode                     m_view_mode            = SceneViewMode::Lit;
     };
 } // namespace ZEngine::Rendering::Renderers

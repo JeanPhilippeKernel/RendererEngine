@@ -407,7 +407,25 @@ namespace Tetragrama
                     auto* panel = std::find_if(main.Panels.begin(), main.Panels.begin() + main.PanelCount, [](const auto& candidate) { return !candidate.Hidden && candidate.TabCount < candidate.Tabs.size(); });
                     if (panel == main.Panels.begin() + main.PanelCount)
                     {
-                        return false;
+                        panel = std::find_if(main.Panels.begin(), main.Panels.begin() + main.PanelCount, [](const auto& candidate) { return candidate.TabCount < candidate.Tabs.size(); });
+                    }
+                    if (panel == main.Panels.begin() + main.PanelCount)
+                    {
+                        if (main.PanelCount >= main.Panels.size())
+                        {
+                            return false;
+                        }
+                        // Hidden panels have no tree node, preserving every
+                        // existing split while keeping the new view reopenable.
+                        uint64_t dock = key;
+                        while (!dock || std::any_of(main.Panels.begin(), main.Panels.begin() + main.PanelCount, [dock](const auto& candidate) { return candidate.Dock == dock; }) || std::any_of(main.Nodes.begin(), main.Nodes.begin() + main.NodeCount, [dock](const auto& candidate) { return candidate.Dock == dock; }))
+                        {
+                            ++dock;
+                        }
+                        panel         = &main.Panels[main.PanelCount++];
+                        *panel        = {};
+                        panel->Dock   = dock;
+                        panel->Hidden = true;
                     }
                     panel->Tabs[panel->TabCount++] = {key, false};
                     assigned_hosts[i]              = 0;

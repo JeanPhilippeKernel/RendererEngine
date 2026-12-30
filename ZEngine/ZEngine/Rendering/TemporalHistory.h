@@ -24,6 +24,7 @@ namespace ZEngine::Rendering
         uint32_t           OutputHeight                             = 0;
         uint32_t           JitterSamples                            = 0;
         TemporalMethod     Method                                   = TemporalMethod::Taa;
+        float              JitterScale                              = 1.f;
 
         [[nodiscard]] bool operator==(const TemporalViewKey&) const = default;
     };

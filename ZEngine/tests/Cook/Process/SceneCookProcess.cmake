@@ -260,7 +260,12 @@ foreach(root_kind IN LISTS root_kinds)
     if(NOT smoke_result EQUAL 0 OR NOT smoke_log MATCHES "ZE_COOK_PROJECT_SMOKE_VERIFIED" OR NOT smoke_log MATCHES "recaptured-no-op: scenes=1 assets=4 objects=5")
         message(FATAL_ERROR "Offline project smoke failed (${smoke_result}); retained at ${run_root}\n${smoke_log}\n${smoke_error}")
     endif()
-    check_manifest("${smoke_output}")
+    # The project smoke supplies explicit defaults and therefore publishes v2;
+    # retain the reviewed v1 bytes for the legacy direct-cooker fixtures.
+    string(REPLACE "\"manifest_version\":1,\"recipe_revision\":1,"
+        "\"manifest_version\":2,\"recipe_revision\":1,\"renderer_settings\":{\"anti_aliasing\":{\"fxaa\":{\"edge_threshold\":1.25000000e-1,\"minimum_edge_threshold\":3.12500000e-2},\"method\":\"none\"},\"version\":1},"
+        smoke_golden "${golden_manifest}")
+    check_manifest("${smoke_output}" "${smoke_golden}")
     check_inputs("${smoke_project}")
     file(READ "${smoke_project}/project.json" smoke_config_after)
     if(NOT smoke_config_after STREQUAL smoke_config)
@@ -276,7 +281,7 @@ foreach(root_kind IN LISTS root_kinds)
             message(FATAL_ERROR "Unsafe smoke destination was not refused: ${refused}\n${refused_log}\n${refused_error}")
         endif()
     endforeach()
-    check_manifest("${smoke_output}")
+    check_manifest("${smoke_output}" "${smoke_golden}")
     file(GLOB forbidden_entries "${smoke_project}/forbidden/*")
     if(forbidden_entries)
         message(FATAL_ERROR "Refused smoke destination contains unexpected files")
@@ -426,6 +431,30 @@ foreach(root_kind IN LISTS root_kinds)
         run_child(read-changed "${interrupted_package}")
         run_child("${reader}" "${interrupted}/preserved-output/desktop-vulkan-le64")
     endforeach()
+
+    if(root_kind STREQUAL "plain")
+        # A project predating Renderer.json must still cook with explicit defaults.
+        set(legacy_project "${run_root}/legacy-project")
+        set(legacy_workspace "${run_root}/legacy-workspace")
+        run_child(write-camera "${legacy_project}")
+        file(MAKE_DIRECTORY "${legacy_workspace}")
+        file(WRITE "${legacy_project}/project.json"
+            "{\"projectName\":\"LegacySettings\",\"workingSpace\":\".\",\"sceneDir\":\"scenes\",\"assetDirs\":{\"meshDir\":\"assets\"},\"sceneList\":[{\"name\":\"scène_東京.scene\",\"isDefault\":true}]}")
+        if(EXISTS "${legacy_project}/Settings/Renderer.json")
+            message(FATAL_ERROR "Legacy project unexpectedly has renderer settings")
+        endif()
+        execute_process(COMMAND "${HELPER}" smoke-offline "${legacy_project}/project.json" "${legacy_workspace}" 805306368
+            RESULT_VARIABLE legacy_result OUTPUT_VARIABLE legacy_output ERROR_VARIABLE legacy_errors TIMEOUT 60)
+        if(NOT "${legacy_result}" STREQUAL "0" OR NOT legacy_output MATCHES "ZE_COOK_PROJECT_SMOKE_VERIFIED")
+            message(FATAL_ERROR "Legacy project cook failed (${legacy_result})\n${legacy_output}\n${legacy_errors}")
+        endif()
+        file(READ "${legacy_workspace}/output/desktop-vulkan-le64/manifest.json" legacy_manifest)
+        string(JSON legacy_version GET "${legacy_manifest}" manifest_version)
+        string(JSON legacy_aa GET "${legacy_manifest}" renderer_settings anti_aliasing method)
+        if(NOT legacy_version EQUAL 2 OR NOT legacy_aa STREQUAL "none")
+            message(FATAL_ERROR "Legacy project cook did not publish default renderer settings")
+        endif()
+    endif()
 
     message(STATUS "Cook independent-process package/golden/invalidation/snapshot/interruption checks passed (${root_kind})")
     # Only directories created by this invocation, never a shared/pre-existing root.

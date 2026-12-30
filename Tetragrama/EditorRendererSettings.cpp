@@ -13,12 +13,12 @@ namespace Tetragrama
         using namespace ZEngine::Core::VFS;
         using ZEngine::Rendering::RendererSettings;
 
-        // The coroutine frame owns the root and values until the worker resumes it.
+        // The coroutine frame owns the directory anchor and values until the worker resumes it.
         // It never borrows the editor, panel, or live VFS context.
         struct SaveAwaiter
         {
             ZENGINE_COROUTINE_NAMESPACE::coroutine_handle<> Continuation = {};
-            VFSPublicationRootLease                         Root         = {};
+            ZEngine::Helpers::Ref<VFSPublicationDirectory>  Directory    = {};
             VFSError                                        Error        = VFSError::Cancelled;
             RendererSettings                                Settings     = {};
 
@@ -31,8 +31,15 @@ namespace Tetragrama
                 Continuation = continuation;
                 return ZEngine::Helpers::ThreadPoolHelper::Submit(this, [](void* context) {
                     auto* work  = static_cast<SaveAwaiter*>(context);
-                    work->Error = ZEngine::Rendering::SaveRendererSettings(work->Root, work->Settings).Error();
-                    work->Root.Reset();
+                    work->Error = work->Directory
+                                      ->WithRoot(
+                                          [](void* context, VFSPublicationRootLease& root) {
+                                              const auto* settings = static_cast<const RendererSettings*>(context);
+                                              return ZEngine::Rendering::SaveRendererSettings(root, *settings);
+                                          },
+                                          &work->Settings)
+                                      .Error();
+                    work->Directory.reset();
                     const auto continuation = work->Continuation;
                     continuation.resume();
                 });
@@ -43,9 +50,9 @@ namespace Tetragrama
             }
         };
 
-        std::future<VFSError> SaveAsync(VFSPublicationRootLease root, RendererSettings settings)
+        std::future<VFSError> SaveAsync(ZEngine::Helpers::Ref<VFSPublicationDirectory> directory, RendererSettings settings)
         {
-            co_return co_await SaveAwaiter{.Root = std::move(root), .Settings = settings};
+            co_return co_await SaveAwaiter{.Directory = std::move(directory), .Settings = settings};
         }
 
         // Revert uses the already committed in-memory copy and needs no disk I/O.
@@ -55,9 +62,21 @@ namespace Tetragrama
         }
     } // namespace
 
+    bool Editor::BindRendererSettingsProject(IVFSContext* project)
+    {
+        m_renderer_settings_project = project;
+        m_renderer_settings_directory.reset();
+        if (!project)
+        {
+            return true;
+        }
+        const auto directory = VFSPath::Parse("/Settings");
+        return directory.Succeeded() && project->PreparePublicationDirectory(directory.Value(), &m_renderer_settings_directory).Succeeded();
+    }
+
     bool Editor::PreviewRendererSettings(const RendererSettings& settings)
     {
-        if (!m_renderer_settings_project || !Session.OnOwnerThread() || !ZEngine::Rendering::ValidRendererSettings(settings) || m_renderer_operation == RendererSettingsOperation::Saving || m_renderer_operation == RendererSettingsOperation::Reverting)
+        if (!CanEditProjectRendererSettings() || !Session.OnOwnerThread() || !ZEngine::Rendering::ValidRendererSettings(settings) || m_renderer_operation == RendererSettingsOperation::Saving || m_renderer_operation == RendererSettingsOperation::Reverting)
         {
             return false;
         }
@@ -73,34 +92,23 @@ namespace Tetragrama
 
     bool Editor::SetProjectRendererSettings(const RendererSettings& settings)
     {
-        if (!m_renderer_settings_project || !Session.OnOwnerThread() || !ZEngine::Rendering::ValidRendererSettings(settings) || m_renderer_operation == RendererSettingsOperation::Saving || m_renderer_operation == RendererSettingsOperation::Reverting)
+        if (!CanEditProjectRendererSettings() || !Session.OnOwnerThread() || !ZEngine::Rendering::ValidRendererSettings(settings) || m_renderer_operation == RendererSettingsOperation::Saving || m_renderer_operation == RendererSettingsOperation::Reverting)
         {
             return false;
         }
-        const auto directory = VFSPath::Parse("/Settings");
-        if (directory.Failed())
-        {
-            return false;
-        }
-        const auto created = m_renderer_settings_project->CreateDir(directory.Value());
-        if (created.Failed() && created.Error() != VFSError::AlreadyExists)
-        {
-            return false;
-        }
-        VFSPublicationRootLease root = {};
-        if (m_renderer_settings_project->AcquirePublicationRoot(directory.Value(), &root).Failed())
+        if (!m_renderer_settings_directory)
         {
             return false;
         }
         m_renderer_operation_value  = settings;
-        m_renderer_operation_future = SaveAsync(std::move(root), settings);
+        m_renderer_operation_future = SaveAsync(m_renderer_settings_directory, settings);
         m_renderer_operation        = RendererSettingsOperation::Saving;
         return true;
     }
 
     bool Editor::RevertRendererSettings()
     {
-        if (!m_renderer_settings_project || !Session.OnOwnerThread() || m_renderer_operation == RendererSettingsOperation::Saving || m_renderer_operation == RendererSettingsOperation::Reverting)
+        if (!CanEditProjectRendererSettings() || !Session.OnOwnerThread() || m_renderer_operation == RendererSettingsOperation::Saving || m_renderer_operation == RendererSettingsOperation::Reverting)
         {
             return false;
         }
@@ -128,7 +136,10 @@ namespace Tetragrama
         }
         if (error != VFSError::OK)
         {
-            m_renderer_operation = RendererSettingsOperation::Failed;
+            // Keep the draft for retry, but do not leave an unsaved preview
+            // active after a failed save.
+            m_renderer_preview_active = false;
+            m_renderer_operation      = RendererSettingsOperation::Failed;
             return;
         }
         if (operation == RendererSettingsOperation::Saving)

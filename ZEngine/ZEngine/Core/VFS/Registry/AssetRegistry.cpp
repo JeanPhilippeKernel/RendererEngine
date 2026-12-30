@@ -625,6 +625,34 @@ namespace ZEngine::Core::VFS
         return WatchRecoveryGeneration() == generation;
     }
 
+    bool AssetRegistry::TrySetStateIfUnchanged(const AssetRecordSnapshot& expected, AssetState new_state)
+    {
+        Mutation   mutation(*this);
+        const bool loaded_to_stale = expected.Record.State == AssetState::Loaded && new_state == AssetState::Stale;
+        const bool stale_to_loaded = expected.Record.State == AssetState::Stale && new_state == AssetState::Loaded;
+        if (!mutation || DenyLookup() || !expected.Record.HasLoadedSlot || (!loaded_to_stale && !stale_to_loaded) || !m_index.TrySetStateIfUnchanged(expected, new_state))
+        {
+            return false;
+        }
+        if (new_state == AssetState::Loaded)
+        {
+            NotifyLoaded(expected.Record.UUID, expected.Record.SlotHandle);
+        }
+        else if (new_state == AssetState::Stale)
+        {
+            if (m_reload_cb)
+            {
+                m_reload_cb(m_reload_cb_ctx, std::span<const uuids::uuid>(&expected.Record.UUID, 1));
+            }
+            if (m_stale_cb)
+            {
+                m_stale_cb(m_stale_cb_ctx, expected.Record.UUID);
+            }
+            NotifyStaleListeners(expected.Record.UUID);
+        }
+        return true;
+    }
+
     void AssetRegistry::NotifyLoaded(const uuids::uuid& uuid, Managers::AssetHandle handle)
     {
         if (m_reload_cb)

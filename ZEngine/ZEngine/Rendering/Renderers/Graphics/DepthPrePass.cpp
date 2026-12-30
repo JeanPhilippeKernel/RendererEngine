@@ -11,6 +11,10 @@ namespace ZEngine::Rendering::Renderers
 {
     bool DepthPrePass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
+        if (!m_enabled)
+        {
+            return false;
+        }
         const uint32_t w = frame_context.RenderWidth != 0 ? frame_context.RenderWidth : device->SwapchainPtr->SwapchainImageWidth;
         const uint32_t h = frame_context.RenderHeight != 0 ? frame_context.RenderHeight : device->SwapchainPtr->SwapchainImageHeight;
         res_builder->ReadBuffer(RendererBufferName::GlobalVertex, "VertexSB");
@@ -20,7 +24,7 @@ namespace ZEngine::Rendering::Renderers
         res_builder->ReadBuffer(RendererBufferName::Material, "MatSB");
         res_builder->ReadBindless();
         res_builder->ReadIndirectBuffer(RendererBufferName::CulledIndirect);
-        const auto target = DescribeSceneTarget(SceneRenderTarget::Depth, w, h);
+        const auto target = DescribeSceneTarget(m_overlay ? SceneRenderTarget::OverlayDepth : SceneRenderTarget::Depth, w, h);
         res_builder->WriteDepthAttachment(target.Name, target.Spec);
         return true;
     }
@@ -83,7 +87,7 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->BindPipeline(gp->Pipeline);
-        command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1u);
+        command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, m_overlay ? &scene->OverlayCameraHeapOffset : &scene->CameraHeapOffset, 1u);
         if (scene->OpaqueIndirectCommandCount)
         {
             command_buffer->DrawIndirect(scene->GetCulledIndirectBuffer(device->SwapchainPtr->CurrentFrame->Index).Handle, 0, scene->OpaqueIndirectCommandCount);

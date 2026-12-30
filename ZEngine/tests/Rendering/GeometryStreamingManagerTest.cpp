@@ -896,6 +896,16 @@ TEST_F(SceneResourceBundleTest, AuthoringFrameCaptureRetriesIncompleteAndRejecte
     EXPECT_EQ(outcome, FrameCapture::Outcome::Captured);
     ASSERT_TRUE(capture->Acknowledge(ticket));
     EXPECT_FALSE(capture->Start(ticket, 7));
+    uint64_t abandoned_ticket = 0;
+    ASSERT_TRUE(capture->Begin(resources, id, 7, {}, &abandoned_ticket));
+    ASSERT_TRUE(capture->Start(abandoned_ticket, 7));
+    {
+        const ZEngine::Applications::RenderObjectPickRequest no_pick = {};
+        ZEngine::Applications::RenderFrameRequestGuard       guard(no_pick, false, no_pick, false, capture.get(), abandoned_ticket);
+    }
+    ASSERT_TRUE(capture->Poll(abandoned_ticket, &outcome));
+    EXPECT_EQ(outcome, FrameCapture::Outcome::Cancelled);
+    ASSERT_TRUE(capture->Acknowledge(abandoned_ticket));
     RRMTestHelper::TickPreparation(resources);
     EXPECT_EQ(Poll(id).State, RRM::SceneResourcePreparationState::ResourcesRetained);
     ASSERT_TRUE(resources.ReleaseSceneResourcePreparation(id));

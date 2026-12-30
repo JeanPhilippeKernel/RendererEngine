@@ -16,6 +16,10 @@ The [CMake preset matrix](#cmake-presets) is the authoritative list of
 source-build targets. Install a Vulkan development environment appropriate to
 your platform before attempting local graphics development.
 
+The C++20 standard library must provide floating-point `std::to_chars`.
+On macOS, use an SDK and deployment target of macOS 13.3 or later when
+linking the system libc++. Older targets require a compatible C++ library.
+
 ## Build with the repository script
 
 Run from the repository root in PowerShell Core:

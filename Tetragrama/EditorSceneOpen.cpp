@@ -1189,6 +1189,7 @@ namespace Tetragrama
             }
             frame.SceneGeneration  = expected_generation + 1;
             frame.RendererSettings = candidate->HasCookedRendererSettings() ? candidate->CookedRendererSettings() : (m_renderer_preview_active ? m_renderer_preview : m_renderer_settings);
+            frame.SceneViewMode    = m_cooked_runtime_view ? ZEngine::Rendering::SceneViewMode::Lit : SceneViewMode;
             frame.SceneResources   = candidate->InitialRenderResources();
             frame.ShowGrid         = !m_cooked_runtime_view && Session.GizmoSettings().ShowGrid;
             frame.RenderOverlay    = EnableRenderOverlay;

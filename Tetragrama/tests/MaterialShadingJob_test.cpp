@@ -44,7 +44,8 @@ TEST(MaterialShadingJobTest, SavesMaterialAndKeepsIdentityAndUnrelatedSourceData
         return true;
     });
     ASSERT_TRUE(job.Request(vfs, path, Rendering::Materials::ShadingModel::Unlit));
-    EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::SavedReloadRequired);
+    EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::Saved);
+    EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::Idle);
     auto opened = vfs.Open(path, VFSOpenFlags::Read);
     ASSERT_TRUE(opened.Succeeded());
     Core::Containers::FixedArray<uint8_t, MaterialReadCapacity> bytes = {};
@@ -100,11 +101,46 @@ TEST(MaterialShadingJobTest, ReloadsLoadedMaterialAndPublishesMatchingMetadata)
     ASSERT_TRUE(job.Request(vfs, path, Rendering::Materials::ShadingModel::Unlit));
     EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::Pending);
     EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::Updated);
+    EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::Idle);
     EXPECT_EQ(assets->GPUMeshMaterials[*slot].Shading, Rendering::Materials::ShadingModel::Unlit);
     AssetRecordSnapshot updated = {};
     ASSERT_TRUE(assets->Registry->TryReadRecord(meta.AssetUUID, &updated));
     EXPECT_EQ(updated.Record.State, AssetState::Loaded);
     EXPECT_EQ(updated.Record.Meta.SourceHash, MetaFileIO::ComputeHash(vfs, path).Value());
+    const auto loaded_hash = updated.Record.Meta.SourceHash;
+    struct SubmitState
+    {
+        uint32_t Calls = 0;
+    } submit;
+    job.SetSubmitter(
+        [](void* context, void* work, void (*run)(void*)) {
+            auto& state = *static_cast<SubmitState*>(context);
+            if (++state.Calls == 1)
+            {
+                run(work);
+                return true;
+            }
+            return false;
+        },
+        &submit);
+    ASSERT_TRUE(job.Request(vfs, path, Rendering::Materials::ShadingModel::Lit));
+    EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::SavedReloadRequired);
+    ASSERT_TRUE(assets->Registry->TryReadRecord(meta.AssetUUID, &updated));
+    EXPECT_EQ(updated.Record.State, AssetState::Loaded);
+    EXPECT_EQ(updated.Record.Meta.SourceHash, loaded_hash);
+    EXPECT_NE(updated.Record.Meta.SourceHash, MetaFileIO::ComputeHash(vfs, path).Value());
+    EXPECT_EQ(assets->GPUMeshMaterials[*slot].Shading, Rendering::Materials::ShadingModel::Unlit);
+    job.SetSubmitter([](void*, void* work, void (*run)(void*)) {
+        run(work);
+        return true;
+    });
+    ASSERT_TRUE(job.Request(vfs, path, Rendering::Materials::ShadingModel::Lit));
+    job.Close();
+    EXPECT_EQ(job.Poll(), MaterialShadingJob::Result::SavedReloadRequired);
+    ASSERT_TRUE(assets->Registry->TryReadRecord(meta.AssetUUID, &updated));
+    EXPECT_EQ(updated.Record.State, AssetState::Loaded);
+    EXPECT_EQ(updated.Record.Meta.SourceHash, loaded_hash);
+    EXPECT_EQ(assets->GPUMeshMaterials[*slot].Shading, Rendering::Materials::ShadingModel::Unlit);
     job.ShutdownAfterWorkersJoined();
     Managers::AssetManager::Shutdown();
     vfs.Shutdown();

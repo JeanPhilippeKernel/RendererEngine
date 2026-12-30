@@ -702,6 +702,10 @@ namespace ZEngine::Cook
         {
             return RunFailure(diagnostics, CookStage::Setup, VFS::VFSError::InvalidPath, "Cook limits require an explicit positive working budget and supported hard caps.", CookDiagnosticCode::InvalidBudget);
         }
+        if (!request.Renderer && !request.AllowLegacyRendererDefaults)
+        {
+            return RunFailure(diagnostics, CookStage::Setup, VFS::VFSError::InvalidPath, "Cooking requires explicit renderer settings or an explicit legacy-defaults opt-in.", CookDiagnosticCode::InvalidRequest);
+        }
         if (request.Renderer && !Rendering::ValidRendererSettings(*request.Renderer))
         {
             return RunFailure(diagnostics, CookStage::Setup, VFS::VFSError::Corrupted, "Renderer settings are invalid.", CookDiagnosticCode::InvalidRequest);

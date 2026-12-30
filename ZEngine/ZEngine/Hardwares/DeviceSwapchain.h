@@ -24,20 +24,25 @@ namespace ZEngine::Hardwares
     };
 
     // Called synchronously after recreation so render targets resize in the same frame.
-    using SwapchainResizedFn    = void (*)(uint32_t width, uint32_t height, void* ctx);
+    using SwapchainResizedFn          = void (*)(uint32_t width, uint32_t height, void* ctx);
     /// @brief Called after this frame's graphics command buffers have been submitted.
     /// @param timeline Timeline semaphore signalled by the accepted graphics submission.
     /// @param timeline_value Exact value signalled by that submission.
-    using RenderWorkSubmittedFn = void (*)(void* ctx, Rendering::Primitives::Semaphore* timeline, uint64_t timeline_value);
+    using RenderWorkSubmittedFn       = void (*)(void* ctx, Rendering::Primitives::Semaphore* timeline, uint64_t timeline_value);
     /// @brief Called when a queued submission callback's frame was never submitted.
-    using RenderWorkCancelledFn = void (*)(void* ctx);
+    using RenderWorkCancelledFn       = void (*)(void* ctx);
+    using RenderWorkSubmittedTicketFn = void (*)(void* ctx, uint64_t ticket, Rendering::Primitives::Semaphore* timeline, uint64_t timeline_value);
+    using RenderWorkCancelledTicketFn = void (*)(void* ctx, uint64_t ticket);
 
     /// @brief Render-thread callback associated with one pending graphics submission.
     struct RenderWorkSubmissionCallback
     {
-        RenderWorkSubmittedFn Function = nullptr;
-        RenderWorkCancelledFn Cancel   = nullptr;
-        void*                 Context  = nullptr;
+        RenderWorkSubmittedFn       Function       = nullptr;
+        RenderWorkCancelledFn       Cancel         = nullptr;
+        void*                       Context        = nullptr;
+        RenderWorkSubmittedTicketFn TicketFunction = nullptr;
+        RenderWorkCancelledTicketFn TicketCancel   = nullptr;
+        uint64_t                    Ticket         = 0;
     };
 
     struct FrameContext
@@ -118,26 +123,40 @@ namespace ZEngine::Hardwares
             return CurrentFrame && (m_render_without_image || (Recreation != RecreationState::FrameAborted && CurrentFrame->ImageIndex != std::numeric_limits<uint32_t>::max()));
         }
 
-        bool              IsRenderingWithoutImage() const;
+        bool               IsRenderingWithoutImage() const;
 
-        void              Initialize(VulkanDevice* const device, uint32_t buffered_frame_size);
-        void              UpdateFramebufferExtent(uint32_t width, uint32_t height);
-        static VkExtent2D ResolveExtent(const VkSurfaceCapabilitiesKHR& capabilities, VkExtent2D framebuffer_extent);
-        void              Create();
-        void              Clear();
-        void              Dispose();
+        void               Initialize(VulkanDevice* const device, uint32_t buffered_frame_size);
+        void               UpdateFramebufferExtent(uint32_t width, uint32_t height);
+        static VkExtent2D  ResolveExtent(const VkSurfaceCapabilitiesKHR& capabilities, VkExtent2D framebuffer_extent);
+        void               Create();
+        void               Clear();
+        void               Dispose();
 
-        void              AcquireNextImage(uint32_t frame_context_idx);
+        void               AcquireNextImage(uint32_t frame_context_idx);
         // Reuse a graphics frame context without acquiring or presenting a WSI image.
-        void              BeginFrameWithoutImage(uint32_t frame_context_idx);
+        void               BeginFrameWithoutImage(uint32_t frame_context_idx);
         /// @brief Updates the frame's acquired-image state; only success/suboptimal have an image.
-        bool              ApplyAcquireResult(FrameContext& frame, VkResult result, uint32_t image_index);
-        void              CollectAsyncGPUOperations();
+        bool               ApplyAcquireResult(FrameContext& frame, VkResult result, uint32_t image_index);
+        void               CollectAsyncGPUOperations();
         /// @brief Delivers `fn` after this frame's graphics work has been accepted by Vulkan.
         /// @details The caller owns `context` until delivery or cancellation. `cancel_fn`
         /// releases any CPU-side frame state when the graphics submission is rejected.
-        void              EnqueueRenderWorkSubmittedCallback(RenderWorkSubmittedFn fn, void* context, RenderWorkCancelledFn cancel_fn = nullptr);
-        void              Present();
+        void               EnqueueRenderWorkSubmittedCallback(RenderWorkSubmittedFn fn, void* context, RenderWorkCancelledFn cancel_fn = nullptr);
+        void               EnqueueRenderWorkSubmittedTicketCallback(RenderWorkSubmittedTicketFn fn, void* context, uint64_t ticket, RenderWorkCancelledTicketFn cancel_fn);
+        // Only after the frame's graphics submission has been accepted.
+        void               DispatchRenderWorkSubmittedCallbacks(Rendering::Primitives::Semaphore* timeline, uint64_t value);
+        // Only after unsubmitted commands are discarded and independently
+        // submitted graph batches are idle, or the device is lost.
+        void               CancelPendingRenderWorkCallbacks();
+        [[nodiscard]] bool HasAbandonedFrame() const noexcept
+        {
+            return m_abandoned_frame || m_acquire_wait_pending || m_recovery_pending;
+        }
+        // Consume an outstanding WSI acquire signal before waiting for idle.
+        [[nodiscard]] VkResult PrepareAbandonedFrameRecovery();
+        [[nodiscard]] VkResult WaitForAbandonedWork() const;
+        void                   FinishAbandonedFrameRecovery();
+        void                   Present();
 
 #if !defined(NDEBUG)
         // Test-only: inject a recreation state without going through the Vulkan
@@ -150,8 +169,18 @@ namespace ZEngine::Hardwares
 #endif
 
     private:
-        bool m_render_without_image = false;
-        void ClearImageInFlightReferences(Rendering::Primitives::Fence* fence, uint32_t frame_index);
+        friend struct DeviceSwapchainTestAccess;
+        [[nodiscard]] VkResult SubmitRenderWork(VkQueue queue, const VkSubmitInfo2& submission, VkFence fence);
+        PFN_vkQueueSubmit2     m_submit_render_work          = &vkQueueSubmit2;
+        PFN_vkDeviceWaitIdle   m_wait_device_idle            = &vkDeviceWaitIdle;
+        PFN_vkWaitSemaphores   m_wait_semaphores             = &vkWaitSemaphores;
+        bool                   m_render_without_image        = false;
+        bool                   m_acquire_wait_pending        = false;
+        bool                   m_abandoned_frame             = false;
+        bool                   m_recovery_pending            = false;
+        bool                   m_recovery_recreate_swapchain = false;
+        uint64_t               m_skipped_render_value        = 0;
+        void                   ClearImageInFlightReferences(Rendering::Primitives::Fence* fence, uint32_t frame_index);
     };
     ZDEFINE_PTR(DeviceSwapchain);
 } // namespace ZEngine::Hardwares

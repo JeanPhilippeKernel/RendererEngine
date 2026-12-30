@@ -47,6 +47,12 @@ namespace ZEngine::Core::VFS
         {
             return VFSResult<void>::Fail(VFSError::Unsupported);
         }
+        // Capture a parent anchor during project setup. Directory creation and
+        // acquisition are deferred until WithRoot runs on the caller's worker.
+        [[nodiscard]] virtual VFSResult<void> PreparePublicationDirectory(const VFSPath&, Helpers::Ref<VFSPublicationDirectory>*)
+        {
+            return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
         [[nodiscard]] virtual VFSResult<void> AcquireScratchRoot(const VFSPath&, VFSScratchRootLease*, IVFSWorkingMemoryBudget* = nullptr)
         {
             return VFSResult<void>::Fail(VFSError::Unsupported);

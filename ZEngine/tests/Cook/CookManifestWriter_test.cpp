@@ -170,20 +170,32 @@ namespace ZEngine::Cook
 
     TEST_F(CookManifestWriterTest, RendererSettingsRoundTripInPublishedManifest)
     {
-        constexpr float  EdgeThreshold    = 0.2f;
-        constexpr float  MinimumThreshold = 0.04f;
-        constexpr size_t ReaderMemoryKiB  = 256;
-        constexpr size_t ReaderBlockCount = 6;
+        constexpr float    EdgeThreshold    = 0.2f;
+        constexpr float    MinimumThreshold = 0.04f;
+        constexpr size_t   ReaderMemoryKiB  = 256;
+        constexpr size_t   ReaderBlockCount = 6;
+        constexpr float    HistoryWeight    = 0.75f;
+        constexpr float    JitterScale      = 0.5f;
+        constexpr float    Sharpness        = 0.25f;
+        constexpr uint32_t JitterSamples    = 16;
         AddScene();
         FinalizeEmpty();
         Rendering::RendererSettings settings = {
-            .Fxaa = {EdgeThreshold, MinimumThreshold},
-              .AntiAliasingMode = Rendering::AntiAliasing::Fxaa
+            .Fxaa = {EdgeThreshold, MinimumThreshold, Rendering::FxaaQuality::High},
+              .Taa = {HistoryWeight, JitterScale, Sharpness, JitterSamples, 250.f, 90.f},
+              .AntiAliasingMode = Rendering::AntiAliasing::Fxaa, .Shadows = {500.f, 200.f}
         };
         Input.Renderer            = &settings;
         ManifestSink       sink   = {};
         CookManifestOutput output = {};
         ASSERT_TRUE(WriteCookManifest(Input, Workspace, sink, &output, WriterAllocator).Succeeded());
+        ASSERT_EQ(CookManifestRendererVersion, 2u);
+        EXPECT_NE(FindText(sink.Text(), "\"manifest_version\":2"), SIZE_MAX);
+        const auto samples_offset = FindText(sink.Text(), "\"jitter_samples\"");
+        const auto scale_offset   = FindText(sink.Text(), "\"jitter_scale\"");
+        ASSERT_NE(samples_offset, SIZE_MAX);
+        ASSERT_NE(scale_offset, SIZE_MAX);
+        EXPECT_LT(samples_offset, scale_offset);
         Tests::FixedAllocator<ZKilo(ReaderMemoryKiB), ReaderBlockCount> reader_allocator = {};
         CookManifest                                                    manifest         = {};
         CookDiagnostics                                                 diagnostics      = {};
@@ -192,9 +204,36 @@ namespace ZEngine::Cook
         const auto parsed                                                                = manifest.Read({reinterpret_cast<const uint8_t*>(sink.Bytes), sink.Count}, Input.Recipe.Target, reader_limits, reader_allocator, &diagnostics);
         ASSERT_TRUE(parsed.Succeeded()) << "VFS error " << static_cast<unsigned>(parsed.Error()) << ", diagnostic: " << (diagnostics.Count ? diagnostics.Entries[0].Message : "none");
         ASSERT_EQ(parsed.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(manifest.RendererSettings(), settings);
         EXPECT_EQ(manifest.RendererSettings().AntiAliasingMode, settings.AntiAliasingMode);
         EXPECT_FLOAT_EQ(manifest.RendererSettings().Fxaa.EdgeThreshold, settings.Fxaa.EdgeThreshold);
         EXPECT_FLOAT_EQ(manifest.RendererSettings().Fxaa.MinimumEdgeThreshold, settings.Fxaa.MinimumEdgeThreshold);
+    }
+
+    TEST_F(CookManifestWriterTest, DefaultRendererControlsKeepTheLegacyVersionTwoShape)
+    {
+        constexpr size_t ReaderMemoryKiB  = 256;
+        constexpr size_t ReaderBlockCount = 6;
+        AddScene();
+        FinalizeEmpty();
+        Rendering::RendererSettings settings = {.AntiAliasingMode = Rendering::AntiAliasing::Taa};
+        Input.Renderer                       = &settings;
+        ManifestSink       sink              = {};
+        CookManifestOutput output            = {};
+        ASSERT_TRUE(WriteCookManifest(Input, Workspace, sink, &output, WriterAllocator).Succeeded());
+        EXPECT_NE(FindText(sink.Text(), "\"manifest_version\":2"), SIZE_MAX);
+        EXPECT_NE(FindText(sink.Text(), "\"method\":\"taa\""), SIZE_MAX);
+        EXPECT_EQ(FindText(sink.Text(), "\"quality\":"), SIZE_MAX);
+        EXPECT_EQ(FindText(sink.Text(), "\"taa\":"), SIZE_MAX);
+        Tests::FixedAllocator<ZKilo(ReaderMemoryKiB), ReaderBlockCount> reader_allocator = {};
+        CookManifest                                                    manifest         = {};
+        CookDiagnostics                                                 diagnostics      = {};
+        CookLimits                                                      reader_limits    = Limits;
+        reader_limits.MaxWorkingBytes                                                    = ZKilo(ReaderMemoryKiB);
+        const auto parsed                                                                = manifest.Read({reinterpret_cast<const uint8_t*>(sink.Bytes), sink.Count}, Input.Recipe.Target, reader_limits, reader_allocator, &diagnostics);
+        ASSERT_TRUE(parsed.Succeeded());
+        ASSERT_EQ(parsed.Value(), CookManifestReadStatus::Valid);
+        EXPECT_EQ(manifest.RendererSettings(), settings);
     }
 
     TEST_F(CookManifestWriterTest, ExactReviewedGoldenAndDigestWithoutAllocationsOrInputMutation)

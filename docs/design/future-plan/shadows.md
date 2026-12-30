@@ -6,9 +6,9 @@
 **Blocks:** Visual quality, night/indoor scenes
 
 > **Current implementation:** four 2048×2048 cascades shadow the first directional
-> light over 200 world units, using 3×3 PCF. Opaque and masked objects cast;
-> blended objects do not. The fit extends 100 units upstream for off-camera
-> casters. Range, resolution, and cascade count are currently fixed. Point and
+> light over 200 world units by default, using 3×3 PCF. Opaque and masked objects cast;
+> blended objects do not. The default fit extends 100 units upstream for off-camera
+> casters. Distance and caster extension are configurable; resolution and cascade count are fixed. Point and
 > spot shadow maps and the configurable quality presets below remain design.
 >
 > **RenderGraph API correction:** callback snippets in this design use a retired

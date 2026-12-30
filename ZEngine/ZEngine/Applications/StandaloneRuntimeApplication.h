@@ -59,29 +59,31 @@ namespace ZEngine::Applications
         /// @brief Configure steady frames to observe before replacement.
         void                                 ConfigureSteadyFrames(uint32_t frames) noexcept;
         /// @brief Move the test camera away and back during a steady-frame run.
-        void                                 EnableCameraCutProbe() noexcept;
+#ifdef ZENGINE_ENABLE_CAMERA_CUT_PROBE
+        void EnableCameraCutProbe() noexcept;
+#endif
         /// @brief Configure steady frames to observe after replacement.
-        void                                 ConfigurePostSteadyFrames(uint32_t frames) noexcept;
+        void               ConfigurePostSteadyFrames(uint32_t frames) noexcept;
         /// @brief Enable the alternating cancellation and replacement probe.
-        void                                 EnableLifecycleStress() noexcept;
+        void               EnableLifecycleStress() noexcept;
         /// @brief Use the fixed-size window required by test captures.
-        void                                 EnableFixedTestWindow() noexcept;
+        void               EnableFixedTestWindow() noexcept;
         /// @brief Observe GPU completion of submitted scene frames.
-        void                                 EnableGpuCompletionObservation() noexcept;
+        void               EnableGpuCompletionObservation() noexcept;
         /// @brief Request shutdown while CPU or GPU preparation is pending.
-        void                                 EnableShutdownProbe(bool gpu) noexcept;
+        void               EnableShutdownProbe(bool gpu) noexcept;
         /// @brief Report whether the shutdown probe drained its pending request.
-        [[nodiscard]] bool                   ShutdownProbePassed() const noexcept;
+        [[nodiscard]] bool ShutdownProbePassed() const noexcept;
         /// @brief Report whether the staging refusal probe observed its failure.
-        [[nodiscard]] bool                   StagingRefusalObserved() const noexcept;
+        [[nodiscard]] bool StagingRefusalObserved() const noexcept;
         /// @brief Report whether runtime scene startup or replacement failed.
-        [[nodiscard]] bool                   Failed() const noexcept;
+        [[nodiscard]] bool Failed() const noexcept;
         /// @brief Report whether the requested scene frame was recorded.
-        [[nodiscard]] bool                   FrameRecorded() const noexcept;
+        [[nodiscard]] bool FrameRecorded() const noexcept;
         /// @brief Set the output path for the optional scene-target capture.
-        void                                 ConfigureCapture(std::string path);
+        void               ConfigureCapture(std::string path);
         /// @brief Set an optional main-thread overlay builder for the runtime view.
-        void                                 SetGameplayOverlay(void (*draw)(UI::ZUIContext&)) noexcept
+        void               SetGameplayOverlay(void (*draw)(UI::ZUIContext&)) noexcept
         {
             m_gameplay_overlay = draw;
         }
@@ -157,101 +159,103 @@ namespace ZEngine::Applications
         PaddedAtomic<bool>                               m_cache_drain_running = {};
         std::atomic<bool>                                m_cpu_boundary        = false;
         void (*m_gameplay_overlay)(UI::ZUIContext&)                            = nullptr;
-        std::string                       m_directory                          = {};
-        std::string                       m_capture_path                       = {};
-        std::unique_ptr<uint8_t[]>        m_capture_pixels                     = {};
-        std::atomic<uint32_t>             m_capture_state                      = 0;
-        size_t                            m_capture_bytes                      = 0;
-        uint32_t                          m_capture_width                      = 0;
-        uint32_t                          m_capture_height                     = 0;
-        uint64_t                          m_capture_generation                 = 0;
-        uuids::uuid                       m_scene                              = {};
-        uuids::uuid                       m_initial_scene                      = {};
-        uuids::uuid                       m_active_scene                       = {};
-        uuids::uuid                       m_alternate_scene                    = {};
-        uuids::uuid                       m_camera                             = {};
-        ECS::SceneRequestId               m_request                            = {};
-        ECS::SceneRequestId               m_waiting_request                    = {};
-        bool                              m_request_retain_result              = false;
-        bool                              m_waiting_retain_result              = false;
-        ECS::SceneLoadOutcome             m_request_terminal                   = ECS::SceneLoadOutcome::Pending;
-        ECS::SceneRequestId               m_probe_old                          = {};
-        ECS::SceneRequestId               m_probe_latest                       = {};
-        uuids::uuid                       m_waiting_scene                      = {};
-        uint64_t                          m_waiting_generation                 = 0;
-        uint64_t                          m_waiting_admission_ns               = 0;
-        uint64_t                          m_generation                         = 0;
-        uint64_t                          m_admission_ns                       = 0;
-        uint64_t                          m_active_admission_ns                = 0;
-        uint64_t                          m_completed_generation               = 0;
-        uint64_t                          m_completion_observed_ns             = 0;
-        bool                              m_observe_gpu_completion             = false;
-        uint64_t                          m_reported_generation                = 0;
-        uint64_t                          m_steady_start_ns                    = 0;
-        uint64_t                          m_steady_start_count                 = 0;
-        uint64_t                          m_steady_generation                  = 0;
-        uint32_t                          m_steady_frames                      = 0;
-        bool                              m_steady_complete                    = false;
-        bool                              m_camera_cut_probe                   = false;
-        bool                              m_camera_cut_offset                  = false;
-        uint64_t                          m_post_steady_start_ns               = 0;
-        uint64_t                          m_post_steady_start_count            = 0;
-        uint64_t                          m_post_steady_generation             = 0;
-        uint32_t                          m_post_steady_frames                 = 0;
-        bool                              m_post_steady_complete               = false;
-        uint64_t                          m_resize_sequence                    = 1;
-        uint32_t                          m_width                              = 0;
-        uint32_t                          m_height                             = 0;
-        uint32_t                          m_expected_draws                     = 0;
-        uint32_t                          m_reloads_remaining                  = 0;
-        uint32_t                          m_stress_admitted                    = 0;
-        uint32_t                          m_stress_cancelled                   = 0;
-        uint32_t                          m_stress_committed                   = 0;
-        uint64_t                          m_stress_cancel_generation           = 0;
-        uint64_t                          m_stress_cancel_requested_ns         = 0;
-        uint64_t                          m_stress_submission_baseline         = 0;
-        bool                              m_lifecycle_stress                   = false;
-        bool                              m_fixed_test_window                  = false;
-        bool                              m_shutdown_probe_cpu                 = false;
-        bool                              m_shutdown_probe_gpu                 = false;
-        bool                              m_shutdown_probe_started             = false;
-        bool                              m_shutdown_probe_passed              = false;
-        uint64_t                          m_shutdown_probe_generation          = 0;
-        bool                              m_stress_waiting_frame               = false;
-        static constexpr uint8_t          NoGpuStatus                          = (std::numeric_limits<uint8_t>::max)();
-        uint8_t                           m_last_gpu_status                    = NoGpuStatus;
-        bool                              m_publication_wait_logged            = false;
-        bool                              m_exit_after_frame                   = false;
-        bool                              m_frame_recorded                     = false;
-        bool                              m_initialized                        = false;
-        bool                              m_vfs_initialized                    = false;
-        bool                              m_cache_initialized                  = false;
-        bool                              m_dispatched                         = false;
-        bool                              m_gpu_started                        = false;
-        bool                              m_failed                             = false;
-        bool                              m_retry_failure_probe                = false;
-        bool                              m_cancel_upload_probe                = false;
-        bool                              m_upload_cancellation_observed       = false;
-        bool                              m_cancel_cpu_probe                   = false;
-        bool                              m_cpu_pause_armed                    = false;
-        bool                              m_cpu_cancellation_observed          = false;
-        bool                              m_supersede_cpu_probe                = false;
-        bool                              m_supersede_gpu_probe                = false;
-        bool                              m_supersede_waiting_probe            = false;
-        bool                              m_reject_upload_probe                = false;
-        bool                              m_device_loss_probe                  = false;
-        bool                              m_source_audit                       = false;
-        bool                              m_source_audit_passed                = false;
-        bool                              m_fail_staging_probe                 = false;
-        bool                              m_fail_preflight_probe               = false;
-        bool                              m_staging_limit_active               = false;
-        bool                              m_staging_gpu_started                = false;
-        bool                              m_staging_refusal_observed           = false;
-        uint64_t                          m_staging_refusal_baseline           = 0;
-        Core::Memory::GpuAllocationLimits m_saved_gpu_limits                   = {};
-        bool                              m_waiting_superseded_observed        = false;
-        bool                              m_cpu_supersede_armed                = false;
-        bool                              m_waiting_failure_frame              = false;
-        uint64_t                          m_failure_submission_baseline        = 0;
+        std::string                m_directory                                 = {};
+        std::string                m_capture_path                              = {};
+        std::unique_ptr<uint8_t[]> m_capture_pixels                            = {};
+        std::atomic<uint32_t>      m_capture_state                             = 0;
+        size_t                     m_capture_bytes                             = 0;
+        uint32_t                   m_capture_width                             = 0;
+        uint32_t                   m_capture_height                            = 0;
+        uint64_t                   m_capture_generation                        = 0;
+        uuids::uuid                m_scene                                     = {};
+        uuids::uuid                m_initial_scene                             = {};
+        uuids::uuid                m_active_scene                              = {};
+        uuids::uuid                m_alternate_scene                           = {};
+        uuids::uuid                m_camera                                    = {};
+        ECS::SceneRequestId        m_request                                   = {};
+        ECS::SceneRequestId        m_waiting_request                           = {};
+        bool                       m_request_retain_result                     = false;
+        bool                       m_waiting_retain_result                     = false;
+        ECS::SceneLoadOutcome      m_request_terminal                          = ECS::SceneLoadOutcome::Pending;
+        ECS::SceneRequestId        m_probe_old                                 = {};
+        ECS::SceneRequestId        m_probe_latest                              = {};
+        uuids::uuid                m_waiting_scene                             = {};
+        uint64_t                   m_waiting_generation                        = 0;
+        uint64_t                   m_waiting_admission_ns                      = 0;
+        uint64_t                   m_generation                                = 0;
+        uint64_t                   m_admission_ns                              = 0;
+        uint64_t                   m_active_admission_ns                       = 0;
+        uint64_t                   m_completed_generation                      = 0;
+        uint64_t                   m_completion_observed_ns                    = 0;
+        bool                       m_observe_gpu_completion                    = false;
+        uint64_t                   m_reported_generation                       = 0;
+        uint64_t                   m_steady_start_ns                           = 0;
+        uint64_t                   m_steady_start_count                        = 0;
+        uint64_t                   m_steady_generation                         = 0;
+        uint32_t                   m_steady_frames                             = 0;
+        bool                       m_steady_complete                           = false;
+#ifdef ZENGINE_ENABLE_CAMERA_CUT_PROBE
+        bool m_camera_cut_probe  = false;
+        bool m_camera_cut_offset = false;
+#endif
+        uint64_t                          m_post_steady_start_ns         = 0;
+        uint64_t                          m_post_steady_start_count      = 0;
+        uint64_t                          m_post_steady_generation       = 0;
+        uint32_t                          m_post_steady_frames           = 0;
+        bool                              m_post_steady_complete         = false;
+        uint64_t                          m_resize_sequence              = 1;
+        uint32_t                          m_width                        = 0;
+        uint32_t                          m_height                       = 0;
+        uint32_t                          m_expected_draws               = 0;
+        uint32_t                          m_reloads_remaining            = 0;
+        uint32_t                          m_stress_admitted              = 0;
+        uint32_t                          m_stress_cancelled             = 0;
+        uint32_t                          m_stress_committed             = 0;
+        uint64_t                          m_stress_cancel_generation     = 0;
+        uint64_t                          m_stress_cancel_requested_ns   = 0;
+        uint64_t                          m_stress_submission_baseline   = 0;
+        bool                              m_lifecycle_stress             = false;
+        bool                              m_fixed_test_window            = false;
+        bool                              m_shutdown_probe_cpu           = false;
+        bool                              m_shutdown_probe_gpu           = false;
+        bool                              m_shutdown_probe_started       = false;
+        bool                              m_shutdown_probe_passed        = false;
+        uint64_t                          m_shutdown_probe_generation    = 0;
+        bool                              m_stress_waiting_frame         = false;
+        static constexpr uint8_t          NoGpuStatus                    = (std::numeric_limits<uint8_t>::max)();
+        uint8_t                           m_last_gpu_status              = NoGpuStatus;
+        bool                              m_publication_wait_logged      = false;
+        bool                              m_exit_after_frame             = false;
+        bool                              m_frame_recorded               = false;
+        bool                              m_initialized                  = false;
+        bool                              m_vfs_initialized              = false;
+        bool                              m_cache_initialized            = false;
+        bool                              m_dispatched                   = false;
+        bool                              m_gpu_started                  = false;
+        bool                              m_failed                       = false;
+        bool                              m_retry_failure_probe          = false;
+        bool                              m_cancel_upload_probe          = false;
+        bool                              m_upload_cancellation_observed = false;
+        bool                              m_cancel_cpu_probe             = false;
+        bool                              m_cpu_pause_armed              = false;
+        bool                              m_cpu_cancellation_observed    = false;
+        bool                              m_supersede_cpu_probe          = false;
+        bool                              m_supersede_gpu_probe          = false;
+        bool                              m_supersede_waiting_probe      = false;
+        bool                              m_reject_upload_probe          = false;
+        bool                              m_device_loss_probe            = false;
+        bool                              m_source_audit                 = false;
+        bool                              m_source_audit_passed          = false;
+        bool                              m_fail_staging_probe           = false;
+        bool                              m_fail_preflight_probe         = false;
+        bool                              m_staging_limit_active         = false;
+        bool                              m_staging_gpu_started          = false;
+        bool                              m_staging_refusal_observed     = false;
+        uint64_t                          m_staging_refusal_baseline     = 0;
+        Core::Memory::GpuAllocationLimits m_saved_gpu_limits             = {};
+        bool                              m_waiting_superseded_observed  = false;
+        bool                              m_cpu_supersede_armed          = false;
+        bool                              m_waiting_failure_frame        = false;
+        uint64_t                          m_failure_submission_baseline  = 0;
     };
 } // namespace ZEngine::Applications

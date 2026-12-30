@@ -183,6 +183,15 @@ namespace Tetragrama::Panels
         {
             panel.DrawStatus(&ctx, count, width);
         }
+        static void MaterialStatus(ProjectViewPanel& panel, MaterialShadingJob::Result result)
+        {
+            panel.m_material_shading_result  = result;
+            panel.m_material_shading_expires = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        }
+        static void ExpireMaterialStatus(ProjectViewPanel& panel)
+        {
+            panel.m_material_shading_expires = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        }
         static void EntryDirectory(ProjectViewPanel& panel, int index)
         {
             panel.m_entries[index].is_dir = true;
@@ -1250,6 +1259,37 @@ TEST_F(FolderTreeCacheTest, StatusUsesSmallTextEllipsizesLongPathsAndKeepsTheSha
                     EXPECT_NE(BoxLabel(label), path);
             }
         }
+    ZUIContextDestroy(&ctx);
+}
+
+TEST_F(FolderTreeCacheTest, MaterialStatusExpiresAndRestoresItemCount)
+{
+    using namespace ZEngine::UI;
+    using Access                    = Tetragrama::Panels::ProjectViewPanelTestAccess;
+    constexpr size_t   MainArenaMiB = 8, ScratchArenaMiB = 2;
+    constexpr uint32_t BoxCapacity  = 1024;
+    constexpr float    FrameSeconds = 1.f / 60.f, Width = 560.f, Height = 26.f;
+    auto               panel = std::make_unique<Tetragrama::Panels::ProjectViewPanel>();
+    ZUIContext         ctx   = {};
+    ZUIContextInit(&ctx, &memory.MainArena, ZMega(MainArenaMiB), ZMega(ScratchArenaMiB), BoxCapacity, BoxCapacity);
+    Access::MaterialStatus(*panel, Tetragrama::Panels::MaterialShadingJob::Result::Saved);
+    const auto build = [&](float time) {
+        ZUIBeginFrame(&ctx, FrameSeconds);
+        ctx.Time = time;
+        ZUIBeginColumn(&ctx, "root", ZPx(Width), ZPx(Height));
+        Access::Status(*panel, ctx, 1, Width);
+        ZUIEndColumn(&ctx);
+        ZUILayoutSolve(&ctx);
+    };
+    build(1.f);
+    EXPECT_EQ(FindBox(ctx.Root, "##pv_status_count"), nullptr);
+    // The UI's float clock can lose precision in a long-running session.
+    build(1.e9f);
+    EXPECT_EQ(FindBox(ctx.Root, "##pv_status_count"), nullptr);
+    Access::ExpireMaterialStatus(*panel);
+    build(1.e9f);
+    ASSERT_NE(FindBox(ctx.Root, "##pv_status_count"), nullptr);
+    EXPECT_EQ(BoxLabel(FindBox(ctx.Root, "##pv_status_count")), "1 item");
     ZUIContextDestroy(&ctx);
 }
 

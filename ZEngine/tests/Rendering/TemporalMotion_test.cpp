@@ -63,7 +63,7 @@ TEST(TemporalMotionTest, MatchesUnorderedInstancesAndRejectsReplacedOrNewGeometr
     }
 }
 
-TEST(TemporalMotionTest, AmbiguousOrInvalidInputPreservesAllOutputs)
+TEST(TemporalMotionTest, InvalidInputPreservesAllOutputs)
 {
     constexpr size_t                          Count = 2, WorkspaceCount = 4;
     constexpr uint32_t                        Sentinel   = 99;
@@ -72,17 +72,36 @@ TEST(TemporalMotionTest, AmbiguousOrInvalidInputPreservesAllOutputs)
     FixedArray<uint32_t, WorkspaceCount>      scratch    = {};
     FixedArray<Mat4f, Count>                  transforms = {Identity<Mat4f>(), Identity<Mat4f>()};
     FixedArray<uint32_t, Count>               valid      = {Sentinel, Sentinel};
-    EXPECT_FALSE(BuildTemporalPreviousTransforms(current, {}, false, scratch, transforms, valid));
-    EXPECT_EQ(valid[0], Sentinel);
-    EXPECT_FLOAT_EQ(transforms[0](0, TranslationColumn), 0.f);
-    current[1].Entity.Index    = EntityB;
-    current[1].Transform(0, 0) = std::numeric_limits<float>::quiet_NaN();
+    current[1].Entity.Index                              = EntityB;
+    current[1].Transform(0, 0)                           = std::numeric_limits<float>::quiet_NaN();
     EXPECT_FALSE(BuildTemporalPreviousTransforms(current, {}, false, scratch, transforms, valid));
     EXPECT_EQ(valid[1], Sentinel);
     EXPECT_FLOAT_EQ(transforms[1](0, TranslationColumn), 0.f);
     current[1].Transform = Identity<Mat4f>();
     EXPECT_FALSE(BuildTemporalPreviousTransforms(current, {}, false, {scratch.data(), 1}, transforms, valid));
     EXPECT_EQ(valid[0], Sentinel);
+}
+
+TEST(TemporalMotionTest, DuplicateEntityMeshInstancesDoNotDisableOtherHistory)
+{
+    constexpr size_t                          Count = 3, WorkspaceCount = 6;
+    const auto                                mesh       = *uuids::uuid::from_string("11111111-1111-4111-8111-111111111111");
+    FixedArray<TemporalMotionInstance, Count> previous   = {Instance(EntityA, 1, mesh, GeometryA, OldA), Instance(EntityA, 1, mesh, GeometryA, OldC), Instance(EntityB, 1, mesh, GeometryA, OldB)};
+    FixedArray<TemporalMotionInstance, Count> current    = {Instance(EntityB, 1, mesh, GeometryA, NewB), Instance(EntityA, 1, mesh, GeometryA, NewA), Instance(EntityA, 1, mesh, GeometryA, NewC)};
+    FixedArray<uint32_t, WorkspaceCount>      scratch    = {};
+    FixedArray<Mat4f, Count>                  transforms = {};
+    FixedArray<uint32_t, Count>               valid      = {};
+    ASSERT_TRUE(BuildTemporalPreviousTransforms(current, previous, true, scratch, transforms, valid));
+    EXPECT_EQ(valid[0], 1u);
+    EXPECT_FLOAT_EQ(transforms[0](0, TranslationColumn), OldB);
+    EXPECT_EQ(valid[1], 0u);
+    EXPECT_EQ(valid[2], 0u);
+    EXPECT_FLOAT_EQ(transforms[1](0, TranslationColumn), NewA);
+    EXPECT_FLOAT_EQ(transforms[2](0, TranslationColumn), NewC);
+    // A previously ambiguous identity must not match a unique current one.
+    ASSERT_TRUE(BuildTemporalPreviousTransforms({current.data(), 2}, previous, true, scratch, transforms, valid));
+    EXPECT_EQ(valid[0], 1u);
+    EXPECT_EQ(valid[1], 0u);
 }
 
 TEST(TemporalMotionTest, UnknownIdentityOrGeometryNeverReusesPreviousMotion)
@@ -122,12 +141,11 @@ TEST(TemporalMotionTest, MotionHistoryCommitsOnlySubmittedFrames)
     EXPECT_FALSE(history.Initialize(first, second, scratch));
     ASSERT_TRUE(history.Commit(frame.Ticket));
     FixedArray<TemporalMotionInstance, Capacity> duplicate = {current[0], current[0]};
-    constexpr uint32_t                           Sentinel  = 99;
-    valid[0]                                               = Sentinel;
-    transforms[0]                                          = Identity<Mat4f>();
-    EXPECT_FALSE(history.Prepare(View(), duplicate, transforms, valid, &frame));
-    EXPECT_EQ(valid[0], Sentinel);
-    EXPECT_FLOAT_EQ(transforms[0](0, TranslationColumn), 0.f);
+    ASSERT_TRUE(history.Prepare(View(), duplicate, transforms, valid, &frame));
+    EXPECT_TRUE(frame.HistoryValid);
+    EXPECT_EQ(valid[0], 0u);
+    EXPECT_EQ(valid[1], 0u);
+    ASSERT_TRUE(history.Cancel(frame.Ticket));
     current[0].Transform(0, TranslationColumn) = NewA;
     ASSERT_TRUE(history.Prepare(View(), current, transforms, valid, &frame));
     EXPECT_TRUE(frame.HistoryValid);

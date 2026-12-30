@@ -15,6 +15,24 @@ below are relative to the repository root.
   and cooked parity, and history rejection and recovery across camera cuts in
   a generated scene. It requires desktop Vulkan and is not a visual-quality
   qualification for every scene or material.
+  Build the test executable with `-DZENGINE_ENABLE_CAMERA_CUT_PROBE=ON` to
+  enable its camera-cut scenario; the probe is excluded by default. Without
+  it the scenario is reported as skipped; use `--require-camera-cut-probe`
+  to make its absence a failure.
+  Rejected history uses the reconstructed current image, including reactive
+  pixels, so accepted and rejected frames share a sampling convention. Such
+  pixels have no temporal accumulation and can still shimmer; returning raw
+  jittered samples would not stabilize them and can reintroduce cut-frame pops.
+- `taa_motion_validation.py` captures a generated opaque triangle moving with
+  a fixed camera, verifies history reuse, visible movement and a clear strip
+  behind the triangle, and reports edge statistics. Build `TemporalMotionFixture`, `Obelisk`, and `SceneCookProcess`;
+  use `--output` with an empty directory to retain its captures. Set
+  `ZENGINE_TEMPORAL_MOTION_REQUIRE_VALIDATION=ON` to require Vulkan validation
+  in the registered CTest. This fixture does not measure general ghosting or renderer performance.
+- `taa_stability_metrics.py` reports pixel variation across static, lossless
+  PPM captures. For meaningful comparisons use the same scene, camera, region
+  and sample phases; lower variation alone does not establish image quality.
+  For example: `python3 tests/scene/taa_stability_metrics.py --region 0,150,1280,450 captures/*.ppm`.
 - `cooked_capacity_probe.py` creates synthetic capacity fixtures.
   `sampleproject_cooked_timing.py` collects timing observations.
 - `analyze_cooked_runtime_trace.py` and `analyze_cooked_timing_samples.py`

@@ -17,6 +17,7 @@ namespace Tetragrama::Panels
             Idle,
             Pending,
             Updated,
+            Saved,
             SavedReloadRequired,
             Failed
         };
@@ -31,6 +32,7 @@ namespace Tetragrama::Panels
         static void                                 Reload(void* context);
         static bool                                 Submit(void* context, void* work, void (*run)(void*));
         void                                        FinishPublication();
+        void                                        RollbackStale();
         PaddedAtomic<bool>                          m_done           = {};
         PaddedAtomic<bool>                          m_cancelled      = {};
         ZEngine::Core::VFS::IVFSContext*            m_vfs            = nullptr;

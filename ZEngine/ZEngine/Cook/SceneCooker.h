@@ -26,11 +26,13 @@ namespace ZEngine::Cook
 
     struct SceneCookRequest
     {
-        std::span<const Core::VFS::VFSPath> Sources      = {};
-        Core::VFS::VFSPath                  OutputRoot   = {};
-        CookTarget                          Target       = CookTarget::Invalid;
-        bool                                ForceRebuild = false;
-        const Rendering::RendererSettings*  Renderer     = nullptr;
+        std::span<const Core::VFS::VFSPath> Sources                     = {};
+        Core::VFS::VFSPath                  OutputRoot                  = {};
+        CookTarget                          Target                      = CookTarget::Invalid;
+        bool                                ForceRebuild                = false;
+        // Explicit compatibility opt-in for legacy v1 packages only.
+        bool                                AllowLegacyRendererDefaults = false;
+        const Rendering::RendererSettings*  Renderer                    = nullptr;
     };
 
     struct SceneCookContext

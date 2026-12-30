@@ -34,6 +34,28 @@ endif()
 
 if(BUILD_TESTING AND ZENGINE_ENABLE_RUNTIME_DESKTOP_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(TemporalMotionFixture EXCLUDE_FROM_ALL tests/TemporalMotionFixture.cpp)
+    target_link_libraries(TemporalMotionFixture PRIVATE zEngineLib CLI11::CLI11)
+    target_compile_definitions(TemporalMotionFixture PRIVATE NOMINMAX UNICODE _UNICODE)
+    set_target_properties(TemporalMotionFixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_runtime_output_dir}")
+    add_dependencies(TemporalMotionFixture ZEngineRuntimeAssets)
+    if(ZENGINE_BUILD_EDITOR)
+        add_dependencies(TemporalMotionFixture Obelisk SceneCookProcess)
+        option(ZENGINE_TEMPORAL_MOTION_REQUIRE_VALIDATION "Require Vulkan validation for the temporal motion test" OFF)
+        set(_temporal_validation_arg)
+        if(ZENGINE_TEMPORAL_MOTION_REQUIRE_VALIDATION)
+            list(APPEND _temporal_validation_arg --require-validation)
+        endif()
+        add_test(NAME RuntimeDesktop.BuildTemporalMotionFixture
+            COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config $<CONFIG> --target TemporalMotionFixture)
+        set_tests_properties(RuntimeDesktop.BuildTemporalMotionFixture PROPERTIES FIXTURES_SETUP TemporalMotionBuilt RUN_SERIAL TRUE LABELS "runtime;scene;desktop")
+        add_test(NAME RuntimeDesktop.TemporalMotion
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/scene/taa_motion_validation.py"
+                --cooker "$<TARGET_FILE:SceneCookProcess>" --obelisk "$<TARGET_FILE:Obelisk>"
+                --fixture "$<TARGET_FILE:TemporalMotionFixture>" ${_temporal_validation_arg})
+        set_tests_properties(RuntimeDesktop.TemporalMotion PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE LABELS "runtime;scene;desktop" FIXTURES_REQUIRED TemporalMotionBuilt
+            ENVIRONMENT "ZENGINE_ASSET_ROOT=$<TARGET_FILE_DIR:TemporalMotionFixture>/ZodiacEngine")
+    endif()
     # Use the actual runtime entry point and asset layout, without putting the
     # gameplay probe or its callback into the stock executable.
     add_executable(GameplayParityRuntime EXCLUDE_FROM_ALL EntryPoint.cpp)

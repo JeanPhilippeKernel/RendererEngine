@@ -6,6 +6,7 @@
 #include <ZEngine/Core/VFS/IVFSContext.h>
 #include <ZEngine/Core/VFS/VFSPath.h>
 #include <ZEngine/UI/ZUIPanel.h>
+#include <chrono>
 #include <cstdint>
 
 namespace Tetragrama::Thumbnails
@@ -72,6 +73,7 @@ namespace Tetragrama::Panels
         Tetragrama::Thumbnails::ThumbnailService* m_thumbnails                                        = nullptr;
         MaterialShadingJob                        m_material_shading                                  = {};
         MaterialShadingJob::Result                m_material_shading_result                           = MaterialShadingJob::Result::Idle;
+        std::chrono::steady_clock::time_point     m_material_shading_expires                          = {};
 
         FolderTreeCache                           m_folder_tree                                       = {};
 

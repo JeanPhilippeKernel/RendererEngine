@@ -224,8 +224,9 @@ namespace Tetragrama
         }
         [[nodiscard]] bool CanEditProjectRendererSettings() const
         {
-            return m_renderer_settings_project != nullptr;
+            return m_renderer_settings_project != nullptr && m_renderer_settings_directory && !RendererSettingsFromCookedScene();
         }
+        [[nodiscard]] bool RendererSettingsFromCookedScene() const;
         [[nodiscard]] bool SetProjectRendererSettings(const ZEngine::Rendering::RendererSettings& settings);
         enum class RendererSettingsOperation : uint8_t
         {
@@ -391,13 +392,15 @@ namespace Tetragrama
         [[nodiscard]] bool                               PublishSceneCandidate(ZEngine::EngineContext& engine, ZEngine::Helpers::Scope<EditorSceneCandidate>& candidate, uint64_t expected_epoch, uint64_t expected_generation = 0, ZEngine::ECS::SceneRequestId request = {});
 
     private:
-        ZEngine::Rendering::RendererSettings                                               m_renderer_settings         = {};
-        ZEngine::Rendering::RendererSettings                                               m_renderer_preview          = {};
-        ZEngine::Rendering::RendererSettings                                               m_renderer_operation_value  = {};
-        std::future<ZEngine::Core::VFS::VFSError>                                          m_renderer_operation_future = {};
-        RendererSettingsOperation                                                          m_renderer_operation        = RendererSettingsOperation::Idle;
-        bool                                                                               m_renderer_preview_active   = false;
-        ZEngine::Core::VFS::IVFSContext*                                                   m_renderer_settings_project = nullptr;
+        ZEngine::Rendering::RendererSettings                                               m_renderer_settings           = {};
+        ZEngine::Rendering::RendererSettings                                               m_renderer_preview            = {};
+        ZEngine::Rendering::RendererSettings                                               m_renderer_operation_value    = {};
+        std::future<ZEngine::Core::VFS::VFSError>                                          m_renderer_operation_future   = {};
+        RendererSettingsOperation                                                          m_renderer_operation          = RendererSettingsOperation::Idle;
+        bool                                                                               m_renderer_preview_active     = false;
+        ZEngine::Core::VFS::IVFSContext*                                                   m_renderer_settings_project   = nullptr;
+        ZEngine::Helpers::Ref<ZEngine::Core::VFS::VFSPublicationDirectory>                 m_renderer_settings_directory = {};
+        [[nodiscard]] bool                                                                 BindRendererSettingsProject(ZEngine::Core::VFS::IVFSContext* project);
         [[nodiscard]] bool                                                                 ValidateLuaAuthoringForPlay(ZEngine::ECS::Scene&, ZEngine::ECS::SceneDiagnostics*);
         ZEngine::Core::VFS::VFSPath                                                        m_lua_authoring_manifest = {};
         ZEngine::Gameplay::LuaProjectCatalog                                               m_lua_authoring_catalog  = {};
@@ -659,6 +662,7 @@ namespace Tetragrama
         bool                                          m_publishing_scene                = false;
         bool                                          m_processing_scene_open           = false;
         bool                                          m_closing                         = false;
+        bool                                          m_reset_workspace_pending         = false;
         // A rapid native loss/regain still cancels at the next safe mutation point.
         bool                                          m_focus_lost_pending              = false;
         bool                                          m_gizmo_focused                   = true;

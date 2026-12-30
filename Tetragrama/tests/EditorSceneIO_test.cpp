@@ -170,6 +170,18 @@ namespace Tetragrama
 {
     struct EditorPlayTransitionTestAccess
     {
+        static bool CaptureReturnView(Editor& editor, ZEngine::Applications::RenderFrameState* frame)
+        {
+            return editor.CapturePlayReturnFrame(frame);
+        }
+        static void SetCookedView(Editor& editor, bool cooked)
+        {
+            editor.m_cooked_runtime_view = cooked;
+        }
+        static void BindRendererProject(Editor& editor, ZEngine::Core::VFS::IVFSContext* project)
+        {
+            (void) editor.BindRendererSettingsProject(project);
+        }
         static bool CommitRuntime(Editor& editor, const ZEngine::Applications::RenderFrameState& view)
         {
             return editor.m_play_capture.PublishPreparedRuntime(view);
@@ -4719,6 +4731,7 @@ TEST_F(EditorSceneIOTest, CandidatePublicationRequiresTheOriginalEpochAndExclusi
 
 TEST_F(EditorSceneFileInputTest, CandidateCommitPublishesAnIndependentGenerationCoherentInitialFrame)
 {
+    App->SceneViewMode = ZEngine::Rendering::SceneViewMode::Unlit;
     LoadSlots();
     ECS.AddComponent<LightComponent>(Entity, {});
     auto* light = ECS.GetComponent<LightComponent>(Entity);
@@ -4736,6 +4749,7 @@ TEST_F(EditorSceneFileInputTest, CandidateCommitPublishesAnIndependentGeneration
     ASSERT_TRUE(Publish(candidate, App->Session.SceneEpoch()));
     ASSERT_EQ(candidate, nullptr);
     ASSERT_TRUE(Pipeline->TryReadFrameState(frame));
+    EXPECT_EQ(frame.SceneViewMode, ZEngine::Rendering::SceneViewMode::Unlit);
     EXPECT_EQ(frame.SceneGeneration, generation + 1);
     EXPECT_EQ(frame.SceneGeneration, Engine->ScenePublication.Generation());
     EXPECT_TRUE(frame.Scene.HasScene);
@@ -4752,6 +4766,36 @@ TEST_F(EditorSceneFileInputTest, CandidateCommitPublishesAnIndependentGeneration
     EXPECT_FLOAT_EQ(frame.Scene.Lights.PointLights[0].Intensity, 23.f);
     EXPECT_EQ(ECS.AliveCount(), 0u);
     Pipeline->ReleaseFrameState();
+}
+
+TEST_F(EditorSceneFileInputTest, PlayReturnViewPreservesEditorModeUnlessCooked)
+{
+    App->SceneViewMode                            = ZEngine::Rendering::SceneViewMode::Unlit;
+    ZEngine::Applications::RenderFrameState frame = {};
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::CaptureReturnView(*App, &frame));
+    EXPECT_EQ(frame.SceneViewMode, ZEngine::Rendering::SceneViewMode::Unlit);
+    EditorPlayTransitionTestAccess::SetCookedView(*App, true);
+    ASSERT_TRUE(EditorPlayTransitionTestAccess::CaptureReturnView(*App, &frame));
+    EXPECT_EQ(frame.SceneViewMode, ZEngine::Rendering::SceneViewMode::Lit);
+    EditorPlayTransitionTestAccess::SetCookedView(*App, false);
+}
+
+TEST_F(EditorSceneFileInputTest, CookedRendererSettingsCannotBePreviewedOrOverwritten)
+{
+    LoadSlots();
+    std::unique_ptr<EditorSceneCandidate> candidate = {};
+    ASSERT_TRUE(Prepare(&candidate));
+    ZEngine::Rendering::RendererSettings cooked = {};
+    cooked.AntiAliasingMode                     = ZEngine::Rendering::AntiAliasing::Taa;
+    candidate->SetCookedRendererSettings(cooked);
+    ASSERT_TRUE(Publish(candidate, App->Session.SceneEpoch()));
+    EditorPlayTransitionTestAccess::BindRendererProject(*App, &VFS);
+    EXPECT_TRUE(App->RendererSettingsFromCookedScene());
+    EXPECT_FALSE(App->CanEditProjectRendererSettings());
+    EXPECT_EQ(App->EffectiveRendererSettings(), cooked);
+    EXPECT_FALSE(App->PreviewRendererSettings({}));
+    EXPECT_FALSE(App->SetProjectRendererSettings({}));
+    EditorPlayTransitionTestAccess::BindRendererProject(*App, nullptr);
 }
 
 TEST_F(EditorSceneFileInputTest, InitialFrameCapacityFailurePreservesSceneAndCanBeRetried)
