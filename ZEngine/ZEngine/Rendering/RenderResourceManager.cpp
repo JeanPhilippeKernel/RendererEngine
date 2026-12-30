@@ -1,3 +1,4 @@
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/Maths/Geometry.h>
 #include <ZEngine/Core/Memory/TLSFSlab.h>
 #include <ZEngine/Engine.h>
@@ -54,16 +55,17 @@ namespace ZEngine::Rendering
 {
     namespace
     {
-        constexpr uint32_t       kBrdfLutResolution  = 512;
-        constexpr uint32_t       kBrdfLutSampleCount = 64;
-        constexpr uint32_t       kMaxThumbnailExtent = 512;
+        constexpr uint32_t                                           kBrdfLutResolution   = 512;
+        constexpr uint32_t                                           kBrdfLutSampleCount  = 64;
+        constexpr uint32_t                                           kMaxThumbnailExtent  = 512;
+        constexpr size_t                                             MaterialKeyWordCount = 31;
 
         // Compare/hash shader fields, not padding in the aligned GPU structure.
-        std::array<uint32_t, 30> MaterialKey(const Meshes::MeshMaterial& material)
+        Core::Containers::FixedArray<uint32_t, MaterialKeyWordCount> MaterialKey(const Meshes::MeshMaterial& material)
         {
-            std::array<uint32_t, 30>  key      = {};
-            const Core::Maths::Vec4f* colors[] = {&material.AmbientColor, &material.EmissiveColor, &material.AlbedoColor, &material.SpecularColor, &material.RoughnessColor, &material.Factors};
-            uint32_t                  index    = 0;
+            Core::Containers::FixedArray<uint32_t, MaterialKeyWordCount> key      = {};
+            const Core::Maths::Vec4f*                                    colors[] = {&material.AmbientColor, &material.EmissiveColor, &material.AlbedoColor, &material.SpecularColor, &material.RoughnessColor, &material.Factors};
+            uint32_t                                                     index    = 0;
             for (const auto* color : colors)
             {
                 for (uint32_t component = 0; component < 4; ++component)
@@ -76,7 +78,8 @@ namespace ZEngine::Rendering
             key[index++] = material.NormalMap;
             key[index++] = material.OpacityMap;
             key[index++] = material.SpecularMap;
-            key[index]   = static_cast<uint32_t>(material.AlphaMode);
+            key[index++] = static_cast<uint32_t>(material.AlphaMode);
+            key[index]   = static_cast<uint32_t>(material.Shading);
             return key;
         }
 
@@ -5466,7 +5469,7 @@ namespace ZEngine::Rendering
                     break;
                 }
                 case SceneInitialBufferStage::AllocateCullingInput:
-                    record.InitialCullingInputs[record.InitialBufferFrame] = allocator.TryAllocateBuffer(std::max(1u, record.InitialDrawCount) * sizeof(Scenes::FrustumCullingInput), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuMemoryDomain::HostUniform, "PreparedSceneCullingInput", &status);
+                    record.InitialCullingInputs[record.InitialBufferFrame] = allocator.TryAllocateBuffer(std::max(1u, record.InitialDrawCount) * sizeof(Scenes::FrustumCullingInput), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, GpuMemoryDomain::HostUniform, "PreparedSceneCullingInput", &status);
                     if (!record.InitialCullingInputs[record.InitialBufferFrame])
                     {
                         record.Error = SceneResourcePreparationError::InitialBufferAllocation;

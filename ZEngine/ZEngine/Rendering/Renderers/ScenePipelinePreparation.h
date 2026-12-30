@@ -43,7 +43,8 @@ namespace ZEngine::Rendering::Renderers
         SkyComposite,
         Grid,
         GridLabels,
-        SelectionOutline
+        SelectionOutline,
+        Fxaa
     };
 
     /// Borrowed only during one render-owner preparation pump. Each successful
@@ -60,6 +61,7 @@ namespace ZEngine::Rendering::Renderers
         const RenderResourceManager::TextureVersionPin* GridLabelFont             = nullptr;
         std::span<const Core::Memory::BufferView>       SelectionTokenBuffers     = {};
         bool                                            GridLabelsEnabled         = false;
+        std::span<const Core::Memory::BufferView>       ShadowBuffers             = {};
     };
 
     /// Render-owner host service. A successful Begin owns one transaction until

@@ -1,4 +1,5 @@
 #pragma once
+#include <ZEngine/Core/Memory/NativePages.h>
 #include <ZEngine/Core/VFS/IVFSFile.h>
 #include <ZEngine/Core/VFS/VFSRelativePath.h>
 #include <ZEngine/Core/VFS/VFSWorkingMemory.h>
@@ -128,6 +129,7 @@ namespace ZEngine::Core::VFS
 
     struct VFSMountState;
     struct VFSMountTable;
+    class VFSPublicationDirectory;
     class WatchRecoveryTree;
     struct WatchRecoverySidecar;
 
@@ -160,6 +162,7 @@ namespace ZEngine::Core::VFS
 
     private:
         friend class VFSPublicationRootLease;
+        friend class VFSPublicationDirectory;
         friend class VFSScratchRootLease;
         friend class VFSReadRootLease;
         friend struct VFSMountTable;
@@ -293,5 +296,20 @@ namespace ZEngine::Core::VFS
         {
             return VFSRootLease::AcquireChildRoot(path, output, VFSRootAccess::Publication);
         }
+    };
+
+    // A retained, target-scoped parent anchor. It exposes no parent operations:
+    // the callback receives authority only after the target directory exists.
+    class VFSPublicationDirectory final : public Helpers::RefCounted, public Memory::NativePageObject<VFSPublicationDirectory>
+    {
+    public:
+        using Callback = VFSResult<void> (*)(void*, VFSPublicationRootLease&);
+        [[nodiscard]] VFSResult<void> WithRoot(Callback callback, void* context);
+
+    private:
+        friend struct VFSMountTable;
+        VFSPublicationRootLease m_root  = {};
+        VFSRelativePath         m_child = {};
+        std::mutex              m_mutex = {};
     };
 } // namespace ZEngine::Core::VFS

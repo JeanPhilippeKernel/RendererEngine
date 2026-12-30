@@ -44,7 +44,8 @@ using namespace std::chrono_literals;
 
 namespace ZEngine
 {
-    static EngineContextPtr g_engine_ctx = nullptr;
+    static EngineContextPtr g_engine_ctx            = nullptr;
+    static bool             g_device_teardown_ready = false;
 
     // Read memory.geometry_streaming_mb from a project.json file.
     // Returns 0 if the file is absent, unparseable, or the key is missing — callers
@@ -151,6 +152,7 @@ namespace ZEngine
 
     void Engine::Initialize(Core::Memory::MemoryManager* memory, Windows::WindowConfigurationPtr window_cfg_ptr, Applications::GameApplicationPtr app)
     {
+        g_device_teardown_ready = false;
         ZENGINE_VALIDATE_ASSERT(memory != nullptr, "Engine::Initialize: memory is null — Obelisk must call MemoryManager::Initialize first")
         ZENGINE_VALIDATE_ASSERT(Logging::Logger::IsInitialized(), "Engine::Initialize: Logger not initialized — Obelisk must call Logger::Initialize first")
         ZENGINE_VALIDATE_ASSERT(Helpers::ThreadPoolHelper::IsInitialized(), "Engine::Initialize: ThreadPool not initialized — Obelisk must call ThreadPoolHelper::Initialize first")
@@ -354,8 +356,10 @@ namespace ZEngine
             }
         }
 
-        auto& cooked_uploads = g_engine_ctx->App->RenderPipeline->CookedSceneUploads;
-        if (!cooked_uploads.Drained())
+        const bool renderer_recovered = g_engine_ctx->App->RenderPipeline->RecoverAbandonedFrame();
+
+        auto&      cooked_uploads     = g_engine_ctx->App->RenderPipeline->CookedSceneUploads;
+        if (renderer_recovered && !cooked_uploads.Drained())
         {
             // The render owner has joined and producers can no longer publish.
             // No recorded upload may be submitted after this idle/loss barrier.
@@ -369,8 +373,21 @@ namespace ZEngine
             ZENGINE_VALIDATE_ASSERT(drained, "Cooked scene uploads survived joined-owner shutdown")
             (void) drained;
         }
+        else if (!renderer_recovered && !cooked_uploads.Drained())
+        {
+            ZENGINE_CORE_ERROR("Retaining cooked uploads because render recovery did not reach a safe point")
+        }
 
         Core::MainThreadScheduler::Shutdown();
+
+        if (!renderer_recovered)
+        {
+            // Workers are joined, but GPU-owned resources cannot safely be
+            // destroyed without a successful idle or a confirmed device loss.
+            ZENGINE_CORE_ERROR("Cannot safely destroy renderer resources while an abandoned frame is in flight")
+            g_engine_ctx->App->RenderPipeline->Shutdown(false);
+            return;
+        }
 
         g_engine_ctx->App->OnWorldShutdown(*g_engine_ctx);
         ZENGINE_VALIDATE_ASSERT(g_engine_ctx->SceneLoads.Drained(), "Scene work survived shutdown of its owning application")
@@ -393,7 +410,7 @@ namespace ZEngine
         }
 
         // Step 4 — destroy framebuffers, render passes, descriptor sets
-        g_engine_ctx->App->RenderPipeline->Shutdown();
+        g_engine_ctx->App->RenderPipeline->Shutdown(true);
 
         // CPU source leases owned by pending renderer/preview tasks must retire
         // before their shared cache slab. Render/import readers already joined.
@@ -413,6 +430,7 @@ namespace ZEngine
 
         // Step 13 — destroy logical device, queues, command pools
         g_engine_ctx->Device->Deinitialize();
+        g_device_teardown_ready = true;
 
         // Step 14 — destroy OS window and Vulkan surface (must follow device)
         if (g_engine_ctx->Window)
@@ -423,7 +441,13 @@ namespace ZEngine
 
     void Engine::Dispose()
     {
+        if (!g_device_teardown_ready)
+        {
+            ZENGINE_CORE_ERROR("Skipping device destruction because renderer shutdown did not reach a safe point")
+            return;
+        }
         g_engine_ctx->Device->Dispose();
+        g_device_teardown_ready = false;
 
         ZENGINE_CORE_INFO("Engine destroyed")
     }

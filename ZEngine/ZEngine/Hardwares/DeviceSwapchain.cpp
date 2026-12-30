@@ -554,6 +554,7 @@ namespace ZEngine::Hardwares
     {
         CurrentFrame           = nullptr;
         m_render_without_image = false;
+        m_acquire_wait_pending = false;
         auto& frame            = FrameContexts[frame_context_idx + FrameContextOffset];
         if (frame.Fence->GetState() == Rendering::Primitives::FenceState::Submitted)
         {
@@ -579,7 +580,8 @@ namespace ZEngine::Hardwares
         frame.ImageIndex = std::numeric_limits<uint32_t>::max();
         if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) && image_index < SwapchainImageCount)
         {
-            frame.ImageIndex = image_index;
+            frame.ImageIndex       = image_index;
+            m_acquire_wait_pending = true;
             if (result == VK_SUBOPTIMAL_KHR)
             {
                 Recreation = RecreationState::Pending;
@@ -618,21 +620,21 @@ namespace ZEngine::Hardwares
             {
                 static_cast<RenderResourceManager*>(Device->RRM)->FinishResourceFrame();
             }
-            for (const RenderWorkSubmissionCallback& callback : RenderWorkSubmittedCallbacks)
-            {
-                if (callback.Cancel)
-                {
-                    callback.Cancel(callback.Context);
-                }
-            }
-            RenderWorkSubmittedCallbacks.clear();
+            CancelPendingRenderWorkCallbacks();
         };
 
         if (!IsFrameValid())
         {
-            // Failed/zero-size acquire: no GPU work was recorded for this frame.
             IdleFrameCount.value.fetch_add(1, std::memory_order_acq_rel);
             Device->CommandBufferMgr->ResetEnqueuedBufferIndex();
+            if (m_acquire_wait_pending)
+            {
+                // A previously acquired image still owns a binary signal, and
+                // graph batches may already reference this frame's resources.
+                m_abandoned_frame = true;
+                return;
+            }
+            // Failed/zero-size acquire: no GPU work was recorded for this frame.
             discard_submission_callbacks();
             return;
         }
@@ -839,7 +841,7 @@ namespace ZEngine::Hardwares
             const auto wall_begin = std::chrono::steady_clock::now();
             const auto cpu_begin  = Profiling::ReadThreadCpuTime();
 #endif
-            const auto result = vkQueueSubmit2(queue.Handle, 1, &submit_info_1, CurrentFrame->Fence->GetHandle());
+            const auto result = SubmitRenderWork(queue.Handle, submit_info_1, CurrentFrame->Fence->GetHandle());
 #if ZENGINE_PROFILING
             const auto cpu_end = Profiling::ReadThreadCpuTime();
             const auto wall_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wall_begin).count());
@@ -866,13 +868,15 @@ namespace ZEngine::Hardwares
             ZENGINE_CORE_INFO("[VulkanSubmitTrace] present submit returned frame={} result={}", CurrentFrame->Index, static_cast<int32_t>(submit))
         }
 #endif
-        if (Device->CheckDeviceLost(submit, "Present: render work submit"))
+        if (submit != VK_SUCCESS)
         {
+            Device->CheckDeviceLost(submit, "Present: render work submit");
             ZReleaseScratch(scratch);
-            discard_submission_callbacks();
+            // Direct graph batches may already be executing. Leave callbacks
+            // queued for the next frame's idle-before-cancellation recovery.
+            ZENGINE_CORE_ERROR("Present: render work submission failed ({})", static_cast<int32_t>(submit))
             return;
         }
-        ZENGINE_VALIDATE_ASSERT(submit == VK_SUCCESS, "Failed to submit queue")
 
         // Associate an image only with a fence that Vulkan accepted for
         // submission. Aborted frames therefore leave no unsignaled association.
@@ -897,14 +901,7 @@ namespace ZEngine::Hardwares
 
         // The graphics command buffers are now owned by Vulkan. Deliver callbacks
         // before presentation: a later WSI error cannot undo this submission.
-        for (const RenderWorkSubmissionCallback& callback : RenderWorkSubmittedCallbacks)
-        {
-            if (callback.Function)
-            {
-                callback.Function(callback.Context, RenderTimeline, work_complete_value);
-            }
-        }
-        RenderWorkSubmittedCallbacks.clear();
+        DispatchRenderWorkSubmittedCallbacks(RenderTimeline, work_complete_value);
 
         ZReleaseScratch(scratch);
 
@@ -976,6 +973,152 @@ namespace ZEngine::Hardwares
         {
             RenderWorkSubmittedCallbacks.push({.Function = fn, .Cancel = cancel_fn, .Context = context});
         }
+    }
+
+    VkResult DeviceSwapchain::SubmitRenderWork(VkQueue queue, const VkSubmitInfo2& submission, VkFence fence)
+    {
+        const VkResult result = m_submit_render_work(queue, 1, &submission, fence);
+        if (result != VK_SUCCESS)
+        {
+            // Keep the reservation monotonic: other threads may already have
+            // stamped retirements with it. Recovery signals it after graph work.
+            m_skipped_render_value = RenderTimelineNextValue.load(std::memory_order_acquire);
+            Device->CommandBufferMgr->ResetEnqueuedBufferIndex();
+            m_abandoned_frame = true;
+            if (!m_render_without_image)
+            {
+                Recreation = RecreationState::FrameAborted;
+            }
+        }
+        else
+        {
+            m_acquire_wait_pending = false;
+        }
+        return result;
+    }
+
+    VkResult DeviceSwapchain::PrepareAbandonedFrameRecovery()
+    {
+        m_recovery_recreate_swapchain |= m_abandoned_frame || m_acquire_wait_pending;
+        m_recovery_pending             = true;
+        if (Device->IsDeviceLost.load(std::memory_order_acquire))
+        {
+            return VK_SUCCESS;
+        }
+        if (!m_acquire_wait_pending && !m_skipped_render_value)
+        {
+            return VK_SUCCESS;
+        }
+        if ((m_acquire_wait_pending && (!CurrentFrame || !CurrentFrame->Acquired)) || (m_skipped_render_value && !RenderTimeline))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        // Graph batches submitted independently before Present may still use
+        // objects stamped with this value. Wait for them before signalling it.
+        constexpr auto RecoveryWaitBudget = std::chrono::milliseconds(100);
+        const auto     deadline           = std::chrono::steady_clock::now() + RecoveryWaitBudget;
+        for (const auto& operation : FrameAsyncOperations)
+        {
+            if (!operation.Timeline || !operation.SignalValue)
+            {
+                continue;
+            }
+            const VkSemaphore         semaphore = operation.Timeline->GetHandle();
+            const VkSemaphoreWaitInfo info      = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &semaphore, .pValues = &operation.SignalValue};
+            const auto                now       = std::chrono::steady_clock::now();
+            if (now >= deadline)
+            {
+                return VK_TIMEOUT;
+            }
+            const uint64_t timeout = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count());
+            const VkResult status  = m_wait_semaphores(Device->LogicalDevice, &info, timeout);
+            if (status != VK_SUCCESS)
+            {
+                return status;
+            }
+        }
+        const VkSemaphoreSubmitInfo wait = {
+            .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            .semaphore = m_acquire_wait_pending ? CurrentFrame->Acquired->GetHandle() : VK_NULL_HANDLE,
+            .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        };
+        const VkSemaphoreSubmitInfo signal     = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = m_skipped_render_value ? RenderTimeline->GetHandle() : VK_NULL_HANDLE, .value = m_skipped_render_value, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        const VkSubmitInfo2         submission = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = m_acquire_wait_pending ? 1u : 0u, .pWaitSemaphoreInfos = &wait, .signalSemaphoreInfoCount = m_skipped_render_value ? 1u : 0u, .pSignalSemaphoreInfos = &signal};
+        const VkResult              result     = m_submit_render_work(Device->GetQueue(Rendering::QueueType::GRAPHIC_QUEUE).Handle, 1, &submission, VK_NULL_HANDLE);
+        if (result == VK_SUCCESS)
+        {
+            // The signal is consumed when the following device-idle wait completes.
+            m_acquire_wait_pending = false;
+            m_skipped_render_value = 0;
+        }
+        return result;
+    }
+
+    VkResult DeviceSwapchain::WaitForAbandonedWork() const
+    {
+        return m_wait_device_idle(Device->LogicalDevice);
+    }
+
+    void DeviceSwapchain::FinishAbandonedFrameRecovery()
+    {
+        if (m_recovery_recreate_swapchain && CurrentFrame && !m_render_without_image)
+        {
+            if (CurrentFrame->Acquired)
+            {
+                CurrentFrame->Acquired->SetState(Primitives::SemaphoreState::Idle);
+            }
+            CurrentFrame->ImageIndex = std::numeric_limits<uint32_t>::max();
+            Recreation               = RecreationState::Pending;
+        }
+        if (m_recovery_recreate_swapchain)
+        {
+            CurrentFrame = nullptr;
+        }
+        m_acquire_wait_pending        = false;
+        m_skipped_render_value        = 0;
+        m_abandoned_frame             = false;
+        m_recovery_pending            = false;
+        m_recovery_recreate_swapchain = false;
+    }
+
+    void DeviceSwapchain::EnqueueRenderWorkSubmittedTicketCallback(RenderWorkSubmittedTicketFn fn, void* context, uint64_t ticket, RenderWorkCancelledTicketFn cancel_fn)
+    {
+        if (fn && ticket)
+        {
+            RenderWorkSubmittedCallbacks.push({.Context = context, .TicketFunction = fn, .TicketCancel = cancel_fn, .Ticket = ticket});
+        }
+    }
+
+    void DeviceSwapchain::CancelPendingRenderWorkCallbacks()
+    {
+        for (const RenderWorkSubmissionCallback& callback : RenderWorkSubmittedCallbacks)
+        {
+            if (callback.Cancel)
+            {
+                callback.Cancel(callback.Context);
+            }
+            else if (callback.TicketCancel)
+            {
+                callback.TicketCancel(callback.Context, callback.Ticket);
+            }
+        }
+        RenderWorkSubmittedCallbacks.clear();
+    }
+
+    void DeviceSwapchain::DispatchRenderWorkSubmittedCallbacks(Primitives::Semaphore* timeline, uint64_t value)
+    {
+        for (const RenderWorkSubmissionCallback& callback : RenderWorkSubmittedCallbacks)
+        {
+            if (callback.Function)
+            {
+                callback.Function(callback.Context, timeline, value);
+            }
+            else if (callback.TicketFunction)
+            {
+                callback.TicketFunction(callback.Context, callback.Ticket, timeline, value);
+            }
+        }
+        RenderWorkSubmittedCallbacks.clear();
     }
 
     void DeviceSwapchain::ClearImageInFlightReferences(Rendering::Primitives::Fence* fence, uint32_t frame_index)

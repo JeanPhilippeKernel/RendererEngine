@@ -1,5 +1,6 @@
 #include <GLFW/glfw3.h>
 #include <ZEngine/Applications/AppRenderPipeline.h>
+#include <ZEngine/Applications/TemporalRenderState.h>
 #include <ZEngine/Core/Containers/Array.h>
 #include <ZEngine/Core/Maths/Matrix.h>
 #include <ZEngine/Core/Maths/Vec.h>
@@ -18,6 +19,7 @@
 #include <ZEngine/Windows/CoreWindow.h>
 #include <ZEngine/Windows/GLFWRuntime.h>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -71,7 +73,16 @@ namespace ZEngine::Applications
 {
     void AppRenderPipeline::Initialize(Hardwares::VulkanDevicePtr device)
     {
-        Device                  = device;
+        Device                         = device;
+        m_frame_recovery_blocked       = false;
+        m_last_recovery_error          = VK_SUCCESS;
+        m_temporal_prepare_warning     = false;
+        m_temporal_gpu_prepare_warning = false;
+        m_temporal_state_failed.value.store(false, std::memory_order_release);
+        m_temporal_status.value.store(TemporalStatus::Unknown, std::memory_order_release);
+        m_temporal_retry_frames = 0;
+        m_temporal_committed_frames.value.store(0, std::memory_order_relaxed);
+        m_temporal_reused_history_frames.value.store(0, std::memory_order_relaxed);
         RenderWorkerThreadCount = Device->CommandBufferMgr->TotalThreadCount > 0u ? Device->CommandBufferMgr->TotalThreadCount - 1u : 0u;
         SceneRenderer           = ZPushStructCtor<Rendering::Renderers::GraphicRenderer>(Device->Arena);
         ZUIRenderPass           = ZPushStructCtor<Rendering::Renderers::ZUIPass>(Device->Arena);
@@ -111,11 +122,31 @@ namespace ZEngine::Applications
         Device->SwapchainPtr->OnSwapchainResizedCtx = nullptr;
     }
 
-    void AppRenderPipeline::Shutdown()
+    void AppRenderPipeline::Shutdown(bool recovered)
     {
-        ZENGINE_VALIDATE_ASSERT(m_prepared_frame_count == 0, "Prepared frames must retire before pipeline shutdown")
+        if (!recovered)
+        {
+            ZENGINE_CORE_ERROR("Retaining GPU resources after failed abandoned-frame recovery")
+            // The render owner has joined. Do not invoke callbacks that may
+            // retire GPU resources, but prevent them from referencing CPU state
+            // after it is destroyed below.
+            if (Device && Device->SwapchainPtr)
+            {
+                Device->SwapchainPtr->RenderWorkSubmittedCallbacks.clear();
+            }
+        }
+        ZENGINE_VALIDATE_ASSERT(!recovered || m_prepared_frame_count == 0, "Prepared frames must retire before pipeline shutdown")
         ZENGINE_VALIDATE_ASSERT(OverlayMailbox.Reset(), "UI overlay mailbox has outstanding readers or writers")
-        SceneRenderer->Deinitialize();
+        if (recovered && SceneRenderer)
+        {
+            SceneRenderer->Deinitialize();
+            SceneRenderer = nullptr;
+        }
+        if (m_temporal_state)
+        {
+            m_temporal_state->Shutdown();
+            m_temporal_state = nullptr;
+        }
         if (ZUICtx)
         {
             if (Device && Device->CurrentWindow)
@@ -123,11 +154,178 @@ namespace ZEngine::Applications
                 Windows::GLFWRuntime::ResetZUITextInput(Device->CurrentWindow->GetNativeWindow());
             }
             ZEngine::UI::ZUIContextDestroy(ZUICtx);
+            ZUICtx = nullptr;
         }
         for (uint32_t i = 0; i < MaxOverlayBufferCount; ++i)
         {
             ZUIPayloadArenas[i].Shutdown();
         }
+    }
+
+    bool AppRenderPipeline::EnsureTemporalRenderState(uint32_t instance_count)
+    {
+        if (m_temporal_state && m_temporal_state->PendingTicket())
+        {
+            return false;
+        }
+        if (instance_count > Rendering::Scenes::SceneFrameData::MaxInstances)
+        {
+            m_temporal_status.value.store(TemporalStatus::InstanceLimit, std::memory_order_release);
+            if (!m_temporal_state_failed.value.exchange(true, std::memory_order_acq_rel))
+            {
+                ZENGINE_CORE_WARN("[TAA] Scene exceeds the temporal instance limit ({})", Rendering::Scenes::SceneFrameData::MaxInstances)
+            }
+            return false;
+        }
+        if (!Device || !Device->Arena)
+        {
+            m_temporal_status.value.store(TemporalStatus::AllocationFailed, std::memory_order_release);
+            return false;
+        }
+        constexpr uint32_t MinimumCapacity = 64;
+        const uint32_t     capacity        = std::bit_ceil(std::max(instance_count, MinimumCapacity));
+        if (m_temporal_state && m_temporal_state->IsInitialized() && m_temporal_state->Capacity() >= capacity)
+        {
+            m_temporal_state_failed.value.store(false, std::memory_order_release);
+            m_temporal_status.value.store(TemporalStatus::Preparing, std::memory_order_release);
+            return true;
+        }
+        if (m_temporal_retry_frames)
+        {
+            --m_temporal_retry_frames;
+            m_temporal_state_failed.value.store(true, std::memory_order_release);
+            m_temporal_status.value.store(TemporalStatus::AllocationFailed, std::memory_order_release);
+            return false;
+        }
+        if (!m_temporal_state)
+        {
+            m_temporal_state = &m_temporal_storage;
+        }
+        if (m_temporal_state->IsInitialized() ? m_temporal_state->EnsureCapacity(capacity) : m_temporal_state->Initialize(*Device->Arena, Rendering::Scenes::SceneFrameData::MaxInstances, capacity))
+        {
+            m_temporal_state_failed.value.store(false, std::memory_order_release);
+            m_temporal_status.value.store(TemporalStatus::Preparing, std::memory_order_release);
+            return true;
+        }
+        if (!m_temporal_state_failed.value.exchange(true, std::memory_order_acq_rel))
+        {
+            ZENGINE_CORE_WARN("[TAA] Temporal history allocation failed; retrying later")
+        }
+        m_temporal_retry_frames = TemporalRetryFrames;
+        m_temporal_status.value.store(TemporalStatus::AllocationFailed, std::memory_order_release);
+        return false;
+    }
+
+    void AppRenderPipeline::OnTemporalFrameSubmitted(void* context, uint64_t ticket, Rendering::Primitives::Semaphore*, uint64_t)
+    {
+        auto& pipeline = *static_cast<AppRenderPipeline*>(context);
+        if (!pipeline.m_temporal_state || pipeline.m_temporal_state->PendingTicket() != ticket)
+        {
+            // Reuse is accounting for the current ticket, not a history-validity
+            // input. A stale callback must not clear another frame's accounting.
+            return;
+        }
+        if (pipeline.m_temporal_state->Commit(ticket))
+        {
+            pipeline.m_temporal_committed_frames.value.fetch_add(1, std::memory_order_release);
+            if (pipeline.m_temporal_pending_history_reuse)
+            {
+                pipeline.m_temporal_reused_history_frames.value.fetch_add(1, std::memory_order_release);
+            }
+        }
+        else
+        {
+            pipeline.m_temporal_state->Invalidate();
+        }
+        pipeline.m_temporal_pending_history_reuse = false;
+    }
+
+    void AppRenderPipeline::OnTemporalFrameCancelled(void* context, uint64_t ticket)
+    {
+        auto& pipeline = *static_cast<AppRenderPipeline*>(context);
+        if (pipeline.m_temporal_state && pipeline.m_temporal_state->PendingTicket() == ticket)
+        {
+            pipeline.m_temporal_state->Invalidate();
+            pipeline.m_temporal_pending_history_reuse = false;
+            pipeline.m_temporal_status.value.store(TemporalStatus::SubmissionCancelled, std::memory_order_release);
+        }
+    }
+
+    bool AppRenderPipeline::RecoverAbandonedFrame()
+    {
+        if (!Device || !Device->SwapchainPtr)
+        {
+            return (!m_temporal_state || !m_temporal_state->PendingTicket()) && (!SceneRenderer || !SceneRenderer->TemporalSubmissionPending());
+        }
+        auto* const swapchain = Device->SwapchainPtr;
+        if (!swapchain->HasAbandonedFrame() && swapchain->RenderWorkSubmittedCallbacks.empty() && (!m_temporal_state || !m_temporal_state->PendingTicket()) && (!SceneRenderer || !SceneRenderer->TemporalSubmissionPending()))
+        {
+            m_last_recovery_error = VK_SUCCESS;
+            return true;
+        }
+        const auto report_failure = [&](VkResult error, bool idle) {
+            if (m_last_recovery_error != error || m_last_recovery_error_was_idle != idle)
+            {
+                if (idle)
+                {
+                    ZENGINE_CORE_ERROR("[Render] Cannot recover abandoned frame: device idle failed ({})", static_cast<int32_t>(error))
+                }
+                else
+                {
+                    ZENGINE_CORE_ERROR("[Render] Cannot prepare abandoned frame recovery ({})", static_cast<int32_t>(error))
+                }
+                m_last_recovery_error          = error;
+                m_last_recovery_error_was_idle = idle;
+            }
+        };
+        // Graph batches may already be in flight even though Present never
+        // submitted its final command buffer. Do not retire their resources
+        // until the device is idle or device loss makes progress impossible.
+        const VkResult prepared = swapchain->PrepareAbandonedFrameRecovery();
+        // Async uploads can legitimately outlive one bounded wait. Keep all
+        // frame resources intact and retry without reporting a device error.
+        if (prepared == VK_TIMEOUT)
+        {
+            return false;
+        }
+        if (prepared != VK_SUCCESS && prepared != VK_ERROR_DEVICE_LOST)
+        {
+            report_failure(prepared, false);
+            return false;
+        }
+        const VkResult idle = prepared == VK_ERROR_DEVICE_LOST || Device->IsDeviceLost.load(std::memory_order_acquire) ? VK_ERROR_DEVICE_LOST : swapchain->WaitForAbandonedWork();
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST)
+        {
+            report_failure(idle, true);
+            return false;
+        }
+        if (idle == VK_ERROR_DEVICE_LOST)
+        {
+            Device->CheckDeviceLost(idle, "Abandoned frame recovery");
+        }
+        if (Device->CommandBufferMgr)
+        {
+            Device->CommandBufferMgr->ResetEnqueuedBufferIndex();
+        }
+        if (Device->RRM)
+        {
+            static_cast<Rendering::RenderResourceManager*>(Device->RRM)->FinishResourceFrame();
+        }
+        swapchain->CancelPendingRenderWorkCallbacks();
+        swapchain->FrameAsyncOperations.clear();
+        swapchain->FinishAbandonedFrameRecovery();
+        m_last_recovery_error = VK_SUCCESS;
+        if (m_temporal_state && m_temporal_state->PendingTicket())
+        {
+            m_temporal_state->Invalidate();
+        }
+        m_temporal_pending_history_reuse = false;
+        if (SceneRenderer)
+        {
+            SceneRenderer->AbandonTemporalFrameAfterDeviceIdle();
+        }
+        ZENGINE_CORE_WARN("[Render] Recovered an abandoned frame; temporal history was discarded")
+        return true;
     }
 
     bool AppRenderPipeline::ResizeRenderTarget(uint32_t w, uint32_t h)
@@ -187,6 +385,12 @@ namespace ZEngine::Applications
     bool AppRenderPipeline::BeginFrame(bool render_without_primary)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.BeginFrame");
+        if (!RecoverAbandonedFrame())
+        {
+            m_frame_recovery_blocked = true;
+            return false;
+        }
+        m_frame_recovery_blocked = false;
         PumpReturnViewRefresh();
         Device->FlushShaderReloadRequests();
         if (Device->PipelineStateCache)
@@ -338,6 +542,10 @@ namespace ZEngine::Applications
     void AppRenderPipeline::EndFrame()
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.EndFrame");
+        if (m_frame_recovery_blocked)
+        {
+            return;
+        }
         if (!Device->SwapchainPtr->IsFrameValid())
         {
             Device->SwapchainPtr->Present();
@@ -360,6 +568,10 @@ namespace ZEngine::Applications
         // Present before SubmitAsyncUploads: texture upload ops go into the deferred
         // queues and are waited on by the next frame's submit_1, not the current one.
         Device->SwapchainPtr->Present();
+        if (Device->SwapchainPtr->HasAbandonedFrame())
+        {
+            return;
+        }
         if (Device->RRM)
         {
             static_cast<Rendering::RenderResourceManager*>(Device->RRM)->SubmitAsyncUploads();
@@ -369,6 +581,19 @@ namespace ZEngine::Applications
     void AppRenderPipeline::RenderScene(const RenderFrameState& state, const Rendering::Renderers::ZUIRenderPayload* overlay)
     {
         ZENGINE_PROFILE_SCOPE("SceneLoad.Render.RecordScene");
+        // A second scene record before Present would overwrite the first
+        // graph's pending resources. Leave the first ticket with its owner.
+        if (m_temporal_state && m_temporal_state->PendingTicket())
+        {
+            if (!m_pending_scene_warning)
+            {
+                ZENGINE_CORE_WARN("[Render] Scene recording skipped while the previous submission is pending")
+                m_pending_scene_warning = true;
+            }
+            return;
+        }
+        m_pending_scene_warning = false;
+        m_temporal_status.value.store(state.RendererSettings.AntiAliasingMode == Rendering::AntiAliasing::Taa ? TemporalStatus::Preparing : TemporalStatus::Disabled, std::memory_order_release);
         const auto&                                                      scene              = state.Scene;
         auto                                                             swpachain          = Device->SwapchainPtr;
         auto                                                             frame_index        = swpachain->CurrentFrame->Index;
@@ -377,6 +602,8 @@ namespace ZEngine::Applications
         Rendering::RenderResourceManager::SceneResourcePreparationResult retained_resources = {};
         if (state.SceneResources && (!rrm || !rrm->PollSceneResourcePreparation(state.SceneResources, &retained_resources)))
         {
+            if (state.RendererSettings.AntiAliasingMode == Rendering::AntiAliasing::Taa)
+                m_temporal_status.value.store(TemporalStatus::SceneIncomplete, std::memory_order_release);
             return;
         }
         const bool                            cooked_resources  = state.SceneResources && retained_resources.Cooked;
@@ -384,13 +611,48 @@ namespace ZEngine::Applications
         const bool                            use_initial_frame = rrm && state.SceneResources && rrm->GetPreparedSceneFrame(state.SceneResources, &initial_frame);
         if (use_initial_frame && !rrm->GetFramePreparedSceneFrame(state.SceneResources, &initial_frame))
         {
+            if (state.RendererSettings.AntiAliasingMode == Rendering::AntiAliasing::Taa)
+                m_temporal_status.value.store(TemporalStatus::SceneIncomplete, std::memory_order_release);
             return; // Never replace a required initial dependency with a partial draw.
         }
-        const bool  use_initial_view = use_initial_frame && initial_frame.View.Captured;
-        const auto& camera           = use_initial_view ? initial_frame.View.Camera : state.Camera;
+        const bool use_initial_view   = use_initial_frame && initial_frame.View.Captured;
+        const auto original_camera    = use_initial_view ? initial_frame.View.Camera : state.Camera;
+        auto       camera             = original_camera;
+        bool       temporal_requested = state.RendererSettings.AntiAliasingMode == Rendering::AntiAliasing::Taa && !use_initial_frame && EnsureTemporalRenderState(scene.InstanceCount);
+        if (!temporal_requested)
+        {
+            SceneRenderer->DisableTemporalFrame();
+            if (m_temporal_state)
+            {
+                m_temporal_state->Invalidate();
+            }
+        }
+        constexpr uint64_t TemporalContentOffset = 14695981039346656037ULL;
+        uint64_t           temporal_content      = TemporalContentOffset;
+        if (temporal_requested)
+        {
+            AppendTemporalContent(temporal_content, &state.SkyRevision, sizeof(state.SkyRevision));
+            AppendTemporalContent(temporal_content, &state.SceneViewMode, sizeof(state.SceneViewMode));
+            AppendTemporalShadowDiscontinuities(temporal_content, state.RendererSettings.Shadows);
+            // Preserve history for continuous light animation, but reject it
+            // when a light is added, removed, switched on or switched off.
+            AppendTemporalLightDiscontinuities(temporal_content, scene.Lights);
+        }
+        Rendering::TemporalViewFrame temporal_frame = {};
+        TemporalFrameGuard           temporal_guard(m_temporal_state);
+        SceneRenderer->SetViewMode(state.SceneViewMode);
+        SceneRenderer->SetRendererSettings(state.RendererSettings);
+        if (!SceneRenderer->PrepareCascadeShadows(frame_index, camera, use_initial_frame ? initial_frame.Lights : scene.Lights, state.RendererSettings.Shadows))
+        {
+            if (temporal_requested)
+                m_temporal_status.value.store(TemporalStatus::GpuPreparationFailed, std::memory_order_release);
+            return;
+        }
 
         if (!SceneRenderer->ApplySkyConfig(state.Sky, state.CelestialLight, state.SkyRevision, state.SceneGeneration, state.SceneResources))
         {
+            if (temporal_requested)
+                m_temporal_status.value.store(TemporalStatus::SceneIncomplete, std::memory_order_release);
             return; // Never draw a newly published scene with another world's sky.
         }
         auto*      capture           = m_authoring_capture.load(std::memory_order_acquire);
@@ -406,14 +668,16 @@ namespace ZEngine::Applications
         SceneRenderer->ApplyGizmo(state.Gizmo);
         SceneRenderer->ApplySelectionOutline(state.SelectionOutline.Enabled());
 
-        auto*      gpu                     = SceneRenderer->RenderSceneData;
+        auto* gpu                                  = SceneRenderer->RenderSceneData;
+        gpu->ShadowIndirectValid                   = false;
         // Begin exactly once. A mailbox may retain the same request for several
         // render opportunities while it waits for a free consumer slot.
-        const auto object_pick             = state.ObjectPick;
-        const auto hover_pick              = state.HoverPick;
-        const bool record_object_pick      = object_pick.Valid() && object_pick.Begin(object_pick.Context);
-        const bool record_hover_pick       = hover_pick.Valid() && hover_pick.Begin(hover_pick.Context);
-        bool       prepared_frame_complete = true;
+        const auto              object_pick        = state.ObjectPick;
+        const auto              hover_pick         = state.HoverPick;
+        const bool              record_object_pick = object_pick.Valid() && object_pick.Begin(object_pick.Context);
+        const bool              record_hover_pick  = hover_pick.Valid() && hover_pick.Begin(hover_pick.Context);
+        RenderFrameRequestGuard request_guard(object_pick, record_object_pick, hover_pick, record_hover_pick, capture_recording ? capture : nullptr, state.AuthoringMaterialCapture);
+        bool                    prepared_frame_complete = true;
 
         {
             auto         scratch   = ZGetScratch(&Engine::GetContext()->UIContextArena);
@@ -427,12 +691,24 @@ namespace ZEngine::Applications
             Core::Containers::Array<Rendering::Scenes::FrustumCullingInput> culling_inputs;
             Core::Containers::Array<TransparentCommand>                     transparent_inputs{};
             Core::Containers::Array<Core::Maths::Mat4f>                     transforms;
+            Core::Containers::Array<Rendering::TemporalMotionInstance>      temporal_instances;
             Core::Containers::Array<uint32_t>                               selection_token_states;
             const uint32_t                                                  draw_capacity = use_initial_frame ? static_cast<uint32_t>(initial_frame.Draws.size()) : scene.InstanceCount * 4;
             allocs.init(scratch.Arena, draw_capacity);
             culling_inputs.init(scratch.Arena, draw_capacity);
             transparent_inputs.init(scratch.Arena, draw_capacity);
             transforms.init(scratch.Arena, use_initial_frame ? initial_frame.Transforms.size() : scene.InstanceCount);
+            if (temporal_requested)
+            {
+                temporal_instances.m_allocator = scratch.Arena;
+                if (!temporal_instances.try_reserve(scene.InstanceCount))
+                {
+                    m_temporal_status.value.store(TemporalStatus::AllocationFailed, std::memory_order_release);
+                    temporal_requested = false;
+                    SceneRenderer->DisableTemporalFrame();
+                    m_temporal_state->Invalidate();
+                }
+            }
             if (state.SelectionOutline.Enabled())
             {
                 const auto token_count = use_initial_frame ? static_cast<uint32_t>(initial_frame.Draws.size()) + 1 : Rendering::Scenes::SceneData::MAX_DRAW_COMMANDS + 1;
@@ -540,6 +816,10 @@ namespace ZEngine::Applications
                 const auto     world_bounds = Rendering::Scenes::MakeDrawWorldBounds(inst.Transform, mesh->BoundsCenter, mesh->BoundsRadius);
 
                 transforms.push(inst.Transform);
+                if (temporal_requested)
+                {
+                    temporal_instances.push({.Transform = inst.Transform, .Mesh = inst.MeshUUID, .GeometryVersion = geometry.Version, .Entity = inst.Entity});
+                }
                 uint32_t transform_idx = static_cast<uint32_t>(transforms.size() - 1);
 
                 for (uint32_t sub_i = 0; sub_i < static_cast<uint32_t>(mesh->SubMeshes.size()); ++sub_i)
@@ -554,6 +834,12 @@ namespace ZEngine::Applications
                     {
                         prepared_frame_complete = false;
                         continue;
+                    }
+                    if (temporal_requested)
+                    {
+                        // Texture and shading changes are discrete; scalar
+                        // material edits continue to blend through history.
+                        AppendTemporalMaterialDiscontinuities(temporal_content, material.Material);
                     }
                     if (capture_recording)
                     {
@@ -581,6 +867,35 @@ namespace ZEngine::Applications
             const bool prepared_presentation     = use_initial_frame && initial_frame.PresentationPrepared;
             gpu->OpaqueIndirectCommandCount      = prepared_presentation ? initial_frame.OpaqueDrawCount : static_cast<uint32_t>(culling_inputs.size());
             gpu->TransparentIndirectCommandCount = prepared_presentation ? static_cast<uint32_t>(initial_frame.Draws.size()) - initial_frame.OpaqueDrawCount : static_cast<uint32_t>(transparent_inputs.size());
+            const auto& shadow_data              = SceneRenderer->ShadowData();
+            if (!prepared_presentation && shadow_data.Count && gpu->OpaqueIndirectCommandCount <= Rendering::Scenes::SceneData::MAX_DRAW_COMMANDS && gpu->ShadowIndirectBuffers[frame_index].Handle)
+            {
+                Core::Containers::Array<VkDrawIndirectCommand> shadow_commands;
+                shadow_commands.m_allocator = scratch.Arena;
+                bool uploaded               = shadow_commands.try_reserve(gpu->OpaqueIndirectCommandCount);
+                for (uint32_t cascade = 0; cascade < shadow_data.Count && uploaded; ++cascade)
+                {
+                    shadow_commands.clear();
+                    const auto frustum = Rendering::Shadows::BuildCascadeFrustum(shadow_data.LightViewProjection[cascade]);
+                    for (const auto& input : culling_inputs)
+                    {
+                        if (Rendering::Shadows::IntersectsCascade(frustum, input.WorldBounds))
+                        {
+                            shadow_commands.push(input.Command);
+                        }
+                    }
+                    gpu->ShadowIndirectCounts[cascade] = static_cast<uint32_t>(shadow_commands.size());
+                    if (!shadow_commands.empty())
+                    {
+                        VkResult     status = VK_SUCCESS;
+                        const size_t offset = size_t(cascade) * Rendering::Scenes::SceneData::MAX_DRAW_COMMANDS * sizeof(VkDrawIndirectCommand);
+                        uploaded            = Device->GpuMem.WriteHostBuffer(gpu->ShadowIndirectBuffers[frame_index], shadow_commands.data(), shadow_commands.size() * sizeof(VkDrawIndirectCommand), offset, &status);
+                        if (!uploaded)
+                            Device->CheckDeviceLost(status, "Cascade shadow indirect upload");
+                    }
+                }
+                gpu->ShadowIndirectValid = uploaded;
+            }
             if (transparent_inputs.size() > 1)
             {
                 std::sort(transparent_inputs.data(), transparent_inputs.data() + transparent_inputs.size(), [](const TransparentCommand& a, const TransparentCommand& b) { return Rendering::Materials::TransparentDepthBefore(a.ViewDepth, a.Input.Command.firstInstance, b.ViewDepth, b.Input.Command.firstInstance); });
@@ -629,6 +944,36 @@ namespace ZEngine::Applications
                 rrm->UpdateBuffer(gpu->SelectionTokenStateBuffers[frame_index], selection_token_states.data(), selection_token_states.size() * sizeof(uint32_t));
             }
 
+            if (temporal_requested && prepared_frame_complete)
+            {
+                if (m_temporal_state->Prepare(state.SceneGeneration, temporal_content, view_width, view_height, original_camera, {temporal_instances.data(), temporal_instances.size()}, &temporal_frame, state.RendererSettings.Taa))
+                {
+                    m_temporal_prepare_warning = false;
+                    temporal_guard.Arm(temporal_frame.Temporal.Ticket);
+                    camera.Projection = temporal_frame.Projection;
+                    vp                = camera.Projection * camera.View;
+                    ExtractFrustumPlanes(vp, planes);
+                }
+                else
+                {
+                    m_temporal_status.value.store(TemporalStatus::FramePreparationFailed, std::memory_order_release);
+                    if (!m_temporal_prepare_warning)
+                    {
+                        ZENGINE_CORE_WARN("[TAA] Temporal frame preparation failed; check for invalid camera or transform data")
+                        m_temporal_prepare_warning = true;
+                    }
+                    temporal_requested = false;
+                    SceneRenderer->DisableTemporalFrame();
+                    m_temporal_state->Invalidate();
+                }
+            }
+            else if (temporal_requested)
+            {
+                m_temporal_status.value.store(TemporalStatus::SceneIncomplete, std::memory_order_release);
+                temporal_requested = false;
+                SceneRenderer->DisableTemporalFrame();
+                m_temporal_state->Invalidate();
+            }
             for (uint32_t i = 0; i < 6; ++i)
             {
                 gpu->CullingPushConstants.FrustumPlanes[i] = Vec4f(planes[i].x, planes[i].y, planes[i].z, planes[i].w);
@@ -667,18 +1012,62 @@ namespace ZEngine::Applications
             // The request has been declared before DrawScene rebuilds the graph.
             // The completion callback owns the final Submitted -> Completed edge.
             object_pick.Submitted(object_pick.Context);
+            request_guard.ObjectSubmitted();
         }
         if (record_hover_pick)
         {
             SceneRenderer->RequestObjectIdPick({.X = hover_pick.X, .Y = hover_pick.Y, .Callback = hover_pick.Complete, .Cancelled = hover_pick.Cancelled, .Context = hover_pick.Context});
             hover_pick.Submitted(hover_pick.Context);
+            request_guard.HoverSubmitted();
+        }
+        const Rendering::TemporalJitter jitter_delta = {temporal_frame.Temporal.Jitter.X - temporal_frame.Temporal.PreviousJitter.X, temporal_frame.Temporal.Jitter.Y - temporal_frame.Temporal.PreviousJitter.Y};
+        if (temporal_requested && !SceneRenderer->PrepareTemporalFrame(frame_index, view_width, view_height, m_temporal_state->PreviousTransforms(), m_temporal_state->PreviousValidity(), temporal_frame.PreviousViewProjection, temporal_frame.Temporal.HistoryValid, jitter_delta, temporal_frame.Temporal.Jitter, original_camera.Projection))
+        {
+            m_temporal_status.value.store(Rendering::Renderers::GraphicRenderer::SupportsTemporalProjection(original_camera.Projection) ? TemporalStatus::GpuPreparationFailed : TemporalStatus::ProjectionUnsupported, std::memory_order_release);
+            if (!m_temporal_gpu_prepare_warning)
+            {
+                ZENGINE_CORE_WARN("[TAA] Temporal GPU frame preparation failed; rendering without temporal resolve")
+                m_temporal_gpu_prepare_warning = true;
+            }
+            (void) m_temporal_state->Cancel(temporal_frame.Temporal.Ticket);
+            temporal_guard.Release();
+            m_temporal_state->Invalidate();
+            temporal_requested                           = false;
+            camera                                       = original_camera;
+            constexpr uint32_t FrustumPlaneCount         = 6;
+            FrustumPlane       planes[FrustumPlaneCount] = {};
+            ExtractFrustumPlanes(camera.Projection * camera.View, planes);
+            for (uint32_t index = 0; index < FrustumPlaneCount; ++index)
+            {
+                gpu->CullingPushConstants.FrustumPlanes[index] = Vec4f(planes[index].x, planes[index].y, planes[index].z, planes[index].w);
+            }
+        }
+        else if (temporal_requested)
+        {
+            m_temporal_gpu_prepare_warning = false;
         }
         SceneRenderer->BeginSkyFrame(camera);
         if (prepared_frame_complete && state.SceneCapture.Context && state.SceneCapture.Begin && state.SceneCapture.Complete && state.SceneCapture.Cancelled && state.SceneCapture.Begin(state.SceneCapture.Context, state.RenderTargetW, state.RenderTargetH, state.SceneGeneration))
         {
             SceneRenderer->RequestSceneColorCapture(state.SceneCapture.Complete, state.SceneCapture.Cancelled, state.SceneCapture.Context);
         }
-        auto* const recorded = SceneRenderer->DrawScene(frame_index, thread_index, CurrentCmdBuf, camera, use_initial_frame ? &initial_frame : nullptr);
+        auto* const recorded = SceneRenderer->DrawScene(frame_index, thread_index, CurrentCmdBuf, camera, original_camera, use_initial_frame ? &initial_frame : nullptr);
+        if (temporal_requested)
+        {
+            if (recorded && SceneRenderer->TemporalFrameRecorded())
+            {
+                m_temporal_status.value.store(TemporalStatus::Active, std::memory_order_release);
+                m_temporal_pending_history_reuse = SceneRenderer->TemporalFrameReusesHistory();
+                Device->SwapchainPtr->EnqueueRenderWorkSubmittedTicketCallback(&AppRenderPipeline::OnTemporalFrameSubmitted, this, temporal_frame.Temporal.Ticket, &AppRenderPipeline::OnTemporalFrameCancelled);
+                temporal_guard.Release();
+            }
+            else
+            {
+                m_temporal_status.value.store(TemporalStatus::ResolveNotRecorded, std::memory_order_release);
+                m_temporal_state->Invalidate();
+                temporal_guard.Release();
+            }
+        }
         if (m_viewport_export)
         {
             m_viewport_export->FinishRecording(*Device, recorded != nullptr);
@@ -687,9 +1076,14 @@ namespace ZEngine::Applications
         {
             CurrentCmdBuf = recorded;
         }
-        if (capture_recording && capture->EndRecording(prepared_frame_complete && recorded))
+        if (capture_recording)
         {
-            Device->SwapchainPtr->EnqueueRenderWorkSubmittedCallback(&AppRenderPipeline::OnAuthoringCaptureSubmitted, capture, &AppRenderPipeline::OnAuthoringCaptureCancelled);
+            const bool awaiting_submission = capture->EndRecording(prepared_frame_complete && recorded);
+            request_guard.CaptureFinished();
+            if (awaiting_submission)
+            {
+                Device->SwapchainPtr->EnqueueRenderWorkSubmittedCallback(&AppRenderPipeline::OnAuthoringCaptureSubmitted, capture, &AppRenderPipeline::OnAuthoringCaptureCancelled);
+            }
         }
         // A rejected graph leaves the acquired primary buffer open for the
         // presentation bridge, but is not a recorded first scene frame.

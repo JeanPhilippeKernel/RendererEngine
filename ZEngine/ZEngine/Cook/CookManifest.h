@@ -1,10 +1,12 @@
 #pragma once
 #include <ZEngine/Cook/CookDependencyGraph.h>
 #include <ZEngine/Cook/CookFingerprint.h>
+#include <ZEngine/Rendering/RendererSettings.h>
 
 namespace ZEngine::Cook
 {
-    inline constexpr uint32_t CookManifestVersion = 1;
+    inline constexpr uint32_t CookManifestVersion         = 1;
+    inline constexpr uint32_t CookManifestRendererVersion = 2;
 
     // Scene-indexed, like CookAssetResult. Captured source bytes and encoded
     // object bytes have different digests. No parsed document is retained here.
@@ -17,11 +19,12 @@ namespace ZEngine::Cook
 
     struct CookManifestInput
     {
-        const CookDependencyGraph*                         Graph  = nullptr;
-        CookRecipeKeys                                     Recipe = {};
-        Core::Containers::ArrayView<const CookAssetResult> Assets = {};
-        Core::Containers::ArrayView<const CookSceneResult> Scenes = {};
-        const CookLimits*                                  Limits = nullptr;
+        const CookDependencyGraph*                         Graph    = nullptr;
+        CookRecipeKeys                                     Recipe   = {};
+        Core::Containers::ArrayView<const CookAssetResult> Assets   = {};
+        Core::Containers::ArrayView<const CookSceneResult> Scenes   = {};
+        const CookLimits*                                  Limits   = nullptr;
+        const Rendering::RendererSettings*                 Renderer = nullptr;
     };
 
     struct CookManifestOutput
@@ -30,7 +33,7 @@ namespace ZEngine::Cook
         uint64_t  Bytes  = 0;
     };
 
-    // Allocation-free canonical manifest v1 emission from finalized graph and
+    // Allocation-free canonical manifest emission from finalized graph and
     // index-stable results. Supply NodeCount + SceneCount uint32_t words, charged
     // by the caller. Reuses them for descriptor-conflict and scene-order sorts;
     // never mutates graph/result tables. Validates/measures before the first
@@ -94,6 +97,10 @@ namespace ZEngine::Cook
         {
             return m_recipe;
         }
+        [[nodiscard]] const Rendering::RendererSettings& RendererSettings() const noexcept
+        {
+            return m_renderer_settings;
+        }
         [[nodiscard]] Core::Containers::ArrayView<const CookManifestScene> Scenes() const noexcept
         {
             return {m_scenes, m_scene_count};
@@ -108,14 +115,15 @@ namespace ZEngine::Cook
         [[nodiscard]] const CookManifestAsset*                             FindAsset(const CookAssetIdentity&) const noexcept;
 
     private:
-        ICookAllocator*    m_allocator    = nullptr;
-        void*              m_block        = nullptr;
-        CookManifestScene* m_scenes       = nullptr;
-        CookManifestAsset* m_assets       = nullptr;
-        CookAssetIdentity* m_roots        = nullptr;
-        CookDependency*    m_dependencies = nullptr;
-        uint32_t           m_scene_count  = 0;
-        uint32_t           m_asset_count  = 0;
-        CookRecipeKeys     m_recipe       = {};
+        ICookAllocator*             m_allocator         = nullptr;
+        void*                       m_block             = nullptr;
+        CookManifestScene*          m_scenes            = nullptr;
+        CookManifestAsset*          m_assets            = nullptr;
+        CookAssetIdentity*          m_roots             = nullptr;
+        CookDependency*             m_dependencies      = nullptr;
+        uint32_t                    m_scene_count       = 0;
+        uint32_t                    m_asset_count       = 0;
+        CookRecipeKeys              m_recipe            = {};
+        Rendering::RendererSettings m_renderer_settings = {};
     };
 } // namespace ZEngine::Cook

@@ -761,6 +761,14 @@ namespace ZEngine::Rendering::Renderers
         {
             return false;
         }
+        /// @brief Whether the graph may record this pass on a secondary worker.
+        /// @details Return false when recording must observe an earlier pass's
+        /// primary recording result. The graph still uses RecordDraw() inside
+        /// its managed rendering scope on the primary command buffer.
+        virtual bool AllowSecondaryRecording() const
+        {
+            return true;
+        }
         /// @brief Returns graph scheduling and culling metadata for this pass.
         virtual RGPassFlags GetPassFlags() const
         {
@@ -891,6 +899,7 @@ namespace ZEngine::Rendering::Renderers
         RGResourceHandle                                          ImportBuffer(cstring name, const Core::Memory::BufferView* buffer, RGResourceState initial_state = {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
         /// @brief Rebinds an imported buffer for the active frame without recompiling declarations.
         bool                                                      UpdateImportedBuffer(cstring name, const Core::Memory::BufferView* buffer);
+        bool                                                      UpdateOrImportBuffer(cstring name, const Core::Memory::BufferView* buffer);
         /// @brief Returns the latest compiled transient-memory snapshot.
         const RGTransientStatistics&                              GetTransientStatistics() const;
         /// @brief Returns timings from the most recently recycled frame context.

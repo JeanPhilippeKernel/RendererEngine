@@ -34,8 +34,11 @@ namespace ZEngine::Rendering::Renderers
             {             RGSceneDescriptorProfile::Lighting,           "GBufferSampler",         SceneDescriptorSampler::Wrap},
             {             RGSceneDescriptorProfile::Lighting,       "EnvironmentSampler",        SceneDescriptorSampler::Clamp},
             {          RGSceneDescriptorProfile::Transparent,       "EnvironmentSampler",        SceneDescriptorSampler::Clamp},
+            {             RGSceneDescriptorProfile::Lighting,            "ShadowSampler", SceneDescriptorSampler::NearestClamp},
+            {          RGSceneDescriptorProfile::Transparent,            "ShadowSampler", SceneDescriptorSampler::NearestClamp},
             {RGSceneDescriptorProfile::EnvironmentBackground, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {          RGSceneDescriptorProfile::ToneMapping, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
+            {                 RGSceneDescriptorProfile::Fxaa, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {           RGSceneDescriptorProfile::SkyViewLut, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {    RGSceneDescriptorProfile::AerialPerspective, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
             {         RGSceneDescriptorProfile::SkyComposite, "LinearClampToEdgeSampler",        SceneDescriptorSampler::Clamp},
@@ -64,6 +67,8 @@ namespace ZEngine::Rendering::Renderers
         }
         if (profile == RGSceneDescriptorProfile::ToneMapping && type == Specifications::DescriptorType::SAMPLED_IMAGE && std::strcmp(name, "SceneColor") == 0)
         {
+            // Prepared initial frames do not use TAA. On subsequent graph
+            // compilation ToneMappingPass::Prepare rebinds the current input.
             return composited ? SceneRenderTarget::HdrComposited : SceneRenderTarget::HdrColor;
         }
         struct Recipe
@@ -74,10 +79,19 @@ namespace ZEngine::Rendering::Renderers
             Specifications::DescriptorType Type    = Specifications::DescriptorType::SAMPLED_IMAGE;
         };
         static constexpr Recipe recipes[] = {
+            {RGSceneDescriptorProfile::Fxaa, "InputColor", SceneRenderTarget::ToneMapped},
             {RGSceneDescriptorProfile::Lighting, "GBufferAlbedoAO", SceneRenderTarget::AlbedoAO},
             {RGSceneDescriptorProfile::Lighting, "GBufferNormalRoughness", SceneRenderTarget::NormalRoughness},
             {RGSceneDescriptorProfile::Lighting, "GBufferMetallicEmissive", SceneRenderTarget::MetallicEmissive},
             {RGSceneDescriptorProfile::Lighting, "GBufferDepth", SceneRenderTarget::Depth},
+            {RGSceneDescriptorProfile::Lighting, "ShadowMap0", SceneRenderTarget::Shadow0},
+            {RGSceneDescriptorProfile::Lighting, "ShadowMap1", SceneRenderTarget::Shadow1},
+            {RGSceneDescriptorProfile::Lighting, "ShadowMap2", SceneRenderTarget::Shadow2},
+            {RGSceneDescriptorProfile::Lighting, "ShadowMap3", SceneRenderTarget::Shadow3},
+            {RGSceneDescriptorProfile::Transparent, "ShadowMap0", SceneRenderTarget::Shadow0},
+            {RGSceneDescriptorProfile::Transparent, "ShadowMap1", SceneRenderTarget::Shadow1},
+            {RGSceneDescriptorProfile::Transparent, "ShadowMap2", SceneRenderTarget::Shadow2},
+            {RGSceneDescriptorProfile::Transparent, "ShadowMap3", SceneRenderTarget::Shadow3},
             {RGSceneDescriptorProfile::Grid, "SceneDepth", SceneRenderTarget::Depth},
             {RGSceneDescriptorProfile::GridLabels, "SceneDepth", SceneRenderTarget::Depth},
             {RGSceneDescriptorProfile::SelectionOutline, "ObjectId", SceneRenderTarget::ObjectId},

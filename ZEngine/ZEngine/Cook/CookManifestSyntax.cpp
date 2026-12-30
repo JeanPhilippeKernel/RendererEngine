@@ -394,7 +394,7 @@ namespace ZEngine::Cook::Detail
         {
             return fail(CookDiagnosticCode::InvalidManifest, VFS::VFSError::Corrupted, "Manifest version must use the exact unsigned integer JSON spelling.");
         }
-        if (pass.Header.Version != CookManifestVersion)
+        if (pass.Header.Version != CookManifestVersion && pass.Header.Version != CookManifestRendererVersion)
         {
             return fail(CookDiagnosticCode::UnsupportedVersion, VFS::VFSError::Unsupported, "Manifest version is absent, invalid or unsupported.");
         }

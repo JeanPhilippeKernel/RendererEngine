@@ -15,6 +15,11 @@ namespace ZEngine::Rendering::Renderers
         builder->ReadBuffer(RendererBufferName::RenderData, "DrawDataSB");
         builder->ReadBuffer(RendererBufferName::Material, "MatSB");
         builder->ReadBuffer(RendererBufferName::Light, "LightSB");
+        builder->ReadBuffer(RendererBufferName::Shadows, "ShadowSB");
+        for (uint32_t index = 0; index < Shadows::CascadeCount; ++index)
+        {
+            builder->ReadTexture(ShadowInput(index), RendererResourceName::ShadowMapNames[index]);
+        }
         builder->ReadIndirectBuffer(RendererBufferName::CulledIndirect);
         builder->ReadBindless();
         builder->ReadDepth(RendererResourceName::FrameDepthRenderTargetName);
@@ -44,7 +49,7 @@ namespace ZEngine::Rendering::Renderers
         return true;
     }
 
-    void TransparentPass::Prepare(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr, RenderGraphResourceInspectorPtr, RenderPasses::RenderPass* pass)
+    void TransparentPass::Prepare(Hardwares::VulkanDevicePtr device, Scenes::SceneDataPtr, RenderGraphResourceInspectorPtr inspector, RenderPasses::RenderPass* pass)
     {
         if (!device || !pass)
         {
@@ -57,7 +62,19 @@ namespace ZEngine::Rendering::Renderers
         gp->SetTexture("DiffuseIrradiance", m_environment_lighting.DiffuseIrradiance);
         gp->SetTexture("SpecularEnvironment", m_environment_lighting.SpecularEnvironment);
         gp->SetTexture("BrdfIntegrationLut", m_environment_lighting.BrdfIntegrationLut);
+        if (inspector)
+        {
+            for (uint32_t index = 0; index < Shadows::CascadeCount; ++index)
+            {
+                const auto shadow = inspector->GetRenderTarget(ShadowInput(index));
+                if (shadow.Valid())
+                {
+                    gp->SetTexture(RendererResourceName::ShadowMapNames[index], shadow);
+                }
+            }
+        }
         gp->SetSampler("EnvironmentSampler", device->GlobalLinearClampToEdgeSamplerImageInfo);
+        gp->SetSampler("ShadowSampler", device->GlobalNearestClampToEdgeSamplerImageInfo);
     }
 
     bool TransparentPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr commands)
@@ -72,6 +89,7 @@ namespace ZEngine::Rendering::Renderers
         commands->BindPipeline(gp->Pipeline);
         commands->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1u);
         EnvironmentLightingPushConstants environment = {};
+        environment.ViewMode                         = static_cast<uint32_t>(m_view_mode);
         for (uint32_t index = 0; index < 3; ++index)
         {
             environment.TintIntensity[index] = m_sky_config.EnvironmentTint[index] * m_sky_config.EnvironmentIntensity;

@@ -81,6 +81,12 @@ set(MATERIAL_ALPHA_SOURCE "${CMAKE_SOURCE_DIR}/Resources/Shaders/material_alpha.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MATERIAL_ALPHA_SOURCE}")
 file(READ "${MATERIAL_ALPHA_SOURCE}" MATERIAL_ALPHA_SOURCE)
 configure_file(Rendering/MaterialAlphaShaderSource.h.in "generated/MaterialAlphaShaderSource.h" @ONLY)
+set(TEMPORAL_RESOLVE_VERTEX_SOURCE "${CMAKE_SOURCE_DIR}/Resources/Shaders/temporal_resolve.vert")
+set(TEMPORAL_RESOLVE_FRAGMENT_SOURCE "${CMAKE_SOURCE_DIR}/Resources/Shaders/temporal_resolve.frag")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TEMPORAL_RESOLVE_VERTEX_SOURCE}" "${TEMPORAL_RESOLVE_FRAGMENT_SOURCE}")
+file(READ "${TEMPORAL_RESOLVE_VERTEX_SOURCE}" TEMPORAL_RESOLVE_VERTEX_SOURCE)
+file(READ "${TEMPORAL_RESOLVE_FRAGMENT_SOURCE}" TEMPORAL_RESOLVE_FRAGMENT_SOURCE)
+configure_file(Rendering/TemporalResolveShaderSources.h.in "generated/TemporalResolveShaderSources.h" @ONLY)
 set_property(SOURCE Rendering/GpuAllocatorTest.cpp Misc/AuxiliaryZUITestSupport.cpp APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
 

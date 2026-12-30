@@ -1,11 +1,15 @@
 # ZEngine — Shadow Mapping
 
 **Priority:** P2 — Required for visual quality in any 3D game
-**Status:** Design — no directional, spot, or point shadow-map implementation is currently registered in the renderer.
+**Status:** Directional cascaded shadows implemented; remaining techniques are design.
 **Depends on:** `gpu-allocator-rearchitecture.md`, `per-frame-upload-heap.md`, `actor-ecs-architecture.md` (LightComponent), `vfs-design.md` (Ticket 1)
 **Blocks:** Visual quality, night/indoor scenes
 
-> **Current implementation correction:** the v1/v2 tables and callback code below are target-state design, not shipped shadow functionality. The current renderer has no CSM, spot, or point shadow pass.
+> **Current implementation:** four 2048×2048 cascades shadow the first directional
+> light over 200 world units by default, using 3×3 PCF. Opaque and masked objects cast;
+> blended objects do not. The default fit extends 100 units upstream for off-camera
+> casters. Distance and caster extension are configurable; resolution and cascade count are fixed. Point and
+> spot shadow maps and the configurable quality presets below remain design.
 >
 > **RenderGraph API correction:** callback snippets in this design use a retired
 > Setup/Compile form. Preserve their resource and pipeline requirements, but implement

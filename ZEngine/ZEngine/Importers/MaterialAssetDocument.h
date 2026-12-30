@@ -6,6 +6,7 @@
 #include <ZEngine/Core/VFS/VFSError.h>
 #include <ZEngine/Core/VFS/VFSRelativePath.h>
 #include <ZEngine/Rendering/Materials/MaterialAlpha.h>
+#include <ZEngine/Rendering/Materials/MaterialShading.h>
 #include <uuid.h>
 
 namespace ZEngine::Importers::AssetCodec
@@ -62,6 +63,7 @@ namespace ZEngine::Importers::AssetCodec
         Core::Containers::FixedArray<float, 4>                                                                  SpecularColor  = {};
         Core::Containers::FixedArray<float, 4>                                                                  Factors        = {};
         Rendering::Materials::AlphaMode                                                                         AlphaMode      = Rendering::Materials::AlphaMode::Legacy;
+        Rendering::Materials::ShadingModel                                                                      Shading        = Rendering::Materials::ShadingModel::Lit;
         MaterialSourceProvenance                                                                                Source         = {};
         bool                                                                                                    HasSource      = false;
     };

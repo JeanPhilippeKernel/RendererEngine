@@ -1,10 +1,12 @@
 #pragma once
 #include <Tetragrama/Layers/ZUILayer.h>
 #include <Tetragrama/Panels/FolderTreeCache.h>
+#include <Tetragrama/Panels/MaterialShadingJob.h>
 #include <ZEngine/Core/VFS/IVFSBackend.h>
 #include <ZEngine/Core/VFS/IVFSContext.h>
 #include <ZEngine/Core/VFS/VFSPath.h>
 #include <ZEngine/UI/ZUIPanel.h>
+#include <chrono>
 #include <cstdint>
 
 namespace Tetragrama::Thumbnails
@@ -35,6 +37,7 @@ namespace Tetragrama::Panels
         void                          RequestRefresh();
         void                          CloseListings();
         void                          ShutdownListingsAfterWorkersJoined();
+        void                          TickMaterialShading();
 
         void                          SetThumbnailService(Tetragrama::Thumbnails::ThumbnailService* service)
         {
@@ -68,6 +71,9 @@ namespace Tetragrama::Panels
         float                                     m_thumbnail_scale                                   = 1.f;
         bool                                      m_reset_grid_input                                  = false;
         Tetragrama::Thumbnails::ThumbnailService* m_thumbnails                                        = nullptr;
+        MaterialShadingJob                        m_material_shading                                  = {};
+        MaterialShadingJob::Result                m_material_shading_result                           = MaterialShadingJob::Result::Idle;
+        std::chrono::steady_clock::time_point     m_material_shading_expires                          = {};
 
         FolderTreeCache                           m_folder_tree                                       = {};
 

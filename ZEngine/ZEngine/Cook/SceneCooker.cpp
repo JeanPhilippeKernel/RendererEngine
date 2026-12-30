@@ -294,7 +294,7 @@ namespace ZEngine::Cook
                 {
                     return status;
                 }
-                status = m_publication.Initialize(*m_allocator, {&m_package, &m_inputs, &m_graph, m_recipe, &m_context->Limits, m_request->ForceRebuild}, {m_stream.Data<uint8_t>(), stream_bytes}, m_diagnostics);
+                status = m_publication.Initialize(*m_allocator, {&m_package, &m_inputs, &m_graph, m_recipe, &m_context->Limits, m_request->ForceRebuild, m_request->Renderer}, {m_stream.Data<uint8_t>(), stream_bytes}, m_diagnostics);
                 if (status.Failed())
                 {
                     return status;
@@ -701,6 +701,14 @@ namespace ZEngine::Cook
         if (ValidateCookLimits(context.Limits).Failed())
         {
             return RunFailure(diagnostics, CookStage::Setup, VFS::VFSError::InvalidPath, "Cook limits require an explicit positive working budget and supported hard caps.", CookDiagnosticCode::InvalidBudget);
+        }
+        if (!request.Renderer && !request.AllowLegacyRendererDefaults)
+        {
+            return RunFailure(diagnostics, CookStage::Setup, VFS::VFSError::InvalidPath, "Cooking requires explicit renderer settings or an explicit legacy-defaults opt-in.", CookDiagnosticCode::InvalidRequest);
+        }
+        if (request.Renderer && !Rendering::ValidRendererSettings(*request.Renderer))
+        {
+            return RunFailure(diagnostics, CookStage::Setup, VFS::VFSError::Corrupted, "Renderer settings are invalid.", CookDiagnosticCode::InvalidRequest);
         }
         if (request.Sources.size() > context.Limits.MaxScenes)
         {

@@ -72,6 +72,7 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] VFSResult<VFSContextStorage>              NativeStorage() const noexcept override;
 
         [[nodiscard]] VFSResult<void>                           AcquirePublicationRoot(const VFSPath&, VFSPublicationRootLease*, IVFSWorkingMemoryBudget* = nullptr) override;
+        [[nodiscard]] VFSResult<void>                           PreparePublicationDirectory(const VFSPath&, Helpers::Ref<VFSPublicationDirectory>*) override;
         [[nodiscard]] VFSResult<void>                           AcquireScratchRoot(const VFSPath&, VFSScratchRootLease*, IVFSWorkingMemoryBudget* = nullptr) override;
         [[nodiscard]] VFSResult<void>                           AcquireReadRoot(const VFSPath&, VFSReadRootLease*, IVFSWorkingMemoryBudget* = nullptr) override;
         [[nodiscard]] VFSResult<void>                           AcquireProjectInventoryRoot(IVFSBackend*, VFSProjectInventoryRoot*, std::span<VFSRelativePath>, IVFSWorkingMemoryBudget* = nullptr);

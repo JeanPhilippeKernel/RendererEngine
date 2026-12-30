@@ -261,6 +261,14 @@ TEST_F(EditorIntegrationTest, AbortedReadbackReleasesTheSubmittedPickFrame)
     EXPECT_EQ(EditorPickTestAccess::Phase(*editor), EditorPickTestAccess::FreePhase());
 }
 
+TEST_F(EditorIntegrationTest, AbortedRecordingReleasesThePickFrame)
+{
+    EditorPickTestAccess::Queue(*editor);
+    ASSERT_TRUE(EditorPickTestAccess::Begin(*editor));
+    EditorPickTestAccess::CancelSubmitted(*editor);
+    EXPECT_EQ(EditorPickTestAccess::Phase(*editor), EditorPickTestAccess::FreePhase());
+}
+
 TEST_F(EditorIntegrationTest, ObjectPickResolutionRejectsStaleSceneEpochAndAcceptsTheLiveEntity)
 {
     ASSERT_TRUE(editor->Session.BeginMutationPhase());

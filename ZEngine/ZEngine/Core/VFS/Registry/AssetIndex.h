@@ -80,6 +80,7 @@ namespace ZEngine::Core::VFS
         [[nodiscard]] bool                            TryFinishImport(const AssetRecordSnapshot& expected, const Core::VFS::MetaFileData& meta, Managers::AssetHandle* slot);
 
         bool                                          SetState(Helpers::Handle<AssetRecord> handle, AssetState new_state);
+        [[nodiscard]] bool                            TrySetStateIfUnchanged(const AssetRecordSnapshot& expected, AssetState new_state);
         [[nodiscard]] bool                            SetLoadedHandle(Helpers::Handle<AssetRecord> handle, Managers::AssetHandle slot);
         /// Copies under the index lock; no borrowed record escapes to a worker.
         [[nodiscard]] bool                            TryReadRecord(const uuids::uuid& uuid, AssetRecordSnapshot* out) const;

@@ -2,6 +2,8 @@
 #include <ZEngine/Cook/CookDiagnostics.h>
 #include <ZEngine/Cook/CookDigest.h>
 #include <ZEngine/Cook/CookLimits.h>
+#include <ZEngine/Cook/CookMemory.h>
+#include <ZEngine/Rendering/RendererSettings.h>
 #include <span>
 
 namespace ZEngine::Core::VFS
@@ -24,10 +26,13 @@ namespace ZEngine::Cook
 
     struct SceneCookRequest
     {
-        std::span<const Core::VFS::VFSPath> Sources      = {};
-        Core::VFS::VFSPath                  OutputRoot   = {};
-        CookTarget                          Target       = CookTarget::Invalid;
-        bool                                ForceRebuild = false;
+        std::span<const Core::VFS::VFSPath> Sources                     = {};
+        Core::VFS::VFSPath                  OutputRoot                  = {};
+        CookTarget                          Target                      = CookTarget::Invalid;
+        bool                                ForceRebuild                = false;
+        // Explicit compatibility opt-in for legacy v1 packages only.
+        bool                                AllowLegacyRendererDefaults = false;
+        const Rendering::RendererSettings*  Renderer                    = nullptr;
     };
 
     struct SceneCookContext

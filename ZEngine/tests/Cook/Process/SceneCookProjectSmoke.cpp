@@ -13,6 +13,7 @@
 #include <ZEngine/ECS/BuiltInSceneComponentSchemas.h>
 #include <ZEngine/ECS/Components/LuaBehaviorComponent.h>
 #include <ZEngine/Helpers/MemoryOperations.h>
+#include <ZEngine/Rendering/RendererSettingsFile.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstddef>
@@ -351,6 +352,12 @@ namespace ZEngine::Cook::Tests
             {
                 return SetupFailure("mounts", mounted_input.Failed() ? mounted_input.Error() : mounted_output.Error());
             }
+            Rendering::RendererSettings renderer      = {};
+            const auto                  renderer_read = Rendering::LoadRendererSettingsOrDefaults(source_files, &renderer);
+            if (renderer_read.Failed())
+            {
+                return SetupFailure("project renderer settings", renderer_read.Error());
+            }
             {
                 // Canonical strings above improve diagnostics, but are not the
                 // safety boundary on case-insensitive/aliased filesystems.
@@ -429,7 +436,7 @@ namespace ZEngine::Cook::Tests
                 CookFrozenInputSource  source(owner);
                 const SceneCookRequest request = {
                     {inputs.Scenes.data(), inputs.SceneCount},
-                    Path("/output"), CookTarget::DesktopVulkanLE64, run == 2
+                    Path("/output"), CookTarget::DesktopVulkanLE64, run == 2, false, &renderer
                 };
                 const SceneCookContext context = {&source, &output_files, &output_files, Path("/scratch"), &schemas, nullptr, &adapters, &allocator, limits};
                 SceneCookResult        result  = {};
@@ -489,7 +496,7 @@ namespace ZEngine::Cook::Tests
                 CookFrozenInputSource  source(owner);
                 const SceneCookRequest request = {
                     {inputs.Scenes.data(), inputs.SceneCount},
-                    Path("/output"), CookTarget::DesktopVulkanLE64, true
+                    Path("/output"), CookTarget::DesktopVulkanLE64, true, false, &renderer
                 };
                 const SceneCookContext context = {&source, &output_files, &output_files, Path("/scratch"), &schemas, nullptr, &adapters, &allocator, bounded};
                 SceneCookResult        result  = first;

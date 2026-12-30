@@ -1,4 +1,5 @@
 #pragma once
+#include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/Hash/SHA256.h>
 #include <ZEngine/Rendering/Meshes/Mesh.h>
 #include <ZEngine/Rendering/Textures/Texture.h>
@@ -26,9 +27,9 @@ namespace ZEngine::Rendering::Meshes
         {
             return false;
         }
-        std::array<uint8_t, 200> bytes    = {};
-        size_t                   offset   = 0;
-        const auto               append32 = [&](uint32_t value) {
+        Core::Containers::FixedArray<uint8_t, 204> bytes    = {};
+        size_t                                     offset   = 0;
+        const auto                                 append32 = [&](uint32_t value) {
             for (uint32_t i = 0; i < 4; ++i)
             {
                 bytes[offset++] = static_cast<uint8_t>(value >> (8 * i));
@@ -54,6 +55,7 @@ namespace ZEngine::Rendering::Meshes
             append32(map);
         }
         append32(static_cast<uint32_t>(material.AlphaMode));
+        append32(static_cast<uint32_t>(material.Shading));
         for (const auto& texture : textures)
         {
             append64(texture.Index);

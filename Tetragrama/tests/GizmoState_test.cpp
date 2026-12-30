@@ -28,6 +28,11 @@ namespace Tetragrama::Panels
         {
             panel.BuildTransformToolbar(&ctx, session);
         }
+
+        static void ViewMode(ViewportPanel& panel, ZUIContext& ctx, ZEngine::Rendering::SceneViewMode& mode)
+        {
+            panel.BuildViewModeControl(&ctx, mode);
+        }
     };
 } // namespace Tetragrama::Panels
 
@@ -283,6 +288,7 @@ protected:
     ZUIGlyph                                 glyphs[96] = {};
     ZUIFont                                  font       = {};
     ZUIFontAtlas                             atlas      = {};
+    ZEngine::Rendering::SceneViewMode        view_mode  = ZEngine::Rendering::SceneViewMode::Lit;
 
     void                                     SetUp() override
     {
@@ -314,6 +320,7 @@ protected:
         ZUIBeginFrame(&ctx, 1.f / 60.f);
         ZUIBeginColumn(&ctx, "root", ZPx(800.f), ZPx(600.f));
         Panels::ViewportPanelTestAccess::Projection(panel, ctx, session, projection_controller);
+        Panels::ViewportPanelTestAccess::ViewMode(panel, ctx, view_mode);
         Panels::ViewportPanelTestAccess::Toolbar(panel, ctx, session);
         ZUIEndColumn(&ctx);
         ZUIEndFrame(&ctx);
@@ -371,6 +378,27 @@ protected:
         Frame(); // popup contents build from the active stack
     }
 };
+
+TEST_F(GizmoToolbarTest, ViewModeMenuChangesOnlyViewportPresentation)
+{
+    using ZEngine::Rendering::SceneViewMode;
+    for (auto mode : {SceneViewMode::Unlit, SceneViewMode::Lit})
+    {
+        Open("##vp_view_mode_menu");
+        const char* key   = mode == SceneViewMode::Unlit ? "##miex_Unlit" : "##miex_Lit";
+        ctx.FocusKey      = ZUIHashStr(key, static_cast<uint32_t>(ZEngine::Helpers::secure_strlen(key)));
+        ctx.KeyboardFocus = ctx.EnterPressed = true;
+        Frame();
+        EXPECT_EQ(view_mode, mode);
+        EXPECT_EQ(ctx.PopupStackSize, 0u);
+        ctx.FocusKey = 0;
+        Frame();
+        EXPECT_NE(Text(mode == SceneViewMode::Unlit ? "Unlit" : "Lit", Find("##vp_lit")), nullptr);
+    }
+    EXPECT_EQ(session.PendingRequestCount(), 0u);
+    EXPECT_EQ(session.History().UndoCount(), 0u);
+    EXPECT_FALSE(session.Dirty());
+}
 
 TEST_F(GizmoToolbarTest, ProjectionLabelTracksTheCameraWithoutPanelState)
 {

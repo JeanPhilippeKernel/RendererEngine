@@ -377,9 +377,11 @@ TEST_F(EditorSceneCandidateTest, CookedReconstructionAdapterRejectsMissingWorkWi
 
 TEST_F(EditorSceneCandidateTest, VerifiedCookedReconstructionWaitsForAssetsAndTransfersToCandidate)
 {
-    namespace Cook = ZEngine::Cook;
-    namespace VFS  = ZEngine::Core::VFS;
-    using JSON     = nlohmann::json;
+    namespace Cook                    = ZEngine::Cook;
+    namespace VFS                     = ZEngine::Core::VFS;
+    using JSON                        = nlohmann::json;
+    constexpr double EdgeThreshold    = 0.2;
+    constexpr double MinimumThreshold = 0.04;
     std::printf("[CookedReconstructionTest] fixture setup\n");
     std::fflush(stdout);
     AddEntity(7);
@@ -421,11 +423,12 @@ TEST_F(EditorSceneCandidateTest, VerifiedCookedReconstructionWaitsForAssetsAndTr
     const auto object_hex = digest.Hex();
     const auto schema_hex = schema_key.Hex();
     JSON       manifest   = {
-        {"manifest_version", 1},
+        {"manifest_version", Cook::CookManifestRendererVersion},
         {"recipe_revision", 1},
         {"target", "desktop-vulkan-le64"},
         {"settings", JSON::object()},
         {"settings_key", "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"},
+        {"renderer_settings", {{"version", 1}, {"anti_aliasing", {{"method", "fxaa"}, {"fxaa", {{"edge_threshold", EdgeThreshold}, {"minimum_edge_threshold", MinimumThreshold}}}}}}},
         {"schema_key", std::string(schema_hex.data(), 64)},
         {"assets", JSON::array()},
         {"scenes", JSON::array({{{"uuid", uuids::to_string(Settings.UUID)}, {"source", "scenes/loaded.zescene"}, {"source_digest", std::string(64, '1')}, {"input_key", std::string(64, '2')}, {"object", {{"path", object.Path.CStr()}, {"digest", std::string(object_hex.data(), 64)}, {"size", object.Size}}}, {"roots", JSON::array()}}})}
@@ -489,6 +492,9 @@ TEST_F(EditorSceneCandidateTest, VerifiedCookedReconstructionWaitsForAssetsAndTr
         ASSERT_EQ(runtime_assets.StateValue, ZEngine::Managers::CookedCpuClosureCache::State::Ready);
         ASSERT_NE(runtime_assets.Assets, nullptr);
         ASSERT_NE(runtime_scene, nullptr);
+        EXPECT_EQ(runtime_scene->RendererSettings().AntiAliasingMode, ZEngine::Rendering::AntiAliasing::Fxaa);
+        EXPECT_FLOAT_EQ(runtime_scene->RendererSettings().Fxaa.EdgeThreshold, static_cast<float>(EdgeThreshold));
+        EXPECT_FLOAT_EQ(runtime_scene->RendererSettings().Fxaa.MinimumEdgeThreshold, static_cast<float>(MinimumThreshold));
         EXPECT_EQ(runtime_scene->Instance().World().AliveCount(), 1u);
         EXPECT_EQ(runtime_scene->DrawCount(), 0u);
         EXPECT_EQ(runtime_scene->Render().Instances.size(), 0u);

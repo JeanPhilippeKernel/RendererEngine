@@ -33,11 +33,14 @@ namespace ZEngine::Core::VFS
 
         void                                   Initialize(Memory::ArenaAllocator* arena, size_t initial_capacity = 16);
 
+        // Active publication pins block mounts at overlapping ancestors and
+        // descendants with Busy; AlreadyExists denotes an existing mount.
         [[nodiscard]] VFSResult<void>          Mount(IVFSBackend* const backend, const VFSPath& logical_root, int priority);
         [[nodiscard]] VFSResult<void>          Unmount(const VFSPath& logical_root);
         [[nodiscard]] VFSResult<ResolveResult> Resolve(const VFSPath& path) const;
         [[nodiscard]] VFSResult<void>          ResolveAll(const VFSPath& dir_path, Containers::Array<ResolveResult>& out_results) const;
         [[nodiscard]] VFSResult<void>          AcquirePublicationRoot(const VFSPath&, VFSPublicationRootLease*, IVFSWorkingMemoryBudget* = nullptr);
+        [[nodiscard]] VFSResult<void>          PreparePublicationDirectory(const VFSPath&, Helpers::Ref<VFSPublicationDirectory>*);
         [[nodiscard]] VFSResult<void>          AcquireScratchRoot(const VFSPath&, VFSScratchRootLease*, IVFSWorkingMemoryBudget* = nullptr);
         [[nodiscard]] VFSResult<void>          AcquireReadRoot(const VFSPath&, VFSReadRootLease*, IVFSWorkingMemoryBudget* = nullptr);
         // Worker-side physical project inventory. The backend must be the

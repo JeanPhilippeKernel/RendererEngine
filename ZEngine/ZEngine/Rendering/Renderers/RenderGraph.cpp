@@ -59,6 +59,15 @@ namespace ZEngine::Rendering::Renderers
 
     namespace
     {
+        void EnsureResourceIndexCapacity(Core::Containers::UnorderedHashMap<cstring, uint32_t>& index)
+        {
+            constexpr size_t CapacityFactor = 2;
+            if (index.size() + 1 > index.capacity() / CapacityFactor)
+            {
+                index.reserve(index.capacity() * CapacityFactor);
+            }
+        }
+
 #ifndef NDEBUG
         bool IsAtmosphereSubmissionTraceEnabled()
         {
@@ -397,7 +406,7 @@ namespace ZEngine::Rendering::Renderers
             // Occlusion queries cannot be emitted by the graph's secondary path:
             // that path does not enable occlusion-query inheritance. Keep query
             // writers on the graphics primary where the graph also resets them.
-            if (!pass.IsActive() || !pass.Callback || !pass.RequiresRenderPass || !pass.Handle || !pass.QueryWrites.empty())
+            if (!pass.IsActive() || !pass.Callback || !pass.Callback->AllowSecondaryRecording() || !pass.RequiresRenderPass || !pass.Handle || !pass.QueryWrites.empty())
             {
                 return false;
             }
@@ -2566,6 +2575,10 @@ namespace ZEngine::Rendering::Renderers
                             {
                                 buffer = frame.LightBuffer;
                             }
+                            if ((pass.ScenePipelineProfile.Descriptors == RGSceneDescriptorProfile::Transparent || pass.ScenePipelineProfile.Descriptors == RGSceneDescriptorProfile::Lighting) && named("ShadowSB") && index < environment.ShadowBuffers.size())
+                            {
+                                buffer = &environment.ShadowBuffers[index];
+                            }
                         }
                         if (!buffer || !buffer->Handle || !buffer->Size || !(buffer->Usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) || binding.Count != 1)
                         {
@@ -2858,6 +2871,7 @@ namespace ZEngine::Rendering::Renderers
 
     void RenderGraph::AddImportedResourceToFrame(const RGImportedResource& resource)
     {
+        EnsureResourceIndexCapacity(ResourceIndex);
         auto& destination              = Resources.push_use({});
         destination.Name               = resource.Name;
         destination.Kind               = resource.Kind;
@@ -2886,6 +2900,7 @@ namespace ZEngine::Rendering::Renderers
         }
         else
         {
+            EnsureResourceIndexCapacity(ImportedResourceIndex);
             const uint32_t new_index             = static_cast<uint32_t>(ImportedResources.size());
             persistent                           = &ImportedResources.push_use(resource);
             ImportedResourceIndex[resource.Name] = new_index;
@@ -3353,10 +3368,12 @@ namespace ZEngine::Rendering::Renderers
                 }
             }
 
-            // Record one dependency level at a time. Playback is deliberately
-            // deferred until every level has been recorded: queue batches may
-            // span levels, and their sorted-order submission plan remains the
-            // authoritative source of timeline waits and ownership transfers.
+            // Record one dependency level at a time. Every worker batch joins
+            // before primary-only passes record below. Primary fallbacks then
+            // follow sorted dependency order during playback, so a pass may
+            // safely observe an earlier dependency's recording result.
+            // Queue batches may span levels; their sorted-order submission plan
+            // remains the authority for waits and ownership transfers.
             for (const auto& level : TopologyLevels)
             {
                 bool     worker_has_work[Helpers::ThreadPool::MAX_WORKERS] = {};
@@ -4416,6 +4433,11 @@ namespace ZEngine::Rendering::Renderers
     RGResourceHandle RenderGraph::ImportBuffer(cstring name, const Core::Memory::BufferView* buffer, RGResourceState initial_state)
     {
         return SetImportedResource({.Name = name, .Kind = RGResourceKind::Buffer, .Buffer = buffer, .InitialState = initial_state});
+    }
+
+    bool RenderGraph::UpdateOrImportBuffer(cstring name, const Core::Memory::BufferView* buffer)
+    {
+        return buffer && *buffer && (UpdateImportedBuffer(name, buffer) || ImportBuffer(name, buffer).Valid());
     }
 
     bool RenderGraph::UpdateImportedBuffer(cstring name, const Core::Memory::BufferView* buffer)
@@ -7134,6 +7156,7 @@ namespace ZEngine::Rendering::Renderers
             return *idx;
         }
 
+        EnsureResourceIndexCapacity(graph->ResourceIndex);
         uint32_t idx  = static_cast<uint32_t>(graph->Resources.size());
         auto&    res  = graph->Resources.push_use({});
         res.Name      = name;

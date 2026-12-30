@@ -4,6 +4,7 @@
 #include <ZEngine/ECS/SceneInstance.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
+#include <ZEngine/Rendering/RendererSettings.h>
 #include <ZEngine/Rendering/Scenes/SceneMeshBindings.h>
 #include <ZEngine/Rendering/Scenes/SceneResourcePreparation.h>
 #include <memory>
@@ -123,6 +124,19 @@ namespace Tetragrama
         {
             return m_draw_count;
         }
+        void SetCookedRendererSettings(const ZEngine::Rendering::RendererSettings& settings)
+        {
+            m_renderer_settings            = settings;
+            m_has_cooked_renderer_settings = true;
+        }
+        [[nodiscard]] bool HasCookedRendererSettings() const noexcept
+        {
+            return m_has_cooked_renderer_settings;
+        }
+        [[nodiscard]] const ZEngine::Rendering::RendererSettings& CookedRendererSettings() const noexcept
+        {
+            return m_renderer_settings;
+        }
         /// A false result is retryable unless terminal_failure is set.
         bool                                                                  PrepareRenderResources(ZEngine::Rendering::RenderResourceManager& resources, ZEngine::ECS::SceneRequestId request, uint64_t generation, const ZEngine::Rendering::Scenes::SceneInitialView& view = {}, const ZEngine::Managers::CookedCpuAssetSet* cooked = nullptr, bool* terminal_failure = nullptr);
         /// Record one nonzero CPU identity for each required mesh, in the same order.
@@ -188,15 +202,17 @@ namespace Tetragrama
 
         // Destroy the borrowing editor adapter before the engine owner releases
         // actors/ECS/document and, last, its bounded scene-storage lease.
-        std::unique_ptr<ZEngine::ECS::SceneInstance>                                          m_instance                 = {};
-        EditorScene                                                                           m_render                   = {};
-        uint32_t                                                                              m_draw_count               = 0;
-        ZEngine::Core::Containers::Array<uuids::uuid>                                         m_required_meshes          = {};
-        ZEngine::Core::Containers::Array<uint64_t>                                            m_expected_cpu_versions    = {};
-        ZEngine::Core::Containers::Array<ZEngine::Rendering::Meshes::RetainedMaterialBinding> m_expected_materials       = {};
-        ZEngine::Rendering::Scenes::SceneResourcePreparation                                  m_scene_resources          = {};
-        bool                                                                                  m_retain_resource_versions = false;
-        bool                                                                                  m_has_cpu_versions         = false;
-        bool                                                                                  m_has_material_bindings    = false;
+        std::unique_ptr<ZEngine::ECS::SceneInstance>                                          m_instance                     = {};
+        EditorScene                                                                           m_render                       = {};
+        uint32_t                                                                              m_draw_count                   = 0;
+        ZEngine::Rendering::RendererSettings                                                  m_renderer_settings            = {};
+        ZEngine::Core::Containers::Array<uuids::uuid>                                         m_required_meshes              = {};
+        ZEngine::Core::Containers::Array<uint64_t>                                            m_expected_cpu_versions        = {};
+        ZEngine::Core::Containers::Array<ZEngine::Rendering::Meshes::RetainedMaterialBinding> m_expected_materials           = {};
+        ZEngine::Rendering::Scenes::SceneResourcePreparation                                  m_scene_resources              = {};
+        bool                                                                                  m_retain_resource_versions     = false;
+        bool                                                                                  m_has_cpu_versions             = false;
+        bool                                                                                  m_has_material_bindings        = false;
+        bool                                                                                  m_has_cooked_renderer_settings = false;
     };
 } // namespace Tetragrama

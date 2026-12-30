@@ -213,6 +213,7 @@ namespace ZEngine::Core::VFS
 
         // State transitions
         bool               SetState(const uuids::uuid& uuid, AssetState new_state);
+        [[nodiscard]] bool TrySetStateIfUnchanged(const AssetRecordSnapshot& expected, AssetState new_state);
         bool               UpdateMeta(const uuids::uuid& uuid, const Core::VFS::MetaFileData& new_meta, AssetState new_state = AssetState::Loaded);
 
         // Lookup

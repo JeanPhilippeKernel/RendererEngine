@@ -37,8 +37,9 @@ namespace ZEngine::Applications
         {
             return is_cancelled() ? CookedRuntimeReconstructionError::Cancelled : CookedRuntimeReconstructionError::Package;
         }
-        ECS::CookedSceneReconstruction reconstruction = {};
-        const auto                     reconstructed  = ECS::ReconstructCookedScene(package, std::move(storage), schemas, route, max_scene_bytes, document_working_bytes, cache, &reconstruction, scene_diagnostics, {}, cancelled);
+        const Rendering::RendererSettings renderer_settings = package.RendererSettings();
+        ECS::CookedSceneReconstruction    reconstruction    = {};
+        const auto                        reconstructed     = ECS::ReconstructCookedScene(package, std::move(storage), schemas, route, max_scene_bytes, document_working_bytes, cache, &reconstruction, scene_diagnostics, {}, cancelled);
         if (reconstructed != ECS::CookedSceneReconstructionError::None)
         {
             return is_cancelled() ? CookedRuntimeReconstructionError::Cancelled : CookedRuntimeReconstructionError::Reconstruction;
@@ -70,6 +71,7 @@ namespace ZEngine::Applications
                 {
                     return CookedRuntimeReconstructionError::Cancelled;
                 }
+                candidate->SetRendererSettings(renderer_settings);
                 *output        = std::move(candidate);
                 *output_assets = std::move(reconstruction.Assets);
                 return CookedRuntimeReconstructionError::None;

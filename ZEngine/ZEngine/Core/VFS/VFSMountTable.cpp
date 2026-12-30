@@ -116,7 +116,7 @@ namespace ZEngine::Core::VFS
         }
         if (m_state->OverlapsPin(logical_root))
         {
-            return VFSResult<void>::Fail(VFSError::AlreadyExists);
+            return VFSResult<void>::Fail(VFSError::Busy);
         }
         for (size_t i = 0; i < m_state->Count; ++i)
         {
@@ -261,6 +261,77 @@ namespace ZEngine::Core::VFS
     VFSResult<void> VFSMountTable::AcquirePublicationRoot(const VFSPath& root, VFSPublicationRootLease* output, IVFSWorkingMemoryBudget* budget)
     {
         return AcquireRoot(root, output, VFSRootAccess::Publication, budget);
+    }
+
+    VFSResult<void> VFSMountTable::PreparePublicationDirectory(const VFSPath& target, Helpers::Ref<VFSPublicationDirectory>* output)
+    {
+        std::unique_lock lock(m_mutex);
+        if (!target.IsValid() || target.IsRoot() || !output || *output)
+        {
+            return VFSResult<void>::Fail(VFSError::InvalidPath);
+        }
+        const auto index = FindMount(target);
+        if (index == SIZE_MAX || !m_state->Mounts[index].RootProvider)
+        {
+            return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
+        const auto& mount = m_state->Mounts[index];
+        for (size_t i = 0; i < m_state->Count; ++i)
+        {
+            if (i != index && target.IsPrefixOf(m_state->Mounts[i].LogicalRoot))
+            {
+                return VFSResult<void>::Fail(VFSError::Unsupported);
+            }
+        }
+        const auto relative = StripPrefix(mount.LogicalRoot, target);
+        if (relative.Failed() || relative.Value().ComponentCount() > 1)
+        {
+            return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
+        VFSRelativePath child = {};
+        if (!relative.Value().IsRoot())
+        {
+            const auto parsed = VFSRelativePath::Parse(relative.Value().CStr() + 1);
+            if (parsed.Failed())
+            {
+                return VFSResult<void>::Fail(parsed.Error());
+            }
+            child = parsed.Value();
+        }
+        Helpers::Ref<VFSPublicationDirectory> directory(new (std::nothrow) VFSPublicationDirectory());
+        if (!directory)
+        {
+            return VFSResult<void>::Fail(VFSError::OutOfMemory);
+        }
+        std::lock_guard pin_lock(m_state->PinMutex);
+        uint32_t        pin = 0;
+        while (pin < VFSMountState::MaxPins && m_state->Pins[pin].Active)
+        {
+            ++pin;
+        }
+        if (pin == VFSMountState::MaxPins)
+        {
+            return VFSResult<void>::Fail(VFSError::SizeLimitExceeded);
+        }
+        // Open the physical parent during project setup. The logical pin and
+        // exposed callback remain scoped to target, even with sibling mounts.
+        auto operations = mount.RootProvider->Acquire(relative.Value().IsRoot() ? relative.Value() : relative.Value().Parent(), VFSRootAccess::Publication);
+        if (operations.Failed())
+        {
+            return VFSResult<void>::Fail(operations.Error());
+        }
+        const auto caps = operations.Value() ? operations.Value()->Capabilities() : VFSPublicationCapabilities{};
+        if (!caps.BackendIdentity || !HasGuarantees(caps.Guarantees, VFS_PUBLICATION_GUARANTEES))
+        {
+            return VFSResult<void>::Fail(VFSError::Unsupported);
+        }
+        m_state->Pins[pin]             = {.Root = target, .Active = true};
+        directory->m_root.m_operations = std::move(operations.Value());
+        directory->m_root.m_mounts     = m_state;
+        directory->m_root.m_pin        = pin;
+        directory->m_child             = child;
+        *output                        = std::move(directory);
+        return VFSResult<void>::Ok();
     }
 
     VFSResult<void> VFSMountTable::AcquireScratchRoot(const VFSPath& root, VFSScratchRootLease* output, IVFSWorkingMemoryBudget* budget)

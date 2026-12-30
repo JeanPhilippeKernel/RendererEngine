@@ -37,6 +37,7 @@ namespace Tetragrama::Panels
         ProjectViewPanel                         project{};
         MemoryProfilerPanel                      profiler{};
         AssetImporterPanel                       importer{};
+        SettingsPanel                            settings{};
         Tetragrama::Thumbnails::ThumbnailService thumbnails{};
 
         ZUIPanelManagerComponent();
@@ -61,7 +62,7 @@ namespace Tetragrama::Panels
         void                                                      BuildUI(ZEngine::UI::ZUIContext* ctx) override;
 
     private:
-        static constexpr uint32_t  BuiltInCount                                          = 7;
+        static constexpr uint32_t  BuiltInCount                                          = 8;
         // Extension views start in the Content Browser dock, which ships with two tabs.
         static constexpr uint32_t  ExtensionCapacity                                     = ZEngine::UI::kMaxTabsPerPanel - 2;
         ZEngine::UI::ZUIPanelView* m_registered_panels[BuiltInCount + ExtensionCapacity] = {};

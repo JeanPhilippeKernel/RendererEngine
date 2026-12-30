@@ -300,7 +300,7 @@ namespace Tetragrama
         return true;
     }
 
-    bool EditorDockLayout::Read(IVFSContext& vfs, std::span<ZUIPanelView* const> views)
+    bool EditorDockLayout::Read(IVFSContext& vfs, std::span<ZUIPanelView* const> views, uint64_t optional_new_view)
     {
         const auto path = VFSPath::Parse(LayoutPath);
         if (path.Failed())
@@ -399,6 +399,37 @@ namespace Tetragrama
             {
                 const auto key   = ZUIDockWorkspace::ViewKey(views[i]);
                 const auto count = std::count_if(ReturnPlacements.begin(), ReturnPlacements.end(), [key](const auto& placement) { return placement.ViewKey == key; });
+                if (assigned_hosts[i] >= HostCount && key == optional_new_view && count == 0)
+                {
+                    // Older workspace snapshots predate this built-in. Preserve
+                    // their existing layout and attach the new view hidden.
+                    auto& main  = Hosts[0];
+                    auto* panel = std::find_if(main.Panels.begin(), main.Panels.begin() + main.PanelCount, [](const auto& candidate) { return !candidate.Hidden && candidate.TabCount < candidate.Tabs.size(); });
+                    if (panel == main.Panels.begin() + main.PanelCount)
+                    {
+                        panel = std::find_if(main.Panels.begin(), main.Panels.begin() + main.PanelCount, [](const auto& candidate) { return candidate.TabCount < candidate.Tabs.size(); });
+                    }
+                    if (panel == main.Panels.begin() + main.PanelCount)
+                    {
+                        if (main.PanelCount >= main.Panels.size())
+                        {
+                            return false;
+                        }
+                        // Hidden panels have no tree node, preserving every
+                        // existing split while keeping the new view reopenable.
+                        uint64_t dock = key;
+                        while (!dock || std::any_of(main.Panels.begin(), main.Panels.begin() + main.PanelCount, [dock](const auto& candidate) { return candidate.Dock == dock; }) || std::any_of(main.Nodes.begin(), main.Nodes.begin() + main.NodeCount, [dock](const auto& candidate) { return candidate.Dock == dock; }))
+                        {
+                            ++dock;
+                        }
+                        panel         = &main.Panels[main.PanelCount++];
+                        *panel        = {};
+                        panel->Dock   = dock;
+                        panel->Hidden = true;
+                    }
+                    panel->Tabs[panel->TabCount++] = {key, false};
+                    assigned_hosts[i]              = 0;
+                }
                 if (assigned_hosts[i] >= HostCount || count != (assigned_hosts[i] ? 1 : 0))
                 {
                     return false;

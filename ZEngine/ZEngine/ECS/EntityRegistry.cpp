@@ -1,5 +1,6 @@
 #include <ZEngine/ECS/EntityRegistry.h>
 #include <ZEngine/ZEngineDef.h>
+#include <limits>
 
 namespace ZEngine::ECS
 {
@@ -50,11 +51,15 @@ namespace ZEngine::ECS
     {
         ZENGINE_VALIDATE_ASSERT(IsAlive(id), "EntityRegistry::Destroy: entity is not alive")
 
-        EntitySlot& slot = m_slots[id.Index];
-        // Increment to odd = free. Skip 0.
-        slot.Generation  = (slot.Generation + 1 == 0) ? 1 : slot.Generation + 1;
-        slot.Mask        = 0;
-        m_free_list.push(id.Index);
+        EntitySlot& slot  = m_slots[id.Index];
+        // Odd generations are free. Retire the last generation permanently
+        // instead of wrapping to zero or reusing an earlier live identity.
+        slot.Generation  += 1;
+        slot.Mask         = 0;
+        if (slot.Generation != std::numeric_limits<uint32_t>::max())
+        {
+            m_free_list.push(id.Index);
+        }
         --m_alive_count;
     }
 

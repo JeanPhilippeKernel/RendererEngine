@@ -72,7 +72,7 @@ namespace ZEngine::Rendering::Renderers
         {
             return false;
         }
-        builder->ReadTexture(RendererResourceName::FrameDepthRenderTargetName, "SceneDepth");
+        builder->ReadTexture((m_use_overlay_depth ? RendererResourceName::FrameOverlayDepthName : RendererResourceName::FrameDepthRenderTargetName), "SceneDepth");
         builder->UpdateColorAttachment(RendererResourceName::FrameColorRenderTargetName, {.LoadOp = Specifications::LoadOperation::LOAD});
         return true;
     }
@@ -84,7 +84,7 @@ namespace ZEngine::Rendering::Renderers
             return;
         }
         auto*      gp    = static_cast<RenderPasses::GraphicPass*>(pass);
-        const auto depth = inspector->GetRenderTarget(RendererResourceName::FrameDepthRenderTargetName);
+        const auto depth = inspector->GetRenderTarget((m_use_overlay_depth ? RendererResourceName::FrameOverlayDepthName : RendererResourceName::FrameDepthRenderTargetName));
         gp->SetDynamicUniform("UBCamera", sizeof(UBOCameraLayout));
         if (depth.Valid())
         {
@@ -111,7 +111,7 @@ namespace ZEngine::Rendering::Renderers
 
     bool GridPass::RecordDraw(Hardwares::VulkanDevicePtr device, RenderGraphResourceInspectorPtr inspector, Scenes::SceneDataPtr scene, RenderPasses::RenderPass* pass, Buffers::FramebufferVNext*, Hardwares::CommandBufferPtr command_buffer)
     {
-        if (!m_enabled || !device || !device->SwapchainPtr || !device->SwapchainPtr->CurrentFrame || !scene || !pass || !command_buffer || !inspector || !inspector->GetRenderTarget(RendererResourceName::FrameDepthRenderTargetName).Valid())
+        if (!m_enabled || !device || !device->SwapchainPtr || !device->SwapchainPtr->CurrentFrame || !scene || !pass || !command_buffer || !inspector || !inspector->GetRenderTarget((m_use_overlay_depth ? RendererResourceName::FrameOverlayDepthName : RendererResourceName::FrameDepthRenderTargetName)).Valid())
         {
             return false;
         }
@@ -123,7 +123,7 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->SetViewport(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->SetScissor(gp->GetRenderAreaWidth(), gp->GetRenderAreaHeight());
         command_buffer->BindPipeline(gp->Pipeline);
-        command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->CameraHeapOffset, 1);
+        command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index, &scene->OverlayCameraHeapOffset, 1);
         command_buffer->PushConstants(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(m_push), &m_push);
         command_buffer->Draw(3, 1, 0, 0);
         return true;

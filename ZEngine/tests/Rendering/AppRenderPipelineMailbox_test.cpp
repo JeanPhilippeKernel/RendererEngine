@@ -8,6 +8,27 @@
 
 using namespace ZEngine::Applications;
 
+TEST(RenderFrameRequestGuardTest, CancelsBegunPicksUnlessOwnershipWasTransferred)
+{
+    uint32_t                object_cancellations = 0, hover_cancellations = 0;
+    RenderObjectPickRequest object = {}, hover = {};
+    object.Context   = &object_cancellations;
+    hover.Context    = &hover_cancellations;
+    object.Cancelled = hover.Cancelled = [](void* context) { ++*static_cast<uint32_t*>(context); };
+    {
+        RenderFrameRequestGuard guard(object, true, hover, true, nullptr, 0);
+    }
+    EXPECT_EQ(object_cancellations, 1u);
+    EXPECT_EQ(hover_cancellations, 1u);
+    {
+        RenderFrameRequestGuard guard(object, true, hover, true, nullptr, 0);
+        guard.ObjectSubmitted();
+        guard.HoverSubmitted();
+    }
+    EXPECT_EQ(object_cancellations, 1u);
+    EXPECT_EQ(hover_cancellations, 1u);
+}
+
 TEST(PreparedSceneViewTest, RejectsAChangedCameraOrDrawable)
 {
     ZEngine::Rendering::Scenes::SceneInitialView prepared = {};
@@ -297,6 +318,25 @@ TEST_F(AppRenderSnapshotTest, GridVisibilityIsImmutableWhileTheConsumerRetainsIt
     RenderFrameState next = {};
     ASSERT_TRUE(pipeline.TryReadFrameState(next));
     EXPECT_TRUE(next.Scene.Grid.Enabled);
+    pipeline.ReleaseFrameState();
+}
+
+TEST_F(AppRenderSnapshotTest, ViewModeRemainsCoherentWithThePublishedFrame)
+{
+    using ZEngine::Rendering::SceneViewMode;
+    RenderFrameState state = {};
+    EXPECT_EQ(state.SceneViewMode, SceneViewMode::Lit);
+    state.SceneViewMode = SceneViewMode::Unlit;
+    ASSERT_TRUE(pipeline.PublishFrameState(state, &source));
+    RenderFrameState retained = {};
+    ASSERT_TRUE(pipeline.TryReadFrameState(retained));
+    state.SceneViewMode = SceneViewMode::Lit;
+    ASSERT_TRUE(pipeline.PublishFrameState(state, &source));
+    EXPECT_EQ(retained.SceneViewMode, SceneViewMode::Unlit);
+    pipeline.ReleaseFrameState();
+    RenderFrameState next = {};
+    ASSERT_TRUE(pipeline.TryReadFrameState(next));
+    EXPECT_EQ(next.SceneViewMode, SceneViewMode::Lit);
     pipeline.ReleaseFrameState();
 }
 

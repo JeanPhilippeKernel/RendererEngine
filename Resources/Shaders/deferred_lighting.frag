@@ -26,13 +26,20 @@ void main()
     vec4  sMetEmit     = texture(sampler2D(GBufferMetallicEmissive, GBufferSampler), TexCoord);
     float depth        = texture(sampler2D(GBufferDepth, GBufferSampler), TexCoord).r;
 
-    vec3  albedo       = sAlbedoAO.rgb;
-    float ao           = sAlbedoAO.a;
-    vec3  N            = normalize(sNormalRough.rgb * 2.0 - 1.0);
-    float roughness    = max(sNormalRough.a, 0.04);
-    float metallic     = sMetEmit.r;
-    float emissive     = sMetEmit.g;
-
     vec3  WorldPos     = reconstruct_position(TexCoord, depth);
-    OutColor           = vec4(shadePbr(WorldPos, N, albedo, roughness, metallic, ao, albedo * emissive), 1.0);
+    vec3  WorldPosDx   = dFdx(WorldPos);
+    vec3  WorldPosDy   = dFdy(WorldPos);
+    vec3  albedo       = sAlbedoAO.rgb;
+    if (Environment.ViewMode == 1u || sMetEmit.b > 0.5)
+    {
+        OutColor = vec4(albedo, 1.0);
+        return;
+    }
+    float ao        = sAlbedoAO.a;
+    vec3  N         = normalize(sNormalRough.rgb * 2.0 - 1.0);
+    float roughness = max(sNormalRough.a, 0.04);
+    float metallic  = sMetEmit.r;
+    float emissive  = sMetEmit.g;
+
+    OutColor        = vec4(shadePbr(WorldPos, WorldPosDx, WorldPosDy, N, albedo, roughness, metallic, ao, albedo * emissive), 1.0);
 }

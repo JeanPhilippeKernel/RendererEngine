@@ -1,8 +1,10 @@
 #pragma once
+#include <ZEngine/Applications/TemporalRenderState.h>
 #include <ZEngine/Applications/ZUIOverlayMailbox.h>
 #include <ZEngine/Hardwares/VulkanDevice.h>
 #include <ZEngine/Rendering/CookedSceneGpuMailbox.h>
 #include <ZEngine/Rendering/RenderResourceManager.h>
+#include <ZEngine/Rendering/RendererSettings.h>
 #include <ZEngine/Rendering/Renderers/GizmoFrameData.h>
 #include <ZEngine/Rendering/Renderers/GraphicRenderer.h>
 #include <ZEngine/Rendering/Renderers/GridLabelData.h>
@@ -13,6 +15,9 @@
 #include <ZEngine/Rendering/Scenes/SceneFrameData.h>
 #include <ZEngine/Rendering/Scenes/SceneSubmissionProgress.h>
 #include <memory>
+
+struct TemporalFailureTestAccess;
+struct TemporalSubmissionTestAccess;
 
 namespace ZEngine::UI
 {
@@ -42,12 +47,54 @@ namespace ZEngine::Applications
         TokenFn                                  RecordToken = nullptr;
         SubmitFn                                 Submitted   = nullptr;
         Rendering::Renderers::RGReadbackFn       Complete    = nullptr;
+        // Accepts cancellation after Begin, including before Submitted.
         Rendering::Renderers::RGReadbackCancelFn Cancelled   = nullptr;
 
         [[nodiscard]] bool                       Valid() const
         {
             return Context && Begin && RecordToken && Submitted && Complete && Cancelled;
         }
+    };
+
+    // Owns begun requests until the graph or submission callback takes them.
+    class RenderFrameRequestGuard
+    {
+    public:
+        RenderFrameRequestGuard(const RenderObjectPickRequest& object, bool object_started, const RenderObjectPickRequest& hover, bool hover_started, Rendering::Scenes::AuthoringFrameMaterialCapture* capture, uint64_t capture_ticket) noexcept : m_object(object), m_hover(hover), m_capture(capture), m_capture_ticket(capture_ticket), m_object_started(object_started), m_hover_started(hover_started) {}
+        RenderFrameRequestGuard(const RenderFrameRequestGuard&)            = delete;
+        RenderFrameRequestGuard& operator=(const RenderFrameRequestGuard&) = delete;
+        ~RenderFrameRequestGuard()
+        {
+            if (m_object_started)
+                m_object.Cancelled(m_object.Context);
+            if (m_hover_started)
+                m_hover.Cancelled(m_hover.Context);
+            if (m_capture)
+            {
+                (void) m_capture->Cancel(m_capture_ticket);
+                (void) m_capture->EndRecording(false);
+            }
+        }
+        void ObjectSubmitted() noexcept
+        {
+            m_object_started = false;
+        }
+        void HoverSubmitted() noexcept
+        {
+            m_hover_started = false;
+        }
+        void CaptureFinished() noexcept
+        {
+            m_capture = nullptr;
+        }
+
+    private:
+        const RenderObjectPickRequest&                    m_object;
+        const RenderObjectPickRequest&                    m_hover;
+        Rendering::Scenes::AuthoringFrameMaterialCapture* m_capture;
+        uint64_t                                          m_capture_ticket;
+        bool                                              m_object_started;
+        bool                                              m_hover_started;
     };
 
     struct RenderSceneCaptureRequest
@@ -70,35 +117,37 @@ namespace ZEngine::Applications
     /// @brief Latest render state transferred from the main thread to the render thread.
     struct RenderFrameState
     {
-        Rendering::Cameras::CameraFrameData                          Camera                   = {};
         Rendering::Scenes::SceneFrameData                            Scene                    = {};
-        Rendering::Renderers::GizmoFrameData                         Gizmo                    = {};
-        Rendering::Renderers::GridLabelFontSnapshot                  GridLabelFont            = {};
-        // Immutable authoring copy captured alongside draw/light/grid data.
-        Rendering::Scenes::SkyConfig                                 Sky                      = {};
-        Rendering::Scenes::SkyCelestialLight                         CelestialLight           = {};
         uint64_t                                                     SkyRevision              = 0;
         // Main-thread activation identity, copied with the immutable payload.
         uint64_t                                                     SceneGeneration          = 0;
         /// Nonzero only on a post-suspension authoring snapshot selected by the host.
         uint64_t                                                     AuthoringMaterialCapture = 0;
-        Rendering::RenderResourceManager::SceneResourcePreparationId SceneResources           = {};
-        uint32_t                                                     RenderTargetW            = 0;
-        uint32_t                                                     RenderTargetH            = 0;
         uint64_t                                                     ResizeSequence           = 0;
-        /// Immutable entity membership for the editor outline. The renderer
-        /// resolves this only while producing frame-local draw tokens.
-        Rendering::Renderers::SelectionOutlineFrame                  SelectionOutline         = {};
+        Rendering::RenderResourceManager::SceneResourcePreparationId SceneResources           = {};
+        RenderSceneCaptureRequest                                    SceneCapture             = {};
         /// One optional asynchronous object-ID readback. It carries only opaque
         /// callbacks and a physical image pixel; editor state remains main-thread owned.
         RenderObjectPickRequest                                      ObjectPick               = {};
         /// Hover has its own immutable token table and completion context. It
         /// must never consume or resolve a click-selection request.
         RenderObjectPickRequest                                      HoverPick                = {};
-        RenderSceneCaptureRequest                                    SceneCapture             = {};
+        Rendering::Renderers::GridLabelFontSnapshot                  GridLabelFont            = {};
+        uint32_t                                                     RenderTargetW            = 0;
+        uint32_t                                                     RenderTargetH            = 0;
         // Physical window size, captured on the main thread with platform events.
         uint32_t                                                     FramebufferW             = 0;
         uint32_t                                                     FramebufferH             = 0;
+        Rendering::SceneViewMode                                     SceneViewMode            = Rendering::SceneViewMode::Lit;
+        Rendering::RendererSettings                                  RendererSettings         = {};
+        Rendering::Scenes::SkyCelestialLight                         CelestialLight           = {};
+        Rendering::Cameras::CameraFrameData                          Camera                   = {};
+        // Immutable authoring copy captured alongside draw/light/grid data.
+        Rendering::Scenes::SkyConfig                                 Sky                      = {};
+        /// Immutable entity membership for the editor outline. The renderer
+        /// resolves this only while producing frame-local draw tokens.
+        Rendering::Renderers::SelectionOutlineFrame                  SelectionOutline         = {};
+        Rendering::Renderers::GizmoFrameData                         Gizmo                    = {};
         bool                                                         RenderWithoutPrimary     = false;
         bool                                                         RenderOverlay            = false;
         bool                                                         ShowGrid                 = true; // viewport preference, not an authored Grid setting mutation
@@ -106,6 +155,21 @@ namespace ZEngine::Applications
 
     struct AppRenderPipeline
     {
+        enum class TemporalStatus : uint8_t
+        {
+            Unknown,
+            Disabled,
+            Preparing,
+            Active,
+            InstanceLimit,
+            AllocationFailed,
+            ProjectionUnsupported,
+            FramePreparationFailed,
+            GpuPreparationFailed,
+            SceneIncomplete,
+            ResolveNotRecorded,
+            SubmissionCancelled
+        };
         enum class ReturnViewRefreshState : uint8_t
         {
             Idle,
@@ -148,6 +212,7 @@ namespace ZEngine::Applications
 
         static constexpr uint8_t                                        MaxFrameStateBufferCount                      = 3;
         static constexpr uint8_t                                        MaxOverlayBufferCount                         = ZUIOverlayMailbox::SlotCount;
+        static constexpr uint32_t                                       TemporalRetryFrames                           = 300;
         const uint8_t                                                   RenderMainThreadIndex                         = 0;
         uint8_t                                                         RenderWorkerThreadCount                       = 0;
         uint32_t                                                        CurrentFrameContextIndex                      = 0;
@@ -166,9 +231,29 @@ namespace ZEngine::Applications
         {
             return m_scene_submissions;
         }
+        [[nodiscard]] uint64_t TemporalCommittedFrames() const noexcept
+        {
+            return m_temporal_committed_frames.value.load(std::memory_order_acquire);
+        }
+        [[nodiscard]] uint64_t TemporalReusedHistoryFrames() const noexcept
+        {
+            return m_temporal_reused_history_frames.value.load(std::memory_order_acquire);
+        }
+        [[nodiscard]] bool TemporalAntiAliasingAvailable() const noexcept
+        {
+            return TemporalFrameStatus() < TemporalStatus::InstanceLimit;
+        }
+        [[nodiscard]] TemporalStatus TemporalFrameStatus() const noexcept
+        {
+            return m_temporal_status.value.load(std::memory_order_acquire);
+        }
 
         void                                             Initialize(Hardwares::VulkanDevicePtr device);
-        void                                             Shutdown();
+        // Recovery is decided by the owner before GPU resource teardown begins.
+        void                                             Shutdown(bool recovered);
+        // Render owner only, or after it has joined. Recovers a frame whose
+        // submission callbacks were never delivered before the next frame.
+        [[nodiscard]] bool                               RecoverAbandonedFrame();
 
         bool                                             ResizeRenderTarget(uint32_t w, uint32_t h);
         /// Refusal preserves the applied sequence so the same immutable mailbox
@@ -230,10 +315,29 @@ namespace ZEngine::Applications
         void                                             NotifyOverlayFrameComplete();
 
     private:
-        Rendering::Renderers::ViewportExportPass* m_viewport_export = nullptr;
+        Rendering::Renderers::ViewportExportPass* m_viewport_export                = nullptr;
+        TemporalRenderState                       m_temporal_storage               = {};
+        TemporalRenderState*                      m_temporal_state                 = nullptr;
+        PaddedAtomic<uint64_t>                    m_temporal_committed_frames      = {};
+        PaddedAtomic<uint64_t>                    m_temporal_reused_history_frames = {};
+        PaddedAtomic<bool>                        m_temporal_state_failed          = {};
+        PaddedAtomic<TemporalStatus>              m_temporal_status                = {};
+        uint32_t                                  m_temporal_retry_frames          = 0;
+        bool                                      m_temporal_pending_history_reuse = false;
+        bool                                      m_temporal_prepare_warning       = false;
+        bool                                      m_temporal_gpu_prepare_warning   = false;
+        bool                                      m_pending_scene_warning          = false;
+        bool                                      m_frame_recovery_blocked         = false;
+        VkResult                                  m_last_recovery_error            = VK_SUCCESS;
+        bool                                      m_last_recovery_error_was_idle   = false;
+        [[nodiscard]] bool                        EnsureTemporalRenderState(uint32_t instance_count);
+        static void                               OnTemporalFrameSubmitted(void* context, uint64_t ticket, Rendering::Primitives::Semaphore* timeline, uint64_t value);
+        static void                               OnTemporalFrameCancelled(void* context, uint64_t ticket);
         [[nodiscard]] bool                        ValidateFrameState(const RenderFrameState&, const Rendering::Scenes::RenderScene*, Rendering::RenderResourceManager::SceneResourceLease*);
         void                                      WriteFrameState(uint32_t slot, const RenderFrameState&, const Rendering::Scenes::RenderScene*, Rendering::RenderResourceManager::SceneResourceLease&&);
         friend struct ::RRMTestHelper;
+        friend struct ::TemporalFailureTestAccess;
+        friend struct ::TemporalSubmissionTestAccess;
         void                                                              PumpReturnViewRefresh();
         std::atomic<ReturnViewRefreshState>                               m_return_view_refresh_state = ReturnViewRefreshState::Idle;
         Rendering::RenderResourceManager::SceneResourcePreparationId      m_return_view_refresh_id    = {};

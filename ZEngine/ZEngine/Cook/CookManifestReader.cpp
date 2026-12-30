@@ -44,15 +44,17 @@ namespace ZEngine::Cook
 
         struct ManifestBuildScratch
         {
-            ManifestCounts            Counts           = {};
-            CookRecipeKeys            Recipe           = {};
-            Detail::CookStorageLayout Layout           = {};
-            size_t                    SceneOffset      = 0;
-            size_t                    AssetOffset      = 0;
-            size_t                    RootOffset       = 0;
-            size_t                    DependencyOffset = 0;
-            size_t                    TextOffset       = 0;
-            CookManifest              Candidate        = {};
+            ManifestCounts              Counts           = {};
+            CookRecipeKeys              Recipe           = {};
+            Rendering::RendererSettings Renderer         = {};
+            uint32_t                    Version          = 0;
+            Detail::CookStorageLayout   Layout           = {};
+            size_t                      SceneOffset      = 0;
+            size_t                      AssetOffset      = 0;
+            size_t                      RootOffset       = 0;
+            size_t                      DependencyOffset = 0;
+            size_t                      TextOffset       = 0;
+            CookManifest                Candidate        = {};
         };
 
         class ManifestParser
@@ -73,24 +75,27 @@ namespace ZEngine::Cook
             void Restart(Core::Containers::ArrayView<const uint8_t> bytes, CookTarget target, ManifestTables tables)
             {
                 Reader.Reset(bytes);
-                Tables  = tables;
-                Counts  = {};
-                Recipe  = {.Target = target};
-                Failure = VFS::VFSError::OK;
+                Tables      = tables;
+                Counts      = {};
+                Recipe      = {.Target = target};
+                Renderer    = {};
+                Version     = 0;
+                HasRenderer = false;
+                Failure     = VFS::VFSError::OK;
             }
 
             bool Read()
             {
-                static constexpr cstring names[] = {"manifest_version", "recipe_revision", "target", "schema_key", "settings", "settings_key", "scenes", "assets"};
+                constexpr uint32_t       RendererSettingsField = 8;
+                static constexpr cstring names[]               = {"manifest_version", "recipe_revision", "target", "schema_key", "settings", "settings_key", "scenes", "assets", "renderer_settings"};
                 if (!Record(
                         names,
                         [&](uint32_t field) {
-                            uint32_t   value = 0;
-                            StringView text  = {};
+                            StringView text = {};
                             switch (field)
                             {
                                 case 0:
-                                    return UInt32(&value) && value == CookManifestVersion;
+                                    return UInt32(&Version) && (Version == CookManifestVersion || Version == CookManifestRendererVersion);
                                 case 1:
                                     return UInt32(&Recipe.Revision) && Recipe.Revision > 0;
                                 case 2:
@@ -109,11 +114,15 @@ namespace ZEngine::Cook
                                     return Scenes();
                                 case 7:
                                     return Assets();
+                                case RendererSettingsField:
+                                    HasRenderer = Rendering::ReadRendererSettingsObject(Reader, Buffer, &Renderer);
+                                    return HasRenderer;
                                 default:
                                     return false;
                             }
-                        }) ||
-                    !Reader.Finish() || !Counts.Scenes)
+                        },
+                        (uint32_t{1} << RendererSettingsField) - 1) ||
+                    !Reader.Finish() || !Counts.Scenes || (Version == CookManifestRendererVersion) != HasRenderer)
                 {
                     return false;
                 }
@@ -133,13 +142,16 @@ namespace ZEngine::Cook
 
             Core::Serialization::JSONReader Reader;
             const CookLimits&               Limits;
-            ManifestTables                  Tables = {};
-            ManifestCounts                  Counts = {};
-            CookRecipeKeys                  Recipe = {};
+            ManifestTables                  Tables      = {};
+            ManifestCounts                  Counts      = {};
+            CookRecipeKeys                  Recipe      = {};
+            Rendering::RendererSettings     Renderer    = {};
+            uint32_t                        Version     = 0;
+            bool                            HasRenderer = false;
 
         private:
             template <size_t N, typename ReadField>
-            bool Record(const cstring (&names)[N], ReadField&& read)
+            bool Record(const cstring (&names)[N], ReadField&& read, uint32_t required = (uint32_t{1} << N) - 1)
             {
                 static_assert(N < 32);
                 if (!Reader.BeginObject())
@@ -165,7 +177,7 @@ namespace ZEngine::Cook
                         return false;
                     }
                 }
-                return Reader.Error() == VFS::VFSError::OK && fields == (uint32_t{1} << N) - 1;
+                return Reader.Error() == VFS::VFSError::OK && (fields & required) == required;
             }
 
             bool Reject(VFS::VFSError error = VFS::VFSError::SizeLimitExceeded)
@@ -614,15 +626,16 @@ namespace ZEngine::Cook
         if (this != &other)
         {
             Reset();
-            m_allocator    = std::exchange(other.m_allocator, nullptr);
-            m_block        = std::exchange(other.m_block, nullptr);
-            m_scenes       = std::exchange(other.m_scenes, nullptr);
-            m_assets       = std::exchange(other.m_assets, nullptr);
-            m_roots        = std::exchange(other.m_roots, nullptr);
-            m_dependencies = std::exchange(other.m_dependencies, nullptr);
-            m_scene_count  = std::exchange(other.m_scene_count, 0);
-            m_asset_count  = std::exchange(other.m_asset_count, 0);
-            m_recipe       = std::exchange(other.m_recipe, {});
+            m_allocator         = std::exchange(other.m_allocator, nullptr);
+            m_block             = std::exchange(other.m_block, nullptr);
+            m_scenes            = std::exchange(other.m_scenes, nullptr);
+            m_assets            = std::exchange(other.m_assets, nullptr);
+            m_roots             = std::exchange(other.m_roots, nullptr);
+            m_dependencies      = std::exchange(other.m_dependencies, nullptr);
+            m_scene_count       = std::exchange(other.m_scene_count, 0);
+            m_asset_count       = std::exchange(other.m_asset_count, 0);
+            m_recipe            = std::exchange(other.m_recipe, {});
+            m_renderer_settings = std::exchange(other.m_renderer_settings, {});
         }
         return *this;
     }
@@ -642,6 +655,7 @@ namespace ZEngine::Cook
         m_dependencies = nullptr;
         m_scene_count = m_asset_count = 0;
         m_recipe                      = {};
+        m_renderer_settings           = {};
     }
 
     Core::Containers::ArrayView<const CookAssetIdentity> CookManifest::Roots(uint32_t scene) const noexcept
@@ -678,7 +692,7 @@ namespace ZEngine::Cook
     {
         const auto fail    = [&](CookDiagnosticCode code, VFS::VFSError error, cstring message) { return VFS::VFSResult<CookManifestReadStatus>::Fail(Detail::ManifestDiagnostic(diagnostics, code, error, message)); };
         const auto rebuild = [&] {
-            (void) Detail::ManifestDiagnostic(diagnostics, CookDiagnosticCode::CacheMiss, VFS::VFSError::Corrupted, "Recognizable manifest v1 is invalid or uses an older recipe; rebuild without reuse or cleanup authority.", CookSeverity::Warning);
+            (void) Detail::ManifestDiagnostic(diagnostics, CookDiagnosticCode::CacheMiss, VFS::VFSError::Corrupted, "Recognizable manifest is invalid or uses an older recipe; rebuild without reuse or cleanup authority.", CookSeverity::Warning);
             Reset();
             return VFS::VFSResult<CookManifestReadStatus>::Ok(CookManifestReadStatus::Rebuild);
         };
@@ -728,6 +742,8 @@ namespace ZEngine::Cook
         ManifestBuildScratch build    = {};
         build.Counts                  = parser.Counts;
         build.Recipe                  = parser.Recipe;
+        build.Renderer                = parser.Renderer;
+        build.Version                 = parser.Version;
         const auto& counts            = build.Counts;
         const auto& recipe            = build.Recipe;
         auto&       layout            = build.Layout;
@@ -769,12 +785,13 @@ namespace ZEngine::Cook
         {
             return parse_failure();
         }
-        if (parser.Counts != counts || parser.Recipe.Revision != recipe.Revision || parser.Recipe.SchemaKey != recipe.SchemaKey || parser.Recipe.SettingsKey != recipe.SettingsKey)
+        if (parser.Counts != counts || parser.Version != build.Version || parser.Recipe.Revision != recipe.Revision || parser.Recipe.SchemaKey != recipe.SchemaKey || parser.Recipe.SettingsKey != recipe.SettingsKey || parser.Renderer != build.Renderer)
         {
             return fail(CookDiagnosticCode::InvalidManifest, VFS::VFSError::Corrupted, "Manifest changed during typed parsing.");
         }
-        candidate.m_recipe = parser.Recipe;
-        const auto valid   = ValidateLedger(candidate, limits, allocator);
+        candidate.m_recipe            = parser.Recipe;
+        candidate.m_renderer_settings = parser.Renderer;
+        const auto valid              = ValidateLedger(candidate, limits, allocator);
         if (valid.Failed())
         {
             return valid.Error() == VFS::VFSError::SizeLimitExceeded || valid.Error() == VFS::VFSError::OutOfMemory || valid.Error() == VFS::VFSError::Unsupported ? resource_failure(valid.Error()) : rebuild();

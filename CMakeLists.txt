@@ -36,6 +36,7 @@ include(Scripts/CMake/MacOSCodeSign.cmake)
 
 option (ZENGINE_TRACY "Enable Tracy profiler" OFF)
 option (ZENGINE_BUILD_EDITOR "Build the editor and editor application" ON)
+option (ZENGINE_ENABLE_CAMERA_CUT_PROBE "Compile the camera-cut test probe" OFF)
 
 set (MACOSX_ARCHITECTURE_ARM64 OFF)
 if (APPLE)

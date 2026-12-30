@@ -176,6 +176,9 @@ option(ZENGINE_BUILD_EDITOR "Compile editor-only engine code" ON)
 if (ZENGINE_BUILD_EDITOR)
     target_compile_definitions(zEngineLib PUBLIC ZENGINE_EDITOR=1)
 endif()
+if (ZENGINE_ENABLE_CAMERA_CUT_PROBE)
+    target_compile_definitions(zEngineLib PUBLIC ZENGINE_ENABLE_CAMERA_CUT_PROBE=1)
+endif()
 
 # Logging defaults
 # it expands in

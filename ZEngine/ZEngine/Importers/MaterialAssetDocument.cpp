@@ -14,7 +14,11 @@ namespace ZEngine::Importers::AssetCodec
 
     namespace
     {
-        constexpr cstring TextureSlots[] = {"albedo", "emissive", "normal", "opacity", "specular"};
+        constexpr size_t   AlphaCutoffFactorIndex   = 2;
+        constexpr uint32_t SourceMaterialFieldIndex = 12;
+        constexpr uint32_t ShadingModelFieldIndex   = 13;
+        constexpr size_t   ShadingModeTextCapacity  = 16;
+        constexpr cstring  TextureSlots[]           = {"albedo", "emissive", "normal", "opacity", "specular"};
         static_assert(sizeof(TextureSlots) / sizeof(TextureSlots[0]) == static_cast<size_t>(MaterialTextureSlot::Count));
 
         struct MaterialVectorField
@@ -242,7 +246,7 @@ namespace ZEngine::Importers::AssetCodec
                 return VFS::VFSResult<void>::Fail(VFS::VFSError::InvalidPath);
             }
             Core::Containers::StringView name = {};
-            if (document.UUID.is_nil() || !BoundedText(document.Name, &name) || document.AlphaMode > Rendering::Materials::AlphaMode::Blend || document.Factors[2] < 0.f)
+            if (document.UUID.is_nil() || !BoundedText(document.Name, &name) || document.AlphaMode > Rendering::Materials::AlphaMode::Blend || document.Shading > Rendering::Materials::ShadingModel::Unlit || document.Factors[AlphaCutoffFactorIndex] < 0.f)
             {
                 return VFS::VFSResult<void>::Fail(VFS::VFSError::Corrupted);
             }
@@ -268,7 +272,15 @@ namespace ZEngine::Importers::AssetCodec
             // or a separately sorted key/value collection.
             const auto                         emit = [&]() {
                 if (!writer.Raw("{\"albedo_color\":") || !WriteVector(writer, document.AlbedoColor) || !writer.Raw(",\"alpha_cutoff\":") || !writer.Float32(document.Factors[2]) || !writer.Raw(",\"alpha_mode\":") || !writer.String(Rendering::Materials::AlphaModeName(document.AlphaMode)) || !writer.Raw(",\"ambient_color\":") || !WriteVector(writer, document.AmbientColor) || !writer.Raw(",\"emissive_color\":") || !WriteVector(writer, document.EmissiveColor) || !writer.Raw(",\"factors\":") || !WriteVector(writer, document.Factors) ||
-                    !writer.Raw(",\"material_version\":") || !writer.UInt64(MATERIAL_FILE_VERSION) || !writer.Raw(",\"name\":") || !writer.String(name) || !writer.Raw(",\"roughness_color\":") || !WriteVector(writer, document.RoughnessColor) || !writer.Raw(",\"specular_color\":") || !WriteVector(writer, document.SpecularColor) || !writer.Raw(",\"textures\":{"))
+                    !writer.Raw(",\"material_version\":") || !writer.UInt64(MATERIAL_FILE_VERSION) || !writer.Raw(",\"name\":") || !writer.String(name) || !writer.Raw(",\"roughness_color\":") || !WriteVector(writer, document.RoughnessColor))
+                {
+                    return false;
+                }
+                if (document.Shading == Rendering::Materials::ShadingModel::Unlit && !writer.Raw(",\"shading_model\":\"UNLIT\""))
+                {
+                    return false;
+                }
+                if (!writer.Raw(",\"specular_color\":") || !WriteVector(writer, document.SpecularColor) || !writer.Raw(",\"textures\":{"))
                 {
                     return false;
                 }
@@ -328,7 +340,7 @@ namespace ZEngine::Importers::AssetCodec
         }
         m_document_used                                = true;
         auto&                        candidate         = m_document;
-        constexpr cstring            names[]           = {"material_version", "uuid", "name", "textures", "ambient_color", "albedo_color", "emissive_color", "roughness_color", "specular_color", "factors", "alpha_mode", "alpha_cutoff", "source_material"};
+        constexpr cstring            names[]           = {"material_version", "uuid", "name", "textures", "ambient_color", "albedo_color", "emissive_color", "roughness_color", "specular_color", "factors", "alpha_mode", "alpha_cutoff", "source_material", "shading_model"};
         Core::Containers::StringView key               = {};
         uint32_t                     fields            = 0;
         float                        cutoff            = 0.f;
@@ -336,7 +348,7 @@ namespace ZEngine::Importers::AssetCodec
         while (reader.Member(m_key, &key))
         {
             const uint32_t index = FieldIndex(key, names);
-            if (source_compatible && (index == 13 || index == 12))
+            if (source_compatible && (index == std::size(names) || index == SourceMaterialFieldIndex))
             {
                 if (!reader.SkipValue(m_key))
                 {
@@ -344,7 +356,7 @@ namespace ZEngine::Importers::AssetCodec
                 }
                 continue;
             }
-            if (index == 13 || (fields & (1u << index)))
+            if (index == std::size(names) || (fields & (1u << index)))
             {
                 return VFS::VFSResult<const MaterialAssetDocument*>::Fail(VFS::VFSError::Corrupted);
             }
@@ -398,6 +410,16 @@ namespace ZEngine::Importers::AssetCodec
                         valid               = ReadProvenance(reader, candidate.Source, m_text);
                         candidate.HasSource = valid;
                         break;
+                    case ShadingModelFieldIndex:
+                    {
+                        Core::Containers::StringView mode = {};
+                        valid                             = reader.String(Core::Containers::ArrayView<char>(m_text).first(ShadingModeTextCapacity), &mode) && (mode == "LIT" || mode == "UNLIT");
+                        if (valid)
+                        {
+                            candidate.Shading = mode == "UNLIT" ? Rendering::Materials::ShadingModel::Unlit : Rendering::Materials::ShadingModel::Lit;
+                        }
+                        break;
+                    }
                     default:
                         break;
                 }

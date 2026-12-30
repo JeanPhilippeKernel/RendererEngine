@@ -24,6 +24,11 @@ void main()
     // This slot stores glTF occlusion, not opacity. As in scene rendering,
     // coverage comes only from base-color alpha and the material alpha mode.
     applyMaterialAlpha(opacity, Preview.Surface.z, alphaMode);
+    if (Preview.Maps1.z == 1u)
+    {
+        Color = vec4(pow(clamp(albedo.rgb, 0.0, 1.0), vec3(1.0 / 2.2)), alphaMode == AlphaBlend ? clamp(opacity, 0.0, 1.0) : 1.0);
+        return;
+    }
     vec3 n = length(Normal) > 0.0001 ? normalize(Normal) : normalize(cross(dFdx(Position), dFdy(Position)));
     if (!gl_FrontFacing)
         n = -n;

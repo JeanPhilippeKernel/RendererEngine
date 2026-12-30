@@ -816,7 +816,7 @@ namespace ZEngine::Cook
     {
         FirstPackage();
         const auto original = Manifest();
-        for (const std::string text : {std::string("{"), std::string("{\"manifest_version\":2}"), std::string("{\"manifest_version\":1,\"manifest_version\":1}")})
+        for (const std::string text : {std::string("{"), std::string("{\"manifest_version\":3}"), std::string("{\"manifest_version\":1,\"manifest_version\":1}")})
         {
             ReplaceManifest(text);
             EXPECT_TRUE(Publisher.Initialize(Allocator, Input(), Stream, nullptr).Failed());

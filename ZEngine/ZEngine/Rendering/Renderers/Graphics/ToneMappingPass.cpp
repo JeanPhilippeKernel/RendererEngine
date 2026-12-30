@@ -1,3 +1,4 @@
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalResolvePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/ToneMappingPass.h>
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
 
@@ -5,14 +6,6 @@ using namespace ZEngine::Rendering::Specifications;
 
 namespace ZEngine::Rendering::Renderers
 {
-    void ToneMappingPass::CancelPendingCapture()
-    {
-        if (m_capture.Context && m_capture.Cancelled)
-        {
-            m_capture.Cancelled(m_capture.Context);
-        }
-        m_capture = {};
-    }
     void ToneMappingPass::SetUseCompositedSceneColor(bool enabled)
     {
         m_use_composited_scene_color = enabled;
@@ -20,7 +13,7 @@ namespace ZEngine::Rendering::Renderers
 
     bool ToneMappingPass::Register(Hardwares::VulkanDevicePtr const device, cstring /*name*/, const RenderGraphFrameContext& frame_context, RenderGraphResourceBuilderPtr const res_builder, RenderGraphResourceInspectorPtr /*res_inspector*/)
     {
-        if (!device || !res_builder)
+        if (!m_enabled || !device || !res_builder)
         {
             return false;
         }
@@ -32,23 +25,11 @@ namespace ZEngine::Rendering::Renderers
             return false;
         }
 
-        res_builder->ReadTexture(m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName, "SceneColor");
-        const auto target = DescribeSceneTarget(SceneRenderTarget::Color, width, height);
-        const auto output = res_builder->WriteColorAttachment(target.Name, target.Spec);
-        if (m_capture.Context)
-        {
-            const RGImageReadbackRegion region = {
-                .Subresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1},
-                  .Offset = {0, 0, 0},
-                  .Extent = {width, height, 1}
-            };
-            const auto capture = res_builder->DeclareImageReadback("SceneColorCapture", output, region, m_capture.Complete, m_capture.Context, VkDeviceSize(width) * height * 4, m_capture.Cancelled, true);
-            if (!capture.Valid() && m_capture.Cancelled)
-            {
-                m_capture.Cancelled(m_capture.Context);
-            }
-            m_capture = {};
-        }
+        m_registered_temporal = m_use_temporal_scene_color && (!m_temporal_resolve || m_temporal_resolve->Registered());
+        const auto* input     = m_registered_temporal ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
+        res_builder->ReadTexture(input, "SceneColor");
+        const auto target = DescribeSceneTarget(m_direct_output ? SceneRenderTarget::Color : SceneRenderTarget::ToneMapped, width, height);
+        res_builder->WriteColorAttachment(target.Name, target.Spec);
         return true;
     }
 
@@ -74,7 +55,8 @@ namespace ZEngine::Rendering::Renderers
             return;
         }
 
-        const Textures::TextureHandle scene_color = res_inspector->GetRenderTarget(m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
+        const auto*                   input       = m_registered_temporal ? RendererResourceName::FrameTemporalColorName : (m_use_composited_scene_color ? RendererResourceName::FrameHdrCompositedRenderTargetName : RendererResourceName::FrameHdrColorRenderTargetName);
+        const Textures::TextureHandle scene_color = res_inspector->GetRenderTarget(input);
         if (!scene_color.Valid())
         {
             return;
@@ -108,6 +90,8 @@ namespace ZEngine::Rendering::Renderers
         command_buffer->SetScissor(graphic_pass->GetRenderAreaWidth(), graphic_pass->GetRenderAreaHeight());
         command_buffer->BindPipeline(graphic_pass->Pipeline);
         command_buffer->BindDescriptorSets(device->SwapchainPtr->CurrentFrame->Index);
+        const uint32_t view_mode = static_cast<uint32_t>(m_view_mode);
+        command_buffer->PushConstants(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(view_mode), &view_mode);
         command_buffer->Draw(3, 1, 0, 0);
         return true;
     }

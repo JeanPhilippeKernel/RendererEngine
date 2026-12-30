@@ -8,8 +8,10 @@
 #include <ZEngine/Rendering/Renderers/Compute/SkyEnvironmentBakePass.h>
 #include <ZEngine/Rendering/Renderers/GraphicRenderer.h>
 #include <ZEngine/Rendering/Renderers/Graphics/AssetPreviewPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/CascadeShadowPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/DepthPrePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/EnvironmentBackgroundPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/FxaaPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GbufferPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GizmoPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/GridLabelPass.h>
@@ -19,11 +21,16 @@
 #include <ZEngine/Rendering/Renderers/Graphics/SelectionOutlinePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/SkyCompositePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/SkySpherePass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalHistoryImages.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalMotionPass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalReactivePass.h>
+#include <ZEngine/Rendering/Renderers/Graphics/TemporalResolvePass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/ToneMappingPass.h>
 #include <ZEngine/Rendering/Renderers/Graphics/TransparentPass.h>
 #include <ZEngine/Rendering/Renderers/RendererContracts.h>
 #include <ZEngine/Rendering/Specifications/FormatSpecification.h>
 #include <algorithm>
+#include <bit>
 
 using namespace ZEngine::Hardwares;
 using namespace ZEngine::Helpers;
@@ -143,6 +150,9 @@ namespace ZEngine::Rendering::Renderers
 
     void GraphicRenderer::Initialize(Hardwares::VulkanDevicePtr device)
     {
+        m_renderer_settings_applied    = false;
+        m_renderer_settings_need_apply = false;
+        static_assert(Scenes::SceneData::MAX_SHADOW_CASCADES == Shadows::CascadeCount);
         Device                       = device;
         RenderGraph                  = ZPushStructCtor<Renderers::RenderGraph>(Device->Arena);
         m_scene_pipeline_preparation = RenderGraph;
@@ -164,19 +174,26 @@ namespace ZEngine::Rendering::Renderers
             RenderSceneData->MaterialBuffers[i]            = Device->GpuMem.AllocateBuffer(DefaultBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, material_names[i]);
             RenderSceneData->LightBuffers[i]               = Device->GpuMem.AllocateBuffer(sizeof(Scenes::LightArrayUBO), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, light_names[i]);
             RenderSceneData->SelectionTokenStateBuffers[i] = Device->GpuMem.AllocateBuffer((Scenes::SceneData::MAX_DRAW_COMMANDS + 1) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, selection_token_names[i]);
-            RenderSceneData->CullingInputBuffers[i]        = Device->GpuMem.AllocateBuffer(culling_input_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, culling_input_names[i]);
+            RenderSceneData->CullingInputBuffers[i]        = Device->GpuMem.AllocateBuffer(culling_input_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, culling_input_names[i]);
+            RenderSceneData->ShadowIndirectBuffers[i]      = Device->GpuMem.AllocateBuffer(culled_indirect_size * Shadows::CascadeCount, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "CascadeShadowIndirect");
+            RenderSceneData->ShadowBuffers[i]              = Device->GpuMem.AllocateBuffer(sizeof(Shadows::CascadeShadowData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "CascadeShadowData");
             RenderSceneData->CulledIndirectBuffers[i]      = Device->GpuMem.AllocateBuffer(culled_indirect_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Core::Memory::GpuMemoryDomain::DeviceGeometry, culled_indirect_names[i]);
         }
 
         /*
          * Renderer Passes
          */
-        auto scene_depth_prepass         = ZPushStructCtor<DepthPrePass>(Device->Arena);
-        auto frustum_culling_pass        = ZPushStructCtor<FrustumCullingPass>(Device->Arena);
-        auto gbuffer_pass                = ZPushStructCtor<GbufferPass>(Device->Arena);
-        auto object_id_pass              = ZPushStructCtor<ObjectIdPass>(Device->Arena);
-        auto lighting_pass               = ZPushStructCtor<LightingPass>(Device->Arena);
-        m_transparent_pass               = ZPushStructCtor<TransparentPass>(Device->Arena);
+        auto scene_depth_prepass = ZPushStructCtor<DepthPrePass>(Device->Arena);
+        m_overlay_depth_pass     = ZPushStructCtor<DepthPrePass>(Device->Arena);
+        m_overlay_depth_pass->SetOverlay(true);
+        m_overlay_depth_pass->SetEnabled(false);
+        auto frustum_culling_pass = ZPushStructCtor<FrustumCullingPass>(Device->Arena);
+        auto gbuffer_pass         = ZPushStructCtor<GbufferPass>(Device->Arena);
+        auto object_id_pass       = ZPushStructCtor<ObjectIdPass>(Device->Arena);
+        auto lighting_pass        = ZPushStructCtor<LightingPass>(Device->Arena);
+        m_transparent_pass        = ZPushStructCtor<TransparentPass>(Device->Arena);
+        lighting_pass->SetShadowData(&m_shadow_data);
+        m_transparent_pass->SetShadowData(&m_shadow_data);
         auto environment_background_pass = ZPushStructCtor<EnvironmentBackgroundPass>(Device->Arena);
         auto sky_sphere_pass             = ZPushStructCtor<SkySpherePass>(Device->Arena);
         auto sky_view_lut_pass           = ZPushStructCtor<SkyViewLutPass>(Device->Arena);
@@ -184,9 +201,19 @@ namespace ZEngine::Rendering::Renderers
         auto sky_composite_pass          = ZPushStructCtor<SkyCompositePass>(Device->Arena);
         auto grid_pass                   = ZPushStructCtor<GridPass>(Device->Arena);
         auto tone_mapping_pass           = ZPushStructCtor<ToneMappingPass>(Device->Arena);
-        auto grid_label_pass             = ZPushStructCtor<GridLabelPass>(Device->Arena);
-        m_grid_label_pass                = grid_label_pass;
-        auto gizmo_pass                  = ZPushStructCtor<GizmoPass>(Device->Arena);
+        auto direct_tone_mapping_pass    = ZPushStructCtor<ToneMappingPass>(Device->Arena);
+        direct_tone_mapping_pass->SetDirectOutput(true);
+        direct_tone_mapping_pass->SetEnabled(false);
+        auto fxaa_pass          = ZPushStructCtor<FxaaPass>(Device->Arena);
+        m_temporal_motion_pass  = ZPushStructCtor<TemporalMotionPass>(Device->Arena);
+        m_temporal_resolve_pass = ZPushStructCtor<TemporalResolvePass>(Device->Arena);
+        tone_mapping_pass->SetTemporalResolve(m_temporal_resolve_pass);
+        direct_tone_mapping_pass->SetTemporalResolve(m_temporal_resolve_pass);
+        m_temporal_reactive_pass  = ZPushStructCtor<TemporalReactivePass>(Device->Arena);
+        m_temporal_history_images = ZPushStructCtor<TemporalHistoryImages>(Device->Arena);
+        auto grid_label_pass      = ZPushStructCtor<GridLabelPass>(Device->Arena);
+        m_grid_label_pass         = grid_label_pass;
+        auto gizmo_pass           = ZPushStructCtor<GizmoPass>(Device->Arena);
         gizmo_pass->Initialize(Device);
         m_gizmo_pass                = gizmo_pass;
         auto selection_outline_pass = ZPushStructCtor<SelectionOutlinePass>(Device->Arena);
@@ -196,11 +223,13 @@ namespace ZEngine::Rendering::Renderers
         RenderGraph->ImportBuffer(RendererBufferName::RenderData, &RenderSceneData->RenderDataBuffers[0]);
         RenderGraph->ImportBuffer(RendererBufferName::Material, &RenderSceneData->MaterialBuffers[0]);
         RenderGraph->ImportBuffer(RendererBufferName::Light, &RenderSceneData->LightBuffers[0]);
+        RenderGraph->ImportBuffer(RendererBufferName::Shadows, &RenderSceneData->ShadowBuffers[0]);
         RenderGraph->ImportBuffer(RendererBufferName::SelectionTokenState, &RenderSceneData->SelectionTokenStateBuffers[0]);
         // Setup needs one valid imported view to establish declarations. DrawScene
         // updates both pointers to the active frame's views before Execute(),
         // which is when RenderGraph stamps its runtime barriers.
         RenderGraph->ImportBuffer(RendererBufferName::CullingInput, &RenderSceneData->CullingInputBuffers[0]);
+        RenderGraph->ImportBuffer(RendererBufferName::ShadowIndirect, &RenderSceneData->ShadowIndirectBuffers[0]);
         // The graphics queue can reuse a GPU-written slot after previous
         // culling and indirect draws. The first compute write must cover both.
         RenderGraph->ImportBuffer(
@@ -228,6 +257,8 @@ namespace ZEngine::Rendering::Renderers
         m_aerial_perspective_pass                  = aerial_pass;
         m_sky_composite_pass                       = sky_composite_pass;
         m_tone_mapping_pass                        = tone_mapping_pass;
+        m_direct_tone_mapping_pass                 = direct_tone_mapping_pass;
+        m_fxaa_pass                                = fxaa_pass;
         m_selection_outline_pass                   = selection_outline_pass;
         m_environment_lighting_resources_supported = SupportsEnvironmentLightingResources(Device->EnvironmentLightingBakeSettings, &m_environment_lighting_unavailable_reason);
         m_atmosphere_bake_resources_supported      = SupportsAtmosphereBakeResources(Device->EnvironmentLightingBakeSettings, &m_atmosphere_bake_unavailable_reason);
@@ -269,7 +300,16 @@ namespace ZEngine::Rendering::Renderers
         RenderGraph->AddCallbackPass("Sky Atmosphere Source Mip Generation", m_sky_atmosphere_mip_generation_pass, {.Usage = RGScenePipelineUsage::Atmosphere});
         RenderGraph->AddCallbackPass("Sky Diffuse Irradiance", m_sky_diffuse_irradiance_pass, {.Usage = RGScenePipelineUsage::EnvironmentLighting});
         RenderGraph->AddCallbackPass("Sky Specular Prefilter", m_sky_specular_prefilter_pass, {.Usage = RGScenePipelineUsage::EnvironmentLighting});
+        for (uint32_t cascade = 0; cascade < Shadows::CascadeCount; ++cascade)
+        {
+            auto* pass = ZPushStructCtorArgs<CascadeShadowPass>(Device->Arena, cascade);
+            pass->SetData(&m_shadow_data);
+            const auto target = static_cast<SceneRenderTarget>(static_cast<uint32_t>(SceneRenderTarget::Shadow0) + cascade);
+            RenderGraph->AddCallbackPass(RendererResourceName::ShadowMapNames[cascade], pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(target), .AttachmentTargets = {{target, LoadOperation::CLEAR}}});
+        }
         RenderGraph->AddCallbackPass("Depth Pre-Pass", scene_depth_prepass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(SceneRenderTarget::Depth), .AttachmentTargets = {{SceneRenderTarget::Depth, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("Overlay Depth Pre-Pass", m_overlay_depth_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::DEPTH_STENCIL_FROM_DEVICE}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Geometry, .Targets = SceneTargetMask(SceneRenderTarget::OverlayDepth), .AttachmentTargets = {{SceneRenderTarget::OverlayDepth, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("Temporal Motion Pass", m_temporal_motion_pass);
         RenderGraph->AddCallbackPass(
             "G-Buffer Pass",
             gbuffer_pass,
@@ -314,7 +354,12 @@ namespace ZEngine::Rendering::Renderers
                  .AttachmentCount = 2, .Descriptors = RGSceneDescriptorProfile::Transparent, .AttachmentTargets = {{SceneRenderTarget::Depth, LoadOperation::LOAD, true},      SceneRenderTarget::HdrColor},
                  .CompositedHdrAttachment = true
         });
-        RenderGraph->AddCallbackPass("Tone Mapping Pass", tone_mapping_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::ToneMapping, .Targets = SceneTargetMask(SceneRenderTarget::Color), .AttachmentTargets = {{SceneRenderTarget::Color, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("Temporal Reactive Pass", m_temporal_reactive_pass);
+        RenderGraph->AddCallbackPass("Temporal Resolve Pass", m_temporal_resolve_pass);
+        m_temporal_history_images->AddToGraph(*RenderGraph);
+        RenderGraph->AddCallbackPass("Tone Mapping Pass", tone_mapping_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::ToneMapping, .Targets = SceneTargetMask(SceneRenderTarget::ToneMapped), .AttachmentTargets = {{SceneRenderTarget::ToneMapped, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("Direct Tone Mapping Pass", direct_tone_mapping_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::ToneMapping, .Targets = SceneTargetMask(SceneRenderTarget::Color), .AttachmentTargets = {{SceneRenderTarget::Color, LoadOperation::CLEAR}}});
+        RenderGraph->AddCallbackPass("FXAA Pass", fxaa_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Fxaa, .Targets = SceneTargetMask(SceneRenderTarget::Color), .AttachmentTargets = {{SceneRenderTarget::Color, LoadOperation::CLEAR}}});
         RenderGraph->AddCallbackPass("Grid Pass", grid_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::Grid, .AttachmentTargets = {SceneRenderTarget::Color}});
         RenderGraph->AddCallbackPass("Grid Labels Pass", grid_label_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::GridLabels, .AttachmentTargets = {SceneRenderTarget::Color}});
         RenderGraph->AddCallbackPass("Selection Outline Pass", selection_outline_pass, {.Usage = RGScenePipelineUsage::Core, .Formats = {ImageFormat::R8G8B8A8_UNORM}, .AttachmentCount = 1, .Descriptors = RGSceneDescriptorProfile::SelectionOutline, .AttachmentTargets = {SceneRenderTarget::Color}});
@@ -333,6 +378,7 @@ namespace ZEngine::Rendering::Renderers
         if (RenderSceneData)
         {
             RenderSceneData->ActiveCulledIndirectBuffer = nullptr;
+            RenderSceneData->ActiveCullingInputBuffer   = nullptr;
         }
         ReleaseSceneEnvironmentPreparation();
         ReleaseSharedSceneEnvironmentPreparation();
@@ -344,6 +390,22 @@ namespace ZEngine::Rendering::Renderers
 
     void GraphicRenderer::Deinitialize()
     {
+        m_renderer_settings_applied    = false;
+        m_renderer_settings_need_apply = false;
+        // The passes belong to the device arena, but do not retain cross-pass
+        // link after this renderer stops owning them.
+        if (m_fxaa_pass)
+        {
+            m_fxaa_pass->SetTemporalResolve(nullptr);
+        }
+        if (m_tone_mapping_pass)
+        {
+            m_tone_mapping_pass->SetTemporalResolve(nullptr);
+        }
+        if (m_direct_tone_mapping_pass)
+        {
+            m_direct_tone_mapping_pass->SetTemporalResolve(nullptr);
+        }
         m_frame_output_sequence.value.fetch_add(1, std::memory_order_acq_rel);
         m_frame_output_index.value.store(UINT64_MAX, std::memory_order_relaxed);
         m_frame_output_generation.value.store(0, std::memory_order_relaxed);
@@ -363,6 +425,7 @@ namespace ZEngine::Rendering::Renderers
         m_object_id_pass                           = nullptr;
         m_transparent_pass                         = nullptr;
         m_grid_pass                                = nullptr;
+        m_overlay_depth_pass                       = nullptr;
         m_gizmo_pass                               = nullptr;
         m_environment_background_pass              = nullptr;
         m_sky_sphere_pass                          = nullptr;
@@ -370,6 +433,12 @@ namespace ZEngine::Rendering::Renderers
         m_aerial_perspective_pass                  = nullptr;
         m_sky_composite_pass                       = nullptr;
         m_tone_mapping_pass                        = nullptr;
+        m_direct_tone_mapping_pass                 = nullptr;
+        m_fxaa_pass                                = nullptr;
+        m_temporal_motion_pass                     = nullptr;
+        m_temporal_resolve_pass                    = nullptr;
+        m_temporal_reactive_pass                   = nullptr;
+        m_temporal_history_images                  = nullptr;
         m_selection_outline_pass                   = nullptr;
         m_sky_atmosphere_transmittance_pass        = nullptr;
         m_sky_atmosphere_multiscattering_pass      = nullptr;
@@ -388,12 +457,22 @@ namespace ZEngine::Rendering::Renderers
         {
             for (uint32_t i = 0; i < Device->SwapchainPtr->BufferredFrameCount; ++i)
             {
+                if (m_temporal_transform_buffers[i].Handle)
+                {
+                    Device->GpuMem.FreeBuffer(m_temporal_transform_buffers[i]);
+                }
+                if (m_temporal_validity_buffers[i].Handle)
+                {
+                    Device->GpuMem.FreeBuffer(m_temporal_validity_buffers[i]);
+                }
                 Device->GpuMem.FreeBuffer(RenderSceneData->TransformBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->RenderDataBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->MaterialBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->LightBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->SelectionTokenStateBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->CullingInputBuffers[i]);
+                Device->GpuMem.FreeBuffer(RenderSceneData->ShadowIndirectBuffers[i]);
+                Device->GpuMem.FreeBuffer(RenderSceneData->ShadowBuffers[i]);
                 Device->GpuMem.FreeBuffer(RenderSceneData->CulledIndirectBuffers[i]);
             }
         }
@@ -401,9 +480,18 @@ namespace ZEngine::Rendering::Renderers
 
     void GraphicRenderer::RequestSceneColorCapture(RGReadbackFn complete, RGReadbackCancelFn cancelled, void* context)
     {
-        if (m_tone_mapping_pass)
+        if (m_fxaa_pass)
         {
-            m_tone_mapping_pass->RequestCapture({complete, cancelled, context});
+            // Capture is attached to the post-process output before overlays.
+            // Enable the copy path for this frame if AA itself is bypassed.
+            m_renderer_settings_need_apply = true;
+            m_fxaa_pass->SetEnabled(true);
+            if (m_tone_mapping_pass && m_direct_tone_mapping_pass)
+            {
+                m_tone_mapping_pass->SetEnabled(true);
+                m_direct_tone_mapping_pass->SetEnabled(false);
+            }
+            m_fxaa_pass->RequestCapture({complete, cancelled, context});
         }
         else if (cancelled)
         {
@@ -427,14 +515,15 @@ namespace ZEngine::Rendering::Renderers
         }
     }
 
-    Hardwares::CommandBuffer* GraphicRenderer::DrawScene(uint8_t frame_index, uint8_t thread_index, Hardwares::CommandBufferPtr const cb, const Cameras::CameraFrameData& camera, const Scenes::PreparedSceneFrame* initial_frame)
+    Hardwares::CommandBuffer* GraphicRenderer::DrawScene(uint8_t frame_index, uint8_t thread_index, Hardwares::CommandBufferPtr const cb, const Cameras::CameraFrameData& camera, const Cameras::CameraFrameData& overlay_camera, const Scenes::PreparedSceneFrame* initial_frame)
     {
         ZENGINE_VALIDATE_ASSERT(frame_index < Scenes::SceneData::MAX_FRAMES_IN_FLIGHT, "Invalid scene-buffer frame index")
+        ZENGINE_VALIDATE_ASSERT(!initial_frame || !m_temporal_frame_active, "Prepared initial frames cannot use temporal resolve")
         if (initial_frame && initial_frame->View.Captured && !initial_frame->CameraBuffer)
         {
-            if (m_tone_mapping_pass)
+            if (m_fxaa_pass)
             {
-                m_tone_mapping_pass->CancelPendingCapture();
+                m_fxaa_pass->CancelPendingCapture();
             }
             return nullptr;
         }
@@ -446,12 +535,15 @@ namespace ZEngine::Rendering::Renderers
         const auto* indirect                        = initial_frame && frame_index < initial_frame->CulledIndirectBuffers.size() ? &initial_frame->CulledIndirectBuffers[frame_index] : &RenderSceneData->CulledIndirectBuffers[frame_index];
         const auto* selection                       = initial_frame && frame_index < initial_frame->SelectionTokenBuffers.size() ? &initial_frame->SelectionTokenBuffers[frame_index] : &RenderSceneData->SelectionTokenStateBuffers[frame_index];
         RenderSceneData->ActiveCulledIndirectBuffer = indirect;
+        RenderSceneData->ActiveCullingInputBuffer   = culling;
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Transform, transforms), "Transform buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::RenderData, draws), "Render data buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::SelectionTokenState, selection), "Selection token state buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Material, materials), "Material buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Light, lights), "Light buffer is not imported into the render graph")
+        ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::Shadows, &RenderSceneData->ShadowBuffers[frame_index]), "Shadow buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::CullingInput, culling), "Culling input buffer is not imported into the render graph")
+        ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::ShadowIndirect, &RenderSceneData->ShadowIndirectBuffers[frame_index]), "Shadow indirect buffer is not imported into the render graph")
         ZENGINE_VALIDATE_ASSERT(RenderGraph->UpdateImportedBuffer(RendererBufferName::CulledIndirect, indirect), "Culled indirect buffer is not imported into the render graph")
 
         if (Device->RRM && !(initial_frame && initial_frame->MaterialBuffer) && RenderSceneData->MaterialBuffers[frame_index].Handle)
@@ -462,20 +554,37 @@ namespace ZEngine::Rendering::Renderers
 
         // Light buffer is uploaded by AppRenderPipeline::RenderScene from the retained frame snapshot.
 
-        RenderSceneData->ActiveCameraBuffer = initial_frame ? initial_frame->CameraBuffer : nullptr;
-        RenderSceneData->CameraHeapOffset   = 0;
+        RenderSceneData->ActiveCameraBuffer      = initial_frame ? initial_frame->CameraBuffer : nullptr;
+        RenderSceneData->CameraHeapOffset        = 0;
+        RenderSceneData->OverlayCameraHeapOffset = 0;
         if (!RenderSceneData->ActiveCameraBuffer)
         {
-            const auto view_proj              = camera.Projection * camera.View;
-            const auto ubo_camera_data        = UBOCameraLayout{.View = camera.View, .Projection = camera.Projection, .Position = Vec4f(camera.Position, 1.0f), .InvViewProj = view_proj.Inverse()};
-            auto&      heap                   = Device->FrameHeaps[Device->SwapchainPtr->CurrentFrame->Index];
-            const auto camera_alloc           = heap.Push(&ubo_camera_data, sizeof(UBOCameraLayout), Device->MinUniformBufferOffsetAlignment());
-            RenderSceneData->CameraHeapOffset = camera_alloc.Offset;
+            const auto view_proj                     = camera.Projection * camera.View;
+            const auto ubo_camera_data               = UBOCameraLayout{.View = camera.View, .Projection = camera.Projection, .Position = Vec4f(camera.Position, 1.0f), .InvViewProj = view_proj.Inverse()};
+            auto&      heap                          = Device->FrameHeaps[Device->SwapchainPtr->CurrentFrame->Index];
+            const auto camera_alloc                  = heap.Push(&ubo_camera_data, sizeof(UBOCameraLayout), Device->MinUniformBufferOffsetAlignment());
+            RenderSceneData->CameraHeapOffset        = camera_alloc.Offset;
+            RenderSceneData->OverlayCameraHeapOffset = camera_alloc.Offset;
+            if (m_temporal_frame_active)
+            {
+                const auto overlay_view_proj             = overlay_camera.Projection * overlay_camera.View;
+                const auto overlay_ubo                   = UBOCameraLayout{.View = overlay_camera.View, .Projection = overlay_camera.Projection, .Position = Vec4f(overlay_camera.Position, 1.0f), .InvViewProj = overlay_view_proj.Inverse()};
+                const auto overlay_alloc                 = heap.Push(&overlay_ubo, sizeof(UBOCameraLayout), Device->MinUniformBufferOffsetAlignment());
+                RenderSceneData->OverlayCameraHeapOffset = overlay_alloc.Offset;
+            }
         }
 
         m_asset_preview_pass->BeginFrame();
         Hardwares::CommandBuffer* const output = RenderGraph->Execute(cb);
-        m_tone_mapping_pass->CancelPendingCapture();
+        if (m_temporal_frame_active)
+        {
+            m_temporal_frame_recorded = m_temporal_history_images->FinishRecording(*Device, output != nullptr, m_temporal_resolve_pass->Recorded());
+            if (!m_temporal_frame_recorded)
+            {
+                DisableTemporalFrame();
+            }
+        }
+        m_fxaa_pass->CancelPendingCapture();
         RenderSceneData->ActiveCameraBuffer = nullptr;
         m_asset_preview_pass->EndFrame();
         FinishSkyFrameRecording(output != nullptr);
@@ -958,7 +1067,17 @@ namespace ZEngine::Rendering::Renderers
             const auto                       view_class  = Scenes::ClassifyAtmosphereView(atmosphere, frame.View.Camera.Position);
             const bool                       composited  = m_atmosphere_view_resources_supported && snapshot->Config.IsAtmosphere() && snapshot->Atmosphere.Valid() && snapshot->CelestialLight.IsAvailable && snapshot->CelestialLight.IsValid() && (view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere);
             const SceneDescriptorEnvironment environment = {
-                .SourceRadiance = &m_shared_scene_texture_sources[0], .DiffuseIrradiance = &m_shared_scene_texture_sources[3], .SpecularEnvironment = &m_shared_scene_texture_sources[4], .BrdfIntegrationLut = &m_shared_scene_texture_sources[5], .AtmosphereTransmittance = &m_shared_scene_texture_sources[1], .AtmosphereMultiscattering = &m_shared_scene_texture_sources[2], .UseCompositedSceneColor = composited, .GridLabelFont = &m_shared_scene_grid_font_source, .SelectionTokenBuffers = frame.SelectionTokenBuffers, .GridLabelsEnabled = labels_enabled};
+                .SourceRadiance            = &m_shared_scene_texture_sources[0],
+                .DiffuseIrradiance         = &m_shared_scene_texture_sources[3],
+                .SpecularEnvironment       = &m_shared_scene_texture_sources[4],
+                .BrdfIntegrationLut        = &m_shared_scene_texture_sources[5],
+                .AtmosphereTransmittance   = &m_shared_scene_texture_sources[1],
+                .AtmosphereMultiscattering = &m_shared_scene_texture_sources[2],
+                .UseCompositedSceneColor   = composited,
+                .GridLabelFont             = &m_shared_scene_grid_font_source,
+                .SelectionTokenBuffers     = frame.SelectionTokenBuffers,
+                .GridLabelsEnabled         = labels_enabled,
+                .ShadowBuffers             = RenderSceneData ? std::span<const Core::Memory::BufferView>(RenderSceneData->ShadowBuffers) : std::span<const Core::Memory::BufferView>{}};
             const auto descriptors = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
             if (descriptors == RGScenePipelinePreparationState::Preparing)
             {
@@ -1148,8 +1267,19 @@ namespace ZEngine::Rendering::Renderers
                     const auto                       atmosphere     = Scenes::MakeAtmosphereViewSettings(prepared_snapshot->Config.Atmosphere, preparation.Input.Sky.Atmosphere);
                     const auto                       view_class     = Scenes::ClassifyAtmosphereView(atmosphere, frame.View.Camera.Position);
                     const bool                       use_composited = m_atmosphere_view_resources_supported && prepared_snapshot->Config.IsAtmosphere() && prepared_snapshot->Atmosphere.Valid() && prepared_snapshot->CelestialLight.IsAvailable && prepared_snapshot->CelestialLight.IsValid() && (view_class == Scenes::AtmosphereViewClass::InsideAtmosphere || view_class == Scenes::AtmosphereViewClass::OutsideAtmosphere);
-                    const SceneDescriptorEnvironment environment    = {.SourceRadiance = &m_scene_texture_sources[0], .DiffuseIrradiance = &m_scene_texture_sources[3], .SpecularEnvironment = &m_scene_texture_sources[4], .BrdfIntegrationLut = &m_scene_texture_sources[5], .AtmosphereTransmittance = &m_scene_texture_sources[1], .AtmosphereMultiscattering = &m_scene_texture_sources[2], .UseCompositedSceneColor = use_composited, .GridLabelFont = &m_scene_grid_font_source, .SelectionTokenBuffers = frame.SelectionTokenBuffers, .GridLabelsEnabled = grid_labels_enabled};
-                    const auto                       descriptors    = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
+                    const SceneDescriptorEnvironment environment    = {
+                        .SourceRadiance            = &m_scene_texture_sources[0],
+                        .DiffuseIrradiance         = &m_scene_texture_sources[3],
+                        .SpecularEnvironment       = &m_scene_texture_sources[4],
+                        .BrdfIntegrationLut        = &m_scene_texture_sources[5],
+                        .AtmosphereTransmittance   = &m_scene_texture_sources[1],
+                        .AtmosphereMultiscattering = &m_scene_texture_sources[2],
+                        .UseCompositedSceneColor   = use_composited,
+                        .GridLabelFont             = &m_scene_grid_font_source,
+                        .SelectionTokenBuffers     = frame.SelectionTokenBuffers,
+                        .GridLabelsEnabled         = grid_labels_enabled,
+                        .ShadowBuffers             = RenderSceneData ? std::span<const Core::Memory::BufferView>(RenderSceneData->ShadowBuffers) : std::span<const Core::Memory::BufferView>{}};
+                    const auto descriptors = m_scene_pipeline_preparation->PollSceneDescriptorPreparation(frame, 1, environment);
                     if (descriptors == RGScenePipelinePreparationState::Preparing)
                     {
                         return;
@@ -1332,13 +1462,312 @@ namespace ZEngine::Rendering::Renderers
         return true;
     }
 
+    bool GraphicRenderer::PrepareCascadeShadows(uint32_t frame_index, const Cameras::CameraFrameData& camera, const Scenes::LightArrayUBO& lights, const ShadowSettings& settings)
+    {
+        if (!Device || !RenderSceneData || frame_index >= Scenes::SceneData::MAX_FRAMES_IN_FLIGHT)
+        {
+            return false;
+        }
+        m_shadow_data                 = {};
+        const uint32_t selected_light = Shadows::SelectShadowDirectionalLight(lights);
+        if (selected_light != UINT32_MAX)
+        {
+            const auto& direction = lights.DirectionalLights[selected_light].Direction;
+            if (Shadows::BuildCascadeShadowData(camera, {direction.x, direction.y, direction.z}, &m_shadow_data, settings))
+            {
+                m_shadow_data.LightIndex = selected_light;
+                m_shadow_build_failed    = false;
+            }
+            else if (!m_shadow_build_failed)
+            {
+                ZENGINE_CORE_WARN("[Shadows] Could not build directional-light cascades for the current camera; shadows are disabled until the inputs are valid")
+                m_shadow_build_failed = true;
+            }
+        }
+        else
+        {
+            bool has_active_light = false;
+            for (uint32_t index = 0; index < std::min<size_t>(lights.DirectionalCount, std::size(lights.DirectionalLights)); ++index)
+            {
+                const float intensity  = lights.DirectionalLights[index].Intensity;
+                has_active_light      |= std::isfinite(intensity) && intensity > 0.f;
+            }
+            if (has_active_light && !m_shadow_build_failed)
+            {
+                ZENGINE_CORE_WARN("[Shadows] No active directional light has a valid direction; shadows are disabled until the inputs are valid")
+                m_shadow_build_failed = true;
+            }
+            else if (!has_active_light)
+            {
+                m_shadow_build_failed = false;
+            }
+        }
+        VkResult status = VK_SUCCESS;
+        if (!Device->GpuMem.WriteHostBuffer(RenderSceneData->ShadowBuffers[frame_index], &m_shadow_data, sizeof(m_shadow_data), 0, &status))
+        {
+            Device->CheckDeviceLost(status, "Cascade shadow frame upload");
+            return false;
+        }
+        return true;
+    }
+
+    void GraphicRenderer::SetRendererSettings(const RendererSettings& settings)
+    {
+        if (m_renderer_settings_applied && !m_renderer_settings_need_apply && m_applied_renderer_settings == settings)
+        {
+            return;
+        }
+        if (m_temporal_history_images && settings.AntiAliasingMode != AntiAliasing::Taa && (!m_renderer_settings_applied || m_applied_renderer_settings.AntiAliasingMode == AntiAliasing::Taa))
+        {
+            m_temporal_history_images->Discard();
+        }
+        const bool valid          = ValidRendererSettings(settings);
+        m_temporal_history_weight = valid ? settings.Taa.HistoryWeight : TaaSettings{}.HistoryWeight;
+        const bool post_process   = valid && (settings.AntiAliasingMode == AntiAliasing::Fxaa || (settings.AntiAliasingMode == AntiAliasing::Taa && settings.Taa.Sharpness > 0.f));
+        if (m_fxaa_pass)
+        {
+            m_fxaa_pass->SetSettings(settings);
+            m_fxaa_pass->SetEnabled(post_process);
+        }
+        if (m_tone_mapping_pass)
+        {
+            m_tone_mapping_pass->SetEnabled(post_process);
+        }
+        if (m_direct_tone_mapping_pass)
+        {
+            m_direct_tone_mapping_pass->SetEnabled(!post_process);
+        }
+        m_applied_renderer_settings    = settings;
+        m_renderer_settings_applied    = true;
+        m_renderer_settings_need_apply = false;
+    }
+
+    bool GraphicRenderer::SupportsTemporalProjection(const Mat4f& projection) noexcept
+    {
+        constexpr float RelativeTolerance = 1.e-6f;
+        float           scale             = 1.f;
+        for (uint32_t row = 2; row < 4; ++row)
+        {
+            for (uint32_t column = 0; column < 4; ++column)
+            {
+                const float value = projection(row, column);
+                if (!std::isfinite(value))
+                    return false;
+                scale = std::max(scale, std::abs(value));
+            }
+        }
+        const float tolerance = scale * RelativeTolerance;
+        return std::abs(projection(2, 0)) <= tolerance && std::abs(projection(2, 1)) <= tolerance && std::abs(projection(3, 0)) <= tolerance && std::abs(projection(3, 1)) <= tolerance;
+    }
+
+    bool GraphicRenderer::PrepareTemporalFrame(uint32_t frame_index, uint32_t width, uint32_t height, Core::Containers::ArrayView<const Mat4f> previous_transforms, Core::Containers::ArrayView<const uint32_t> previous_validity, const Mat4f& previous_view_projection, bool history_valid, TemporalJitter jitter_delta, TemporalJitter current_jitter, const Mat4f& projection)
+    {
+        constexpr uint32_t DepthRow = 2, HomogeneousRow = 3;
+        // The scalar depth inversion requires depth and W to be independent of
+        // view-space X/Y. Reject oblique projections rather than misclassify depth.
+        if (!SupportsTemporalProjection(projection))
+        {
+            if (!m_temporal_projection_warning)
+            {
+                ZENGINE_CORE_WARN("[TAA] Oblique or non-finite depth projection is unsupported; temporal resolve is disabled")
+                m_temporal_projection_warning = true;
+            }
+            DisableTemporalFrame();
+            return false;
+        }
+        m_temporal_projection_warning = false;
+        if (!Device || !Device->SwapchainPtr || !RenderGraph || !m_temporal_motion_pass || !m_temporal_reactive_pass || !m_temporal_resolve_pass || !m_temporal_history_images || !m_tone_mapping_pass || !m_direct_tone_mapping_pass || !m_overlay_depth_pass || !m_grid_pass || !m_grid_label_pass || frame_index >= Device->SwapchainPtr->BufferredFrameCount || frame_index >= m_temporal_transform_buffers.size() || previous_transforms.size() != previous_validity.size() || previous_transforms.size() > Scenes::SceneFrameData::MaxInstances ||
+            (previous_transforms.size() && (!previous_transforms.data() || !previous_validity.data())))
+        {
+            DisableTemporalFrame();
+            return false;
+        }
+        const size_t             count            = std::bit_ceil(std::max(size_t{1}, previous_transforms.size()));
+        const VkDeviceSize       transform_bytes  = count * sizeof(Mat4f);
+        const VkDeviceSize       validity_bytes   = count * sizeof(uint32_t);
+        auto&                    transform_buffer = m_temporal_transform_buffers[frame_index];
+        auto&                    validity_buffer  = m_temporal_validity_buffers[frame_index];
+        Core::Memory::BufferView new_transforms   = {};
+        Core::Memory::BufferView new_validity     = {};
+        if (!transform_buffer.Handle || transform_buffer.Size < transform_bytes)
+        {
+            new_transforms = Device->GpuMem.TryAllocateBuffer(transform_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "Temporal previous transforms");
+        }
+        if (!validity_buffer.Handle || validity_buffer.Size < validity_bytes)
+        {
+            new_validity = Device->GpuMem.TryAllocateBuffer(validity_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Core::Memory::GpuMemoryDomain::HostUniform, "Temporal previous validity");
+        }
+        if (((!transform_buffer.Handle || transform_buffer.Size < transform_bytes) && !new_transforms.Handle) || ((!validity_buffer.Handle || validity_buffer.Size < validity_bytes) && !new_validity.Handle))
+        {
+            if (new_transforms.Handle)
+            {
+                Device->GpuMem.FreeBuffer(new_transforms);
+            }
+            if (new_validity.Handle)
+            {
+                Device->GpuMem.FreeBuffer(new_validity);
+            }
+            DisableTemporalFrame();
+            return false;
+        }
+        if (new_transforms.Handle)
+        {
+            if (transform_buffer.Handle)
+            {
+                // Present's render timeline waits on independently submitted
+                // graph batches; abandoned frames are recovered before reuse.
+                Hardwares::DeferredFreeEntry retired = {};
+                retired.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::Buffer;
+                retired.Data.Buffer                  = transform_buffer;
+                Device->DeferFree(retired);
+            }
+            transform_buffer = new_transforms;
+        }
+        if (new_validity.Handle)
+        {
+            if (validity_buffer.Handle)
+            {
+                Hardwares::DeferredFreeEntry retired = {};
+                retired.EntryKind                    = Hardwares::DeferredFreeEntry::Kind::Buffer;
+                retired.Data.Buffer                  = validity_buffer;
+                Device->DeferFree(retired);
+            }
+            validity_buffer = new_validity;
+        }
+        VkResult status = VK_SUCCESS;
+        if (previous_transforms.size() && (!Device->GpuMem.WriteHostBuffer(transform_buffer, previous_transforms.data(), previous_transforms.size() * sizeof(Mat4f), 0, &status) || !Device->GpuMem.WriteHostBuffer(validity_buffer, previous_validity.data(), previous_validity.size() * sizeof(uint32_t), 0, &status)))
+        {
+            Device->CheckDeviceLost(status, "Temporal frame input upload");
+            DisableTemporalFrame();
+            return false;
+        }
+        // The graph owns the import registry; update it when present and
+        // re-import if the graph was recreated since the previous frame.
+        if (!RenderGraph->UpdateOrImportBuffer(RendererBufferName::PreviousTransform, &transform_buffer) || !RenderGraph->UpdateOrImportBuffer(RendererBufferName::PreviousValidity, &validity_buffer))
+        {
+            DisableTemporalFrame();
+            return false;
+        }
+        if (!m_temporal_history_images->BeginFrame(*Device, width, height))
+        {
+            DisableTemporalFrame();
+            return false;
+        }
+        // Relative view-space depth difference, with a 0.001-unit minimum in
+        // the resolve shader, used to reject disoccluded history.
+        constexpr float DepthTolerance = 0.001f;
+        m_temporal_history_reused      = history_valid && m_temporal_history_images->HasHistory();
+        m_temporal_motion_pass->SetPreviousViewProjection(previous_view_projection);
+        m_temporal_motion_pass->SetEnabled(true);
+        m_temporal_reactive_pass->SetEnabled(true);
+        m_temporal_resolve_pass->SetInputs(m_temporal_history_images->ReadColor(), m_temporal_history_images->ReadDepth(), m_temporal_history_images->ReadInitialized(), m_temporal_history_reused, false, m_temporal_history_weight, DepthTolerance, jitter_delta, current_jitter, {projection(DepthRow, DepthRow), projection(DepthRow, HomogeneousRow), projection(HomogeneousRow, DepthRow), projection(HomogeneousRow, HomogeneousRow)});
+        m_temporal_resolve_pass->SetEnabled(true);
+        m_tone_mapping_pass->SetUseTemporalSceneColor(true);
+        m_direct_tone_mapping_pass->SetUseTemporalSceneColor(true);
+        m_overlay_depth_pass->SetEnabled(true);
+        m_grid_pass->SetUseOverlayDepth(true);
+        m_grid_label_pass->SetUseOverlayDepth(true);
+        m_temporal_frame_active   = true;
+        m_temporal_frame_recorded = false;
+        if (m_fxaa_pass)
+        {
+            m_fxaa_pass->SetTemporalResolve(m_temporal_resolve_pass);
+        }
+        return true;
+    }
+
+    void GraphicRenderer::DisableTemporalFrame()
+    {
+        if (m_overlay_depth_pass)
+        {
+            m_overlay_depth_pass->SetEnabled(false);
+        }
+        if (m_grid_pass)
+        {
+            m_grid_pass->SetUseOverlayDepth(false);
+        }
+        if (m_grid_label_pass)
+        {
+            m_grid_label_pass->SetUseOverlayDepth(false);
+        }
+        if (m_fxaa_pass)
+        {
+            m_fxaa_pass->SetTemporalResolve(nullptr);
+        }
+        if (m_temporal_motion_pass)
+        {
+            m_temporal_motion_pass->SetEnabled(false);
+        }
+        if (m_temporal_reactive_pass)
+        {
+            m_temporal_reactive_pass->SetEnabled(false);
+        }
+        if (m_temporal_resolve_pass)
+        {
+            m_temporal_resolve_pass->SetEnabled(false);
+        }
+        if (m_temporal_history_images)
+        {
+            m_temporal_history_images->Disable();
+        }
+        if (m_tone_mapping_pass)
+        {
+            m_tone_mapping_pass->SetUseTemporalSceneColor(false);
+        }
+        if (m_direct_tone_mapping_pass)
+        {
+            m_direct_tone_mapping_pass->SetUseTemporalSceneColor(false);
+        }
+        m_temporal_frame_active   = false;
+        m_temporal_frame_recorded = false;
+        m_temporal_history_reused = false;
+    }
+
+    void GraphicRenderer::AbandonTemporalFrameAfterDeviceIdle()
+    {
+        DisableTemporalFrame();
+        if (m_temporal_history_images)
+        {
+            m_temporal_history_images->AbandonAfterDeviceIdle();
+        }
+    }
+
+    bool GraphicRenderer::TemporalSubmissionPending() const noexcept
+    {
+        return m_temporal_history_images && m_temporal_history_images->SubmissionPending();
+    }
+
+    void GraphicRenderer::SetViewMode(SceneViewMode mode)
+    {
+        if (m_lighting_pass)
+        {
+            m_lighting_pass->SetViewMode(mode);
+        }
+        if (m_transparent_pass)
+        {
+            m_transparent_pass->SetViewMode(mode);
+        }
+        if (m_tone_mapping_pass)
+        {
+            m_tone_mapping_pass->SetViewMode(mode);
+        }
+        if (m_direct_tone_mapping_pass)
+        {
+            m_direct_tone_mapping_pass->SetViewMode(mode);
+        }
+        if (m_sky_composite_pass)
+        {
+            m_sky_composite_pass->SetViewMode(mode);
+        }
+    }
+
     void GraphicRenderer::BeginSkyFrame(const Cameras::CameraFrameData& camera)
     {
         PollSkyBake();
         StartPendingSkyBake();
         CollectRetiredSkySnapshots();
 
-        if (!m_lighting_pass || !m_environment_background_pass || !m_sky_sphere_pass || !m_grid_pass || !m_tone_mapping_pass || !m_sky_view_lut_pass || !m_aerial_perspective_pass || !m_sky_composite_pass)
+        if (!m_lighting_pass || !m_environment_background_pass || !m_sky_sphere_pass || !m_grid_pass || !m_tone_mapping_pass || !m_direct_tone_mapping_pass || !m_sky_view_lut_pass || !m_aerial_perspective_pass || !m_sky_composite_pass)
         {
             return;
         }
@@ -1361,6 +1790,11 @@ namespace ZEngine::Rendering::Renderers
         m_environment_background_pass->SetCameraDepthConvention(camera.UsesReverseZ);
         m_grid_pass->SetCameraDepthConvention(camera.UsesReverseZ);
         m_tone_mapping_pass->SetUseCompositedSceneColor(false);
+        m_direct_tone_mapping_pass->SetUseCompositedSceneColor(false);
+        if (m_temporal_resolve_pass)
+        {
+            m_temporal_resolve_pass->SetComposited(false);
+        }
         m_transparent_pass->SetUseCompositedSceneColor(false);
         m_environment_background_pass->SetActive(true);
         if (!snapshot)
@@ -1401,6 +1835,11 @@ namespace ZEngine::Rendering::Renderers
         m_aerial_perspective_pass->SetEnvironment(use_atmosphere_view ? snapshot : nullptr, presentation);
         m_sky_composite_pass->SetEnvironment(use_atmosphere_view ? snapshot : nullptr, presentation);
         m_tone_mapping_pass->SetUseCompositedSceneColor(use_atmosphere_view);
+        m_direct_tone_mapping_pass->SetUseCompositedSceneColor(use_atmosphere_view);
+        if (m_temporal_resolve_pass)
+        {
+            m_temporal_resolve_pass->SetComposited(use_atmosphere_view);
+        }
         m_transparent_pass->SetUseCompositedSceneColor(use_atmosphere_view);
         m_sky_frame_acquired = true;
     }

@@ -71,6 +71,15 @@ namespace ZEngine::Core::VFS
         return m_mount_table.AcquirePublicationRoot(root, output, budget);
     }
 
+    VFSResult<void> VFSContext::PreparePublicationDirectory(const VFSPath& target, Helpers::Ref<VFSPublicationDirectory>* output)
+    {
+        if (DenySourceAccess(target))
+        {
+            return VFSResult<void>::Fail(VFSError::PermissionDenied);
+        }
+        return m_mount_table.PreparePublicationDirectory(target, output);
+    }
+
     VFSResult<void> VFSContext::AcquireScratchRoot(const VFSPath& root, VFSScratchRootLease* output, IVFSWorkingMemoryBudget* budget)
     {
         if (DenySourceAccess(root))

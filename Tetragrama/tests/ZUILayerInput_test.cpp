@@ -5,6 +5,8 @@
 #include <Tetragrama/Panels/ZUIPanelManagerComponent.h>
 #include <ZEngine/Core/Containers/FixedArray.h>
 #include <ZEngine/Core/Memory/MemoryManager.h>
+#include <ZEngine/Core/VFS/VFSContext.h>
+#include <ZEngine/Core/VFS/VFSMemoryBackend.h>
 #include <ZEngine/Helpers/IntrusivePtr.h>
 #include <ZEngine/UI/ZUIContext.h>
 #include <ZEngine/UI/ZUIInput.h>
@@ -47,6 +49,8 @@ TEST(ZUILayerWindowTest, PanelRegistryKeepsBuiltInKeysAndDistinguishesDuplicateE
     EXPECT_EQ(panels.importer.Key, ZUIDockHashName("Importer"));
     EXPECT_EQ(panels.profiler.Key, ZUIDockHashName("Profiler"));
     EXPECT_EQ(panels.viewport.Key, ZUIDockHashName("Viewport"));
+    EXPECT_EQ(panels.settings.Key, ZUIDockHashName("Engine Settings"));
+    EXPECT_TRUE(panels.settings.Detachable);
     const auto built_ins = panels.RegisteredPanels().size();
     ASSERT_TRUE(panels.RegisterPanel(first, "studio.quest.first", true));
     ASSERT_TRUE(panels.RegisterPanel(second, "studio.quest.second", false));
@@ -63,6 +67,7 @@ TEST(ZUILayerWindowTest, PanelRegistryKeepsBuiltInKeysAndDistinguishesDuplicateE
     memory.Initialize(ZMega(8), {});
     panels.Manager.Init(&memory.MainArena);
     panels.RestoreDefaultLayout();
+    EXPECT_FALSE(panels.Manager.IsViewVisible(panels.settings));
     EXPECT_FALSE(panels.RegisterPanel(duplicate, "studio.quest.late", true));
     EXPECT_TRUE(panels.Manager.IsViewVisible(first));
     EXPECT_TRUE(panels.Manager.IsViewVisible(second));
@@ -75,6 +80,154 @@ TEST(ZUILayerWindowTest, PanelRegistryKeepsBuiltInKeysAndDistinguishesDuplicateE
     first.Title          = "Renamed Quest Editor";
     EXPECT_EQ(ZEngine::UI::ZUIDockWorkspace::ViewKey(&first), first_key);
     panels.Manager.Shutdown();
+    memory.Shutdown();
+}
+
+TEST(ZUILayerWindowTest, SettingsPanelCanMoveToAnIndependentHostAndBack)
+{
+    using namespace ZEngine::UI;
+    ZEngine::Core::Memory::MemoryManager memory            = {};
+    constexpr size_t                     DockTestMemoryMiB = 16;
+    memory.Initialize(ZMega(DockTestMemoryMiB), {});
+    auto panels = ZEngine::Helpers::CreateScope<Tetragrama::Panels::ZUIPanelManagerComponent>();
+    panels->Manager.Init(&memory.MainArena);
+    panels->RestoreDefaultLayout();
+    panels->Manager.SetViewVisible(panels->settings, true, true);
+    ZUIPanelManager detached = {};
+    detached.Init(&memory.MainArena);
+    ZUIDockWorkspace   workspace = {};
+    ZUIWorkspaceHostId main_host = {}, detached_host = {};
+    ASSERT_TRUE(workspace.AddHost(&panels->Manager, &main_host));
+    ASSERT_TRUE(workspace.AddHost(&detached, &detached_host));
+    ZUIWorkspaceViewLocation location = {};
+    ASSERT_TRUE(workspace.FindView(panels->settings.Key, &location));
+    ZUIWorkspacePanelId source = {};
+    ZUIWorkspaceTarget  target = {};
+    ASSERT_TRUE(workspace.CapturePanel(main_host, location.DockKey, &source));
+    ASSERT_TRUE(workspace.CaptureEmptyHost(detached_host, &target.Panel));
+    ASSERT_EQ(workspace.Move(source, panels->settings.Key, false, target), ZUIWorkspaceMoveResult::Success);
+    ASSERT_TRUE(workspace.FindView(panels->settings.Key, &location));
+    EXPECT_EQ(location.Host.Slot, detached_host.Slot);
+    ASSERT_TRUE(workspace.CapturePanel(detached_host, location.DockKey, &source));
+    ASSERT_TRUE(workspace.CapturePanel(main_host, ZUIDockHashName("Viewport"), &target.Panel));
+    ASSERT_EQ(workspace.Move(source, panels->settings.Key, false, target), ZUIWorkspaceMoveResult::Success);
+    ASSERT_TRUE(workspace.FindView(panels->settings.Key, &location));
+    EXPECT_EQ(location.Host.Slot, main_host.Slot);
+    EXPECT_TRUE(panels->Manager.IsViewVisible(panels->settings));
+    detached.Shutdown();
+    panels->Manager.Shutdown();
+    memory.Shutdown();
+}
+
+TEST(ZUILayerWindowTest, OlderWorkspaceKeepsItsLayoutWhenSettingsPanelIsAdded)
+{
+    using namespace ZEngine::UI;
+    using namespace ZEngine::Core::VFS;
+    ZEngine::Core::Memory::MemoryManager     memory              = {};
+    constexpr size_t                         LayoutTestMemoryMiB = 32;
+    constexpr uint32_t                       SavedHostCount      = 2;
+    constexpr Tetragrama::DockWindowGeometry FloatingGeometry    = {40, 80, 900, 650};
+    constexpr float                          ReturnSplitShare    = 0.5f;
+    memory.Initialize(ZMega(LayoutTestMemoryMiB), {});
+    {
+        VFSMemoryBackend backend = {};
+        backend.Initialize(&memory.MainArena);
+        ASSERT_TRUE(backend.CreateDir(VFSPath::Parse("/ZodiacEngine").Value()).Succeeded());
+        ASSERT_TRUE(backend.CreateDir(VFSPath::Parse("/ZodiacEngine/Settings").Value()).Succeeded());
+        VFSContext vfs = {};
+        vfs.Initialize(&memory.MainArena);
+        ASSERT_TRUE(vfs.Mount(&backend, VFSPath::Root(), 0).Succeeded());
+        RegisteredDockTestView viewport             = {};
+        viewport.Title                              = "Viewport";
+        viewport.Key                                = ZUIDockHashName(viewport.Title);
+        RegisteredDockTestView console              = {};
+        console.Title                               = "Console";
+        console.Key                                 = ZUIDockHashName(console.Title);
+        Tetragrama::Panels::SettingsPanel settings  = {};
+        settings.Key                                = ZUIDockHashName(settings.Title);
+        const FixedArray<ZUIPanelView*, 3> views    = {&viewport, &console, &settings};
+        Tetragrama::EditorDockLayout       original = {};
+        original.HostCount                          = SavedHostCount;
+        auto& host                                  = original.Hosts[0];
+        host.NodeCount = host.PanelCount = 1;
+        host.Nodes[0].Dock               = viewport.Key;
+        host.Panels[0].Dock              = viewport.Key;
+        host.Panels[0].TabCount          = 1;
+        host.Panels[0].Tabs[0]           = {viewport.Key, true};
+        auto& floating                   = original.Hosts[1];
+        floating.Geometry                = FloatingGeometry;
+        floating.NodeCount = floating.PanelCount = 1;
+        floating.Nodes[0].Dock                   = console.Key;
+        floating.Panels[0].Dock                  = console.Key;
+        floating.Panels[0].TabCount              = 1;
+        floating.Panels[0].Tabs[0]               = {console.Key, true};
+        original.ReturnPlacements[0]             = {console.Key, viewport.Key, 0, 0, ReturnSplitShare, ZUIDropZone::Left, true, 0};
+        ASSERT_TRUE(original.Write(vfs));
+        Tetragrama::EditorDockLayout strict = {};
+        EXPECT_FALSE(strict.Read(vfs, views));
+        Tetragrama::EditorDockLayout migrated = {};
+        ASSERT_TRUE(migrated.Read(vfs, views, settings.Key));
+        ASSERT_EQ(migrated.HostCount, SavedHostCount);
+        EXPECT_EQ(migrated.Hosts[1].Geometry, floating.Geometry);
+        EXPECT_EQ(migrated.Hosts[1].Panels[0].Tabs[0].View, console.Key);
+        EXPECT_EQ(migrated.ReturnPlacements[0].ViewKey, console.Key);
+        ASSERT_EQ(migrated.Hosts[0].Panels[0].TabCount, 2u);
+        EXPECT_EQ(migrated.Hosts[0].Panels[0].Tabs[0].View, viewport.Key);
+        EXPECT_TRUE(migrated.Hosts[0].Panels[0].Tabs[0].Visible);
+        EXPECT_EQ(migrated.Hosts[0].Panels[0].Tabs[1].View, settings.Key);
+        EXPECT_FALSE(migrated.Hosts[0].Panels[0].Tabs[1].Visible);
+        vfs.Shutdown();
+    }
+    memory.Shutdown();
+}
+
+TEST(ZUILayerWindowTest, OlderFullWorkspaceKeepsItsLayoutAndAddsHiddenSettingsPanel)
+{
+    using namespace ZEngine::UI;
+    using namespace ZEngine::Core::VFS;
+    constexpr size_t                     MemoryMiB = 32;
+    constexpr uint64_t                   FirstKey  = 100;
+    ZEngine::Core::Memory::MemoryManager memory    = {};
+    memory.Initialize(ZMega(MemoryMiB), {});
+    {
+        VFSMemoryBackend backend = {};
+        backend.Initialize(&memory.MainArena);
+        ASSERT_TRUE(backend.CreateDir(VFSPath::Parse("/ZodiacEngine").Value()).Succeeded());
+        ASSERT_TRUE(backend.CreateDir(VFSPath::Parse("/ZodiacEngine/Settings").Value()).Succeeded());
+        VFSContext vfs = {};
+        vfs.Initialize(&memory.MainArena);
+        ASSERT_TRUE(vfs.Mount(&backend, VFSPath::Root(), 0).Succeeded());
+        FixedArray<RegisteredDockTestView, kMaxTabsPerPanel> saved_views = {};
+        FixedArray<ZUIPanelView*, kMaxTabsPerPanel + 1>      views       = {};
+        Tetragrama::Panels::SettingsPanel                    settings    = {};
+        settings.Key                                                     = ZUIDockHashName(settings.Title);
+        Tetragrama::EditorDockLayout original                            = {};
+        original.HostCount                                               = 1;
+        auto& host                                                       = original.Hosts[0];
+        host.NodeCount = host.PanelCount = 1;
+        host.Nodes[0].Dock               = FirstKey;
+        host.Panels[0].Dock              = FirstKey;
+        host.Panels[0].TabCount          = kMaxTabsPerPanel;
+        for (uint32_t i = 0; i < kMaxTabsPerPanel; ++i)
+        {
+            saved_views[i].Key     = FirstKey + i;
+            views[i]               = &saved_views[i];
+            host.Panels[0].Tabs[i] = {saved_views[i].Key, true};
+        }
+        views[kMaxTabsPerPanel] = &settings;
+        ASSERT_TRUE(original.Write(vfs));
+        Tetragrama::EditorDockLayout migrated = {};
+        ASSERT_TRUE(migrated.Read(vfs, views, settings.Key));
+        ASSERT_EQ(migrated.Hosts[0].PanelCount, 2u);
+        EXPECT_EQ(migrated.Hosts[0].NodeCount, 1u);
+        EXPECT_EQ(migrated.Hosts[0].Panels[0].TabCount, kMaxTabsPerPanel);
+        EXPECT_TRUE(migrated.Hosts[0].Panels[1].Hidden);
+        EXPECT_EQ(migrated.Hosts[0].Panels[1].Tabs[0].View, settings.Key);
+        ASSERT_TRUE(migrated.Write(vfs));
+        Tetragrama::EditorDockLayout reread = {};
+        EXPECT_TRUE(reread.Read(vfs, views));
+        vfs.Shutdown();
+    }
     memory.Shutdown();
 }
 

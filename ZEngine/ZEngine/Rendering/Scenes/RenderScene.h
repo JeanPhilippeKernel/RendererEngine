@@ -351,9 +351,11 @@ namespace ZEngine::Rendering::Scenes
     {
         static constexpr uint32_t       MAX_FRAMES_IN_FLIGHT                             = 3;
         static constexpr uint32_t       MAX_DRAW_COMMANDS                                = 8192;
+        static constexpr uint32_t       MAX_SHADOW_CASCADES                              = 4;
 
         // Camera UBO — migrated to PerFrameUploadHeap; offset updated each frame in DrawScene
         uint32_t                        CameraHeapOffset                                 = 0;
+        uint32_t                        OverlayCameraHeapOffset                          = 0;
         // Borrowed from the retained initial-frame bundle during recording only.
         const Core::Memory::BufferView* ActiveCameraBuffer                               = nullptr;
 
@@ -376,9 +378,14 @@ namespace ZEngine::Rendering::Scenes
         // Per-frame ownership prevents frame N + 1 compute from overwriting the
         // commands still consumed by graphics for frame N.
         Core::Memory::BufferView        CullingInputBuffers[MAX_FRAMES_IN_FLIGHT]        = {};
+        Core::Memory::BufferView        ShadowIndirectBuffers[MAX_FRAMES_IN_FLIGHT]      = {};
+        uint32_t                        ShadowIndirectCounts[MAX_SHADOW_CASCADES]        = {};
+        bool                            ShadowIndirectValid                              = false;
+        Core::Memory::BufferView        ShadowBuffers[MAX_FRAMES_IN_FLIGHT]              = {};
         Core::Memory::BufferView        CulledIndirectBuffers[MAX_FRAMES_IN_FLIGHT]      = {};
         // Selected by DrawScene alongside the graph import. Never owns storage.
         const Core::Memory::BufferView* ActiveCulledIndirectBuffer                       = nullptr;
+        const Core::Memory::BufferView* ActiveCullingInputBuffer                         = nullptr;
         const Core::Memory::BufferView& GetCulledIndirectBuffer(uint32_t frame) const
         {
             return ActiveCulledIndirectBuffer ? *ActiveCulledIndirectBuffer : CulledIndirectBuffers[frame];
