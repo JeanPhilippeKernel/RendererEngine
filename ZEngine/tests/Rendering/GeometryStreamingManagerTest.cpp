@@ -79,6 +79,11 @@ struct RRMTestHelper
         renderer.m_scene_pipeline_preparation = host;
     }
 
+    static void PublishFrameOutput(ZEngine::Rendering::Renderers::GraphicRenderer& renderer, ZEngine::Rendering::Textures::TextureHandle output)
+    {
+        renderer.PublishFrameOutput(output);
+    }
+
     static void UseLastScenePreparationSerial(RenderResourceManager& resources)
     {
         resources.m_scene_resources_sequence = UINT64_MAX - 1;
@@ -2401,6 +2406,50 @@ TEST_F(SceneEnvironmentHandoffTest, CancelledSubmittedBakeRetainsRequestStorageU
     RRMTestHelper::TickPreparation(Fixture->rrm);
     RRM::SceneResourcePreparationResult stale = {};
     EXPECT_FALSE(Fixture->rrm.PollSceneResourcePreparation(id, &stale));
+}
+
+TEST_F(SceneEnvironmentHandoffTest, FrameOutputSeqlockPublishesCoherentPairs)
+{
+    // Runtime regression companion to Fixtures/seqlock_paired_fences.litmus:
+    // exercises GraphicRenderer::PublishFrameOutput / GetFrameOutput under
+    // concurrent reads (TSan does not model fences; the litmus test checks ordering).
+    constexpr uint64_t kIterations = 20000;
+    std::atomic<bool>  done        = false;
+    std::atomic<bool>  saw_torn    = false;
+    uint64_t           torn_index  = 0;
+    uint64_t           torn_gen    = 0;
+
+    std::thread        reader([&]() {
+        while (!done.load(std::memory_order_acquire))
+        {
+            const auto handle   = Renderer->GetFrameOutput();
+            const bool initial  = handle.Index == UINT64_MAX && handle.Generation == 0u;
+            const bool coherent = handle.Index == handle.Generation && handle.Index >= 1u && handle.Index <= kIterations;
+            if (!initial && !coherent)
+            {
+                torn_index = handle.Index;
+                torn_gen   = handle.Generation;
+                saw_torn.store(true, std::memory_order_release);
+                break;
+            }
+        }
+    });
+
+    for (uint64_t i = 1; i <= kIterations; ++i)
+    {
+        RRMTestHelper::PublishFrameOutput(*Renderer, {i, i});
+        ZEngine::Rendering::Textures::TextureHandle queued = {};
+        while (Device->TextureHandleToUpdates.pop(queued))
+        {
+        }
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+
+    EXPECT_FALSE(saw_torn.load(std::memory_order_acquire)) << "Observed torn frame output handle (" << torn_index << ", " << torn_gen << ")";
+    const auto final_output = Renderer->GetFrameOutput();
+    EXPECT_EQ(final_output.Index, kIterations);
+    EXPECT_EQ(final_output.Generation, kIterations);
 }
 
 TEST_F(SceneResourceBundleTest, RequiredPolicyDistinguishesAbsentOptionalMapsFromLostAuthoredBindings)
